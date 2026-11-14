@@ -7,6 +7,7 @@ import {
   FileText,
   Image as ImageIcon,
   ListChecks,
+  Play,
 } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { SceneMethodVisual } from './SceneMethodVisual'
@@ -58,13 +59,18 @@ export function SceneCanvasHero() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link to="/training/demo">
+            <Button size="sm" icon={<Play />}>
+              演示训练
+            </Button>
+          </Link>
           <Link to="/assets">
             <Button size="sm" variant="outline" icon={<ImageIcon />}>
               场景资产库
             </Button>
           </Link>
           <Link to="/scenes/tasks">
-            <Button size="sm" icon={<Box />}>
+            <Button size="sm" variant="outline" icon={<Box />}>
               任务列表
             </Button>
           </Link>

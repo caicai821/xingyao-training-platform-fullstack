@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   CheckCircle2,
@@ -21,6 +21,8 @@ import { PhotorealStage } from '@/components/training/PhotorealStage'
 import { TrainingHUD } from '@/components/training/TrainingHUD'
 import { TherapistBar } from '@/components/training/TherapistBar'
 import { compileTrainingPlan } from '@/training/compilePlan'
+import { compileClassroomRequestHelpPlan } from '@/training/plans/classroom-request-help'
+import { createDemoScript, DEMO_LEARNER_NAME, DEMO_PANORAMA_URL } from '@/training/demo'
 import { blueprintForScene } from '@/training/plans/scene-blueprints'
 import {
   getLocalPackage,
@@ -79,11 +81,28 @@ function ScreenShell({ children }: { children: React.ReactNode }) {
 
 export default function TrainingPlayerPage() {
   const { assetId, packageId } = useParams()
+  const location = useLocation()
+  const isDemoRoute = location.pathname === '/training/demo'
   const navigate = useNavigate()
   const { assets, scripts, learners, services, refreshAll } = useAppData()
   const { toast } = useToast()
 
   const resolved = useMemo<ResolvedTraining>(() => {
+    if (isDemoRoute) {
+      const demoScript = createDemoScript()
+      return {
+        title: '演示 · 小学课堂请求帮助',
+        script: demoScript,
+        learnerId: 'demo-learner',
+        learnerName: DEMO_LEARNER_NAME,
+        plan: compileClassroomRequestHelpPlan(demoScript),
+        representation: 'panorama',
+        environmentUrl: DEMO_PANORAMA_URL,
+        sourceLabel: 'AI 全景演示',
+        isDemo: true,
+      }
+    }
+
     if (assetId) {
       const asset = assets.find((item) => item.id === assetId)
       if (!asset) {
@@ -219,7 +238,7 @@ export default function TrainingPlayerPage() {
     }
 
     return { errorTitle: '训练入口参数缺失', title: '训练', representation: 'panorama', sourceLabel: '—' }
-  }, [assetId, packageId, assets, scripts, learners])
+  }, [assetId, packageId, isDemoRoute, assets, scripts, learners])
 
   const steps = resolved.plan?.steps ?? []
 
@@ -273,6 +292,16 @@ export default function TrainingPlayerPage() {
   const submitSummary = useCallback(
     async (summary: TrainingSessionSummary) => {
       if (!resolved.plan || !resolved.learnerId) return
+      if (resolved.isDemo) {
+        setSubmitting(false)
+        setSubmitError('')
+        setSubmitted(true)
+        toast({
+          title: '演示会话已结束',
+          description: 'AI 全景演示不写入画像；真实训练会话才会产生画像反馈。',
+        })
+        return
+      }
       setSubmitting(true)
       setSubmitError('')
       try {
@@ -292,7 +321,7 @@ export default function TrainingPlayerPage() {
         setSubmitting(false)
       }
     },
-    [refreshAll, resolved.learnerId, resolved.plan, resolved.taskId, services.evidence, toast],
+    [refreshAll, resolved.isDemo, resolved.learnerId, resolved.plan, resolved.taskId, services.evidence, toast],
   )
 
   const finish = useCallback(
@@ -496,9 +525,19 @@ export default function TrainingPlayerPage() {
                 <li>· 孩子看大屏，在现实世界用语言或手势回应；不需要键盘移动。</li>
                 <li>· 治疗师控制步骤、提示等级、暂停和记录；孩子可随时暂停或退出。</li>
                 <li>· 语音提示只读当前一步；如果孩子对声音敏感，可先关闭语音。</li>
-                <li>· 记录会汇总为交互证据，写入能力画像；不宣称疗效。</li>
+                <li>
+                  ·{' '}
+                  {resolved.isDemo
+                    ? '演示会话不写入画像；真实训练才会产生交互证据。'
+                    : '记录会汇总为交互证据，写入能力画像；不宣称疗效。'}
+                </li>
               </ul>
             </div>
+            {resolved.isDemo && (
+              <div className="mt-3 rounded-lg border border-amber-300/20 bg-amber-300/10 px-3 py-2 text-[11px] leading-5 text-amber-100/75">
+                这是 AI 全景演示，不是真实 3DGS 场景；用于先走通训练流程。真实场景需现场采集 3DGS。
+              </div>
+            )}
             <div className="mt-4 flex flex-wrap gap-2">
               <button
                 type="button"
@@ -602,7 +641,7 @@ export default function TrainingPlayerPage() {
               {submitted && (
                 <span className="inline-flex items-center gap-1.5 text-success-300">
                   <CheckCircle2 className="size-3.5" />
-                  已写入画像反馈
+                  {resolved.isDemo ? '演示完成 · 未写入画像' : '已写入画像反馈'}
                 </span>
               )}
               {submitError && (
@@ -620,9 +659,17 @@ export default function TrainingPlayerPage() {
             </div>
 
             <div className="mt-6 flex flex-wrap gap-2">
-              <Link to={resolved.learnerId ? `/profiles/${resolved.learnerId}` : '/profiles'}>
-                <Button className="bg-brand-600 text-white hover:bg-brand-700">查看画像更新</Button>
-              </Link>
+              {resolved.isDemo ? (
+                <Link to="/scenes">
+                  <Button className="bg-brand-600 text-white hover:bg-brand-700">
+                    返回场景生成
+                  </Button>
+                </Link>
+              ) : (
+                <Link to={resolved.learnerId ? `/profiles/${resolved.learnerId}` : '/profiles'}>
+                  <Button className="bg-brand-600 text-white hover:bg-brand-700">查看画像更新</Button>
+                </Link>
+              )}
               <Button
                 variant="outline"
                 className="border-white/20 text-white hover:bg-white/10"
@@ -631,14 +678,26 @@ export default function TrainingPlayerPage() {
               >
                 再练一次
               </Button>
-              <Link to={resolved.script ? `/scripts/${resolved.script.id}` : '/scripts'}>
-                <Button variant="ghost" className="text-white/55 hover:bg-white/10 hover:text-white">
-                  返回脚本
+              {resolved.isDemo ? (
+                <Button
+                  variant="ghost"
+                  className="text-white/55 hover:bg-white/10 hover:text-white"
+                  onClick={() => navigate('/scenes/capture')}
+                >
+                  去实景重建
                 </Button>
-              </Link>
+              ) : (
+                <Link to={resolved.script ? `/scripts/${resolved.script.id}` : '/scripts'}>
+                  <Button variant="ghost" className="text-white/55 hover:bg-white/10 hover:text-white">
+                    返回脚本
+                  </Button>
+                </Link>
+              )}
             </div>
             <p className="mt-4 text-[10px] leading-5 text-white/30">
-              数据用途：提示等级、独立完成率、时延与观察点汇总会写入交互证据；仅作训练参考，不替代临床评估。
+              {resolved.isDemo
+                ? '演示数据：提示等级、独立完成率和时延只在本页展示，不写入画像。'
+                : '数据用途：提示等级、独立完成率、时延与观察点汇总会写入交互证据；仅作训练参考，不替代临床评估。'}
             </p>
           </div>
         </div>

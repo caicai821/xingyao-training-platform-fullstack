@@ -166,6 +166,7 @@ export default function App() {
             <Route path="records" element={<RecordsPage />} />
             <Route path="training/asset/:assetId" element={<TrainingPlayerPage />} />
             <Route path="training/package/:packageId" element={<TrainingPlayerPage />} />
+            <Route path="training/demo" element={<TrainingPlayerPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
