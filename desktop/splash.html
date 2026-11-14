@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>星耀童行</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+        background: radial-gradient(circle at 22% 18%, #1d3b33 0%, #0d1714 55%, #080f0d 100%);
+        color: #eef6f2;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      .wrap {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: 40px 44px;
+      }
+      .mark {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .glyph {
+        width: 46px;
+        height: 46px;
+        border-radius: 14px;
+        background: linear-gradient(140deg, #7fd6b6, #2f9b78);
+        display: grid;
+        place-items: center;
+        box-shadow: 0 10px 30px rgba(47, 155, 120, 0.35);
+        font-size: 22px;
+        font-weight: 700;
+        color: #05231a;
+      }
+      h1 {
+        margin: 0;
+        font-size: 21px;
+        letter-spacing: 0.12em;
+        font-weight: 600;
+      }
+      .sub {
+        margin: 4px 0 0;
+        font-size: 11px;
+        letter-spacing: 0.24em;
+        color: #6f8f83;
+        text-transform: uppercase;
+      }
+      .status {
+        margin-top: 44px;
+        font-size: 14px;
+        font-weight: 500;
+        color: #d7ece4;
+        min-height: 20px;
+      }
+      .detail {
+        margin-top: 8px;
+        font-size: 12px;
+        line-height: 1.6;
+        color: #7c9a8f;
+        min-height: 34px;
+        word-break: break-all;
+      }
+      .track {
+        margin-top: 22px;
+        height: 3px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      .bar {
+        width: 34%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, rgba(127, 214, 182, 0), #7fd6b6, rgba(127, 214, 182, 0));
+        animation: slide 1.5s ease-in-out infinite;
+      }
+      @keyframes slide {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(330%);
+        }
+      }
+      .hint {
+        margin-top: 26px;
+        font-size: 11px;
+        color: #4e6a60;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="mark">
+        <div class="glyph">星</div>
+        <div>
+          <h1>星耀童行</h1>
+          <p class="sub">3D Scene Training</p>
+        </div>
+      </div>
+      <div class="status" id="status">正在启动</div>
+      <div class="detail" id="detail"></div>
+      <div class="track"><div class="bar"></div></div>
+      <div class="hint">首次启动需要初始化本地数据库，通常不超过一分钟。</div>
+    </div>
+    <script>
+      window.setStatus = function (payload) {
+        if (!payload) return
+        var status = document.getElementById('status')
+        var detail = document.getElementById('detail')
+        if (payload.text) status.textContent = payload.text
+        detail.textContent = payload.detail || ''
+      }
+    </script>
+  </body>
+</html>

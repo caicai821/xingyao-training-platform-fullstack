@@ -1,0 +1,991 @@
+/* 场景生成入口的三套浅色科技可视化。不使用位图，全部由 HTML / SVG / CSS 绘制。 */
+
+.smv {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  container-type: inline-size;
+  background:
+    radial-gradient(120% 90% at 12% 8%, rgba(255, 255, 255, 0.9), transparent 55%),
+    linear-gradient(135deg, #f8fbfd 0%, #eef5fa 52%, #fbf8f0 100%);
+  color: #2b4a66;
+  font-family: "SFMono-Regular", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.smv-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(55, 95, 130, 0.075) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(55, 95, 130, 0.075) 1px, transparent 1px);
+  background-size: 20px 20px;
+  mask-image: radial-gradient(ellipse at 55% 45%, #000 20%, transparent 78%);
+  pointer-events: none;
+}
+
+.smv-glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(28px);
+  pointer-events: none;
+}
+
+.smv-glow--a {
+  width: 46%;
+  aspect-ratio: 1;
+  left: -12%;
+  top: -22%;
+  background: rgba(122, 187, 219, 0.34);
+  animation: smv-drift 9s ease-in-out infinite alternate;
+}
+
+.smv-glow--b {
+  width: 42%;
+  aspect-ratio: 1;
+  right: -10%;
+  bottom: -22%;
+  background: rgba(214, 188, 136, 0.26);
+  animation: smv-drift 11s ease-in-out infinite alternate-reverse;
+}
+
+.smv-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.smv-led {
+  width: 4px;
+  height: 4px;
+  flex: none;
+  border-radius: 50%;
+  background: #55b98a;
+  box-shadow: 0 0 6px rgba(85, 185, 138, 0.8);
+}
+
+/* ------------------------------ 01 文本 → 3D 线框 ------------------------------ */
+
+.smv-text {
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.smv-prompt {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 9px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.46));
+  box-shadow:
+    0 12px 28px -22px rgba(35, 74, 110, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(9px);
+}
+
+.smv-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-bottom: 1px solid rgba(75, 127, 174, 0.1);
+  padding: 6px 8px;
+  color: #5f7d95;
+  font-size: 7px;
+  letter-spacing: 0.02em;
+}
+
+.smv-prompt-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smv-prompt-chip {
+  margin-left: auto;
+  border: 1px solid rgba(74, 140, 172, 0.24);
+  border-radius: 3px;
+  padding: 0 3px;
+  background: rgba(90, 169, 214, 0.1);
+  color: #3b7ba2;
+  font-size: 6px;
+  line-height: 1.5;
+}
+
+.smv-prompt-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  padding: 7px 8px;
+}
+
+.smv-prompt-line {
+  margin: 0 0 6px;
+  color: #647c90;
+  font-size: 6.7px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.smv-token {
+  display: inline-block;
+  margin-right: 2px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0 3px;
+  font-size: 6.4px;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+.smv-token--blue {
+  border-color: rgba(86, 156, 208, 0.26);
+  background: rgba(86, 156, 208, 0.11);
+  color: #2f6f9d;
+}
+
+.smv-token--green {
+  border-color: rgba(88, 170, 148, 0.26);
+  background: rgba(88, 170, 148, 0.11);
+  color: #2f7a66;
+}
+
+.smv-token--amber {
+  border-color: rgba(190, 150, 78, 0.28);
+  background: rgba(190, 150, 78, 0.11);
+  color: #8b6628;
+}
+
+.smv-prompt-code {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin: 8px 0 0;
+  border-top: 1px dashed rgba(75, 127, 174, 0.16);
+  padding-top: 6px;
+  color: #3d6f92;
+  font-size: 6.4px;
+  white-space: nowrap;
+}
+
+.smv-prompt-code span {
+  color: #4c9a83;
+}
+
+.smv-caret {
+  display: inline-block;
+  width: 4px;
+  height: 7px;
+  margin-left: 2px;
+  background: #4b8fc4;
+  animation: smv-blink 1.1s steps(1) infinite;
+}
+
+.smv-prompt-tokens {
+  border-top: 1px solid rgba(75, 127, 174, 0.12);
+  padding: 6px 8px 5px;
+}
+
+.smv-prompt-tokens-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 4px;
+  color: rgba(95, 125, 149, 0.75);
+  font-size: 5.4px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.smv-token-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.smv-token-row .smv-token {
+  flex: none;
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.smv-token-bar {
+  flex: 1;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgba(70, 120, 160, 0.12);
+}
+
+.smv-token-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #6ab4c9, #3c7fa6);
+}
+
+.smv-prompt-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  border-top: 1px solid rgba(75, 127, 174, 0.1);
+  padding: 4px 8px;
+  color: rgba(95, 125, 149, 0.8);
+  font-size: 6px;
+}
+
+.smv-wire {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 9px;
+  background:
+    radial-gradient(90% 80% at 58% 42%, rgba(255, 255, 255, 0.68), transparent 70%),
+    rgba(247, 251, 254, 0.4);
+}
+
+.smv-wire::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(75, 127, 174, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(75, 127, 174, 0.06) 1px, transparent 1px);
+  background-size: 18px 18px;
+  mask-image: radial-gradient(circle at 55% 45%, #000 18%, transparent 78%);
+}
+
+.smv-wire-tag {
+  position: absolute;
+  right: 7px;
+  bottom: 6px;
+  border: 1px solid rgba(75, 127, 174, 0.16);
+  border-radius: 3px;
+  padding: 1px 4px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #6285a0;
+  font-size: 5.8px;
+  letter-spacing: 0.02em;
+}
+
+.smv-nodes circle {
+  animation: smv-node-pulse 3.2s ease-in-out infinite;
+}
+
+.smv-nodes circle:nth-child(2n) {
+  animation-delay: 0.8s;
+}
+
+/* --------------------------- 02 图像解析 → 空间重构 --------------------------- */
+
+.smv-image {
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  gap: 10px;
+}
+
+.smv-photo {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 9px;
+  background: #dce9f2;
+  box-shadow:
+    0 12px 26px -22px rgba(35, 74, 110, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.smv-photo-art {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #dcecf5 0%, #e8efef 56%, #eadcc7 100%);
+}
+
+.smv-photo-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(60% 50% at 30% 30%, rgba(255, 255, 255, 0.65), transparent 65%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18), transparent 45%);
+  mix-blend-mode: soft-light;
+}
+
+.smv-photo-window {
+  position: absolute;
+  left: 9%;
+  top: 10%;
+  width: 38%;
+  height: 38%;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+  background: linear-gradient(180deg, #eef9ff, #cfe5f3);
+  box-shadow: 0 0 18px rgba(160, 210, 240, 0.5);
+}
+
+.smv-photo-window::before,
+.smv-photo-window::after {
+  content: "";
+  position: absolute;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.smv-photo-window::before {
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 100%;
+}
+
+.smv-photo-window::after {
+  left: 0;
+  top: 50%;
+  width: 100%;
+  height: 2px;
+}
+
+.smv-photo-sofa {
+  position: absolute;
+  right: 8%;
+  bottom: 17%;
+  width: 46%;
+  height: 27%;
+  border-radius: 7px 7px 4px 4px;
+  background: linear-gradient(180deg, #aac6b9, #7fa392);
+  box-shadow: 0 10px 18px -14px rgba(45, 80, 70, 0.6);
+}
+
+.smv-photo-sofa::before {
+  content: "";
+  position: absolute;
+  left: 8%;
+  top: -24%;
+  width: 84%;
+  height: 48%;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #b9d1c5, #91b1a2);
+}
+
+.smv-photo-floor {
+  position: absolute;
+  inset: auto 0 0;
+  height: 24%;
+  background: linear-gradient(180deg, #e9d7bd, #dcc5a4);
+}
+
+.smv-photo-plant {
+  position: absolute;
+  right: 7%;
+  bottom: 26%;
+  width: 12%;
+  height: 16%;
+  border-radius: 50% 50% 45% 45%;
+  background: radial-gradient(circle at 45% 35%, #8fb996, #6c9a74);
+  box-shadow: 0 0 14px rgba(90, 140, 110, 0.35);
+}
+
+.smv-scanline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(93, 200, 214, 0.95), transparent);
+  box-shadow: 0 0 10px rgba(93, 200, 214, 0.65);
+  animation: smv-scan 3.4s ease-in-out infinite;
+}
+
+.smv-scanline::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 24px;
+  background: linear-gradient(180deg, rgba(93, 200, 214, 0.14), transparent);
+}
+
+.smv-features {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.smv-feature {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border: 1px solid rgba(210, 255, 255, 0.92);
+  border-radius: 50%;
+  background: rgba(120, 230, 240, 0.18);
+  box-shadow: 0 0 6px rgba(100, 225, 235, 0.6);
+  animation: smv-feature-pulse 2.8s ease-in-out infinite;
+}
+
+.smv-feature i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 2px;
+  margin: -1px 0 0 -1px;
+  border-radius: 50%;
+  background: #effcff;
+  box-shadow: 0 0 5px rgba(120, 225, 235, 0.9);
+}
+
+.smv-detect {
+  position: absolute;
+  border: 1px dashed rgba(255, 255, 255, 0.78);
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(93, 200, 214, 0.3),
+    0 0 10px rgba(93, 200, 214, 0.2);
+}
+
+.smv-detect--a {
+  left: 44%;
+  top: 45%;
+  width: 48%;
+  height: 31%;
+  border-color: rgba(255, 220, 168, 0.95);
+}
+
+.smv-detect--b {
+  left: 7%;
+  top: 8%;
+  width: 42%;
+  height: 43%;
+  border-color: rgba(150, 235, 242, 0.95);
+}
+
+.smv-detect em {
+  position: absolute;
+  left: -1px;
+  top: -11px;
+  border-radius: 2px;
+  padding: 1px 3px;
+  background: rgba(31, 55, 78, 0.7);
+  color: #e8f7fb;
+  font-size: 5.4px;
+  font-style: normal;
+  letter-spacing: 0.03em;
+}
+
+.smv-scan-badge {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  left: 6px;
+  bottom: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.66);
+  border-radius: 3px;
+  padding: 2px 4px;
+  background: rgba(31, 55, 78, 0.58);
+  color: #e4f6f9;
+  font-size: 5.4px;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(6px);
+}
+
+.smv-scan-badge i {
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #8fe0e8, #55b98a);
+}
+
+.smv-photo-tag {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  border-radius: 3px;
+  padding: 1px 4px;
+  background: rgba(255, 255, 255, 0.68);
+  color: #4d738c;
+  font-size: 5.4px;
+  backdrop-filter: blur(4px);
+}
+
+.smv-recon {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 9px;
+  background:
+    radial-gradient(90% 80% at 52% 46%, rgba(255, 255, 255, 0.7), transparent 70%),
+    rgba(247, 251, 254, 0.4);
+}
+
+.smv-recon::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(75, 127, 174, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(75, 127, 174, 0.06) 1px, transparent 1px);
+  background-size: 18px 18px;
+  mask-image: radial-gradient(circle at 52% 46%, #000 16%, transparent 78%);
+}
+
+.smv-recon-tag {
+  position: absolute;
+  right: 7px;
+  bottom: 6px;
+  border: 1px solid rgba(75, 127, 174, 0.16);
+  border-radius: 3px;
+  padding: 1px 4px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #6285a0;
+  font-size: 5.8px;
+}
+
+/* ---------------------------- 03 脚本节点 / 管线 ---------------------------- */
+
+.smv-pipeline {
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.smv-flow {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 0;
+  padding-left: 16px;
+}
+
+.smv-flow-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 0;
+  width: 18px;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.smv-node {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 7px;
+  padding: 6px 8px 6px 16px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.6));
+  box-shadow:
+    0 8px 18px -18px rgba(35, 74, 110, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(6px);
+}
+
+.smv-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.smv-node-title {
+  min-width: 0;
+  overflow: hidden;
+  color: #2f4f6b;
+  font-size: 7.4px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smv-node-index {
+  flex: none;
+  color: rgba(70, 100, 130, 0.42);
+  font-size: 5.4px;
+}
+
+.smv-node-dot {
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  width: 3.5px;
+  height: 3.5px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+}
+
+.smv-node-dot--green {
+  background: #55b98a;
+  box-shadow: 0 0 5px rgba(85, 185, 138, 0.7);
+}
+
+.smv-node-dot--cyan {
+  background: #5bb8c9;
+  box-shadow: 0 0 5px rgba(91, 184, 201, 0.7);
+}
+
+.smv-node-dot--blue {
+  background: #5a96c8;
+  box-shadow: 0 0 5px rgba(90, 150, 200, 0.7);
+}
+
+.smv-node-bar {
+  display: block;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgba(70, 120, 160, 0.12);
+}
+
+.smv-node-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #6ab4c9, #3c7fa6);
+}
+
+.smv-node-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  color: #71879a;
+  font-size: 5.6px;
+}
+
+.smv-node-foot code {
+  min-width: 0;
+  overflow: hidden;
+  color: #71879a;
+  font-size: 5.6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smv-side {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.smv-side::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 74px;
+  bottom: 102px;
+  border-left: 1px dashed rgba(75, 127, 174, 0.2);
+}
+
+.smv-stats {
+  position: relative;
+  z-index: 1;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 7px;
+  padding: 6px 7px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.5));
+  box-shadow:
+    0 8px 18px -18px rgba(35, 74, 110, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(6px);
+}
+
+.smv-stats-head {
+  color: rgba(95, 125, 149, 0.75);
+  font-size: 5.2px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.smv-stat-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 3px;
+  color: #6b8299;
+  font-size: 5.6px;
+}
+
+.smv-stat-row strong {
+  color: #2f4f6b;
+  font-weight: 600;
+}
+
+.smv-terminal {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(90, 130, 160, 0.2);
+  border-radius: 6px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.82), rgba(238, 247, 252, 0.62));
+  box-shadow:
+    0 12px 26px -22px rgba(35, 74, 110, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  color: #3d5d75;
+  backdrop-filter: blur(7px);
+}
+
+.smv-terminal-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid rgba(75, 127, 174, 0.12);
+  padding: 3px 6px;
+  color: #5f7d95;
+  font-size: 5.6px;
+  letter-spacing: 0.03em;
+}
+
+.smv-terminal pre {
+  margin: 0;
+  padding: 5px 6px;
+  font-family: inherit;
+  font-size: 5.6px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.smv-terminal-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  border-top: 1px solid rgba(75, 127, 174, 0.12);
+  padding: 4px 6px;
+  color: #6b8299;
+  font-size: 5.2px;
+}
+
+.smv-terminal-status i {
+  display: block;
+  flex: 1;
+  max-width: 34px;
+  height: 2px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #6ab4c9, #8ed5b0);
+}
+
+.smv-dim {
+  color: #8a9dac;
+}
+
+.smv-ok {
+  color: #2f8a63;
+}
+
+.smv-bright {
+  color: #2f6f9d;
+}
+
+/* ------------------------------- 动效 ------------------------------- */
+
+@keyframes smv-blink {
+  0%,
+  48% {
+    opacity: 1;
+  }
+  49%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes smv-scan {
+  0% {
+    top: 0;
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    top: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes smv-feature-pulse {
+  0%,
+  100% {
+    transform: scale(0.86);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 1;
+  }
+}
+
+@keyframes smv-node-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes smv-drift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(6%, 4%, 0) scale(1.08);
+  }
+}
+
+/* ---------------------------- 窄卡片适配 ---------------------------- */
+
+@container (max-width: 300px) {
+  .smv-text,
+  .smv-image,
+  .smv-pipeline {
+    inset: 9px;
+  }
+
+  .smv-text {
+    gap: 7px;
+  }
+
+  .smv-prompt {
+    align-self: center;
+    max-height: 62%;
+  }
+
+  .smv-prompt-line:nth-child(3),
+  .smv-prompt-foot,
+  .smv-prompt-tokens,
+  .smv-wire-tag,
+  .smv-photo-tag,
+  .smv-recon-tag {
+    display: none;
+  }
+
+  .smv-prompt-body {
+    padding: 6px 7px;
+  }
+
+  .smv-prompt-line {
+    font-size: 6.2px;
+    margin-bottom: 4px;
+  }
+
+  .smv-pipeline {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+
+  .smv-flow {
+    gap: 5px;
+    padding-left: 14px;
+  }
+
+  .smv-node {
+    padding: 5px 6px 5px 14px;
+  }
+
+  .smv-node-foot code {
+    display: none;
+  }
+
+  .smv-node-title {
+    font-size: 7px;
+  }
+
+  .smv-side {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .smv-side::before {
+    display: none;
+  }
+
+  .smv-stats {
+    display: none;
+  }
+
+  .smv-terminal {
+    flex: 1;
+  }
+
+  .smv-terminal-status {
+    display: none;
+  }
+}
+
+@container (max-width: 235px) {
+  .smv-prompt-line:nth-child(2),
+  .smv-node-index {
+    display: none;
+  }
+
+  .smv-node-title {
+    font-size: 6.4px;
+  }
+
+  .smv-text,
+  .smv-image {
+    gap: 6px;
+  }
+
+  .smv-prompt-head,
+  .smv-prompt-code {
+    font-size: 5.8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .smv-caret,
+  .smv-scanline,
+  .smv-feature,
+  .smv-nodes circle,
+  .smv-glow {
+    animation: none;
+  }
+}

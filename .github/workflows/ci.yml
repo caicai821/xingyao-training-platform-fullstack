@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+  DATABASE_URL: postgresql://qicheng:qicheng_local_dev@localhost:5432/qicheng_test?schema=public
+  TEST_DATABASE_URL: postgresql://qicheng:qicheng_local_dev@localhost:5432/qicheng_test?schema=public
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qicheng
+          POSTGRES_PASSWORD: qicheng_local_dev
+          POSTGRES_DB: qicheng_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Install backend dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Typecheck backend
+        working-directory: server
+        run: npm run typecheck
+
+      - name: Build backend
+        working-directory: server
+        run: npm run build
+
+      - name: Apply migrations to test database
+        working-directory: server
+        run: npm run migrate:deploy
+
+      - name: Run backend tests
+        working-directory: server
+        run: npm test

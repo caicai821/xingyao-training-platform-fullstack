@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f3ee" />
+    <script>
+      try {
+        var storedTheme =
+          localStorage.getItem('xingyao.theme') || localStorage.getItem('xingyao.sidebar.theme');
+        document.documentElement.dataset.theme = storedTheme === 'dark' ? 'dark' : 'light';
+        document.documentElement.style.backgroundColor =
+          storedTheme === 'dark' ? '#0b1219' : '#f5f3ee';
+        var themeColor = document.querySelector('meta[name="theme-color"]');
+        if (themeColor) {
+          themeColor.setAttribute('content', storedTheme === 'dark' ? '#0b1219' : '#f5f3ee');
+        }
+      } catch (error) {}
+    </script>
+    <title>星耀童行 · 3D 场景辅助训练系统</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

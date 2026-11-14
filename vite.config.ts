@@ -1,0 +1,37 @@
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+import path from 'node:path'
+
+export default defineConfig({
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: {
+      '@': path.resolve(import.meta.dirname, './src'),
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        // three 只被全景查看组件引用，单独成块后随懒加载页面按需加载；
+        // React 运行时与路由抽成稳定 vendor 块，业务代码变更不再使其缓存失效。
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) return 'three'
+          if (
+            /[\\/]node_modules[\\/](react-router-dom|react-router|react-dom|react|scheduler)[\\/]/.test(
+              id,
+            )
+          ) {
+            return 'react-vendor'
+          }
+        },
+      },
+    },
+  },
+  server: {
+    port: 5173,
+    host: '0.0.0.0',
+    strictPort: true,
+  },
+})

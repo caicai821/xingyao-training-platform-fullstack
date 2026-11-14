@@ -1,0 +1,93 @@
+{
+  "name": "xingyao-tongxing-training-platform",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "description": "星耀童行 · 3D 场景辅助训练系统（桌面版）",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -b --pretty false",
+    "build": "tsc -b && vite build",
+    "build:desktop:web": "vite build --mode desktop",
+    "build:desktop": "node scripts/build-desktop.mjs",
+    "start:desktop": "electron .",
+    "dist:win": "node scripts/build-desktop.mjs && electron-builder --win",
+    "icon": "python scripts/make-icon.py",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.61.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.4",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.186.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "electron": "33.4.11",
+    "electron-builder": "^25.1.8",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5"
+  },
+  "build": {
+    "appId": "com.qicheng.xingyao",
+    "productName": "XingyaoTongxing",
+    "copyright": "Copyright © 2026 星耀童行",
+    "asar": true,
+    "compression": "normal",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "desktop/**/*",
+      "package.json",
+      "!node_modules/**",
+      "!**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "build-resources/web",
+        "to": "web"
+      },
+      {
+        "from": "build-resources/server",
+        "to": "server"
+      },
+      {
+        "from": "build-resources/pgsql",
+        "to": "pgsql"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "Xingyao-Tongxing-${version}-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "星耀童行",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

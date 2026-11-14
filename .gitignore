@@ -1,0 +1,19 @@
+node_modules
+dist
+.shots
+.env
+.env.local
+.env.desktop
+*.local
+.DS_Store
+.workbuddy/
+shots/
+
+# 运行时产物与本地数据（含敏感内容，禁止入库）
+logs/
+uploads/
+release/
+build-resources/
+server/.devdb/
+server/.devdb-backup*/
+server/.test-uploads/

@@ -1,0 +1,49 @@
+/**
+ * 桌面版（Electron）通过 preload 暴露的桥接接口。
+ * 浏览器环境下 window.xingyao 不存在，相关 UI 自动隐藏。
+ */
+
+export interface DesktopSceneConfig {
+  mode: 'mock' | 'real'
+  url: string
+  hasToken: boolean
+  tokenSealedKind: 'none' | 'os' | 'base64'
+}
+
+export interface DesktopInfo {
+  appVersion: string
+  packaged: boolean
+  userData: string
+  logsDir: string
+  serverPort: number
+  dbPort: number
+  platform: string
+  version: string
+}
+
+export interface DesktopTestResult {
+  ok: boolean
+  message: string
+  detail?: string
+}
+
+export interface DesktopBridge {
+  isDesktop: true
+  getInfo(): Promise<DesktopInfo>
+  getSceneConfig(): Promise<DesktopSceneConfig>
+  saveSceneConfig(payload: {
+    mode?: 'mock' | 'real'
+    url?: string
+    token?: string
+  }): Promise<DesktopSceneConfig>
+  testSceneConfig(payload: { url?: string; token?: string }): Promise<DesktopTestResult>
+  restartBackend(): Promise<{ ok: boolean }>
+  openLogs(): Promise<string>
+  openExternal(url: string): Promise<void>
+}
+
+declare global {
+  interface Window {
+    xingyao?: DesktopBridge
+  }
+}
