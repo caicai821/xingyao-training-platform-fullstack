@@ -338,6 +338,8 @@ export const assetUpdateSchema = z
     description: z.string().trim().max(4000),
     tags: z.array(z.string().trim().min(1).max(60)).max(30),
     note: z.string().trim().max(4000),
+    representation: z.enum(['panorama', '3dgs', 'glb']),
+    planJson: z.record(z.string(), z.unknown()).nullable(),
   })
   .partial()
 

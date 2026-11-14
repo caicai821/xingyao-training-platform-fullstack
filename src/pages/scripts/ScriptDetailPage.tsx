@@ -6,7 +6,9 @@ import {
   Copy,
   FileText,
   History,
+  ListChecks,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Save,
@@ -106,6 +108,7 @@ export default function ScriptDetailPage() {
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   )
   const relatedAssets = assetsForScript(assets, script.id)
+  const trainingAsset = relatedAssets.find((asset) => asset.planJson)
   const dirty = Boolean(editing && form && JSON.stringify(form) !== JSON.stringify(script))
 
   const startEditing = () => {
@@ -323,6 +326,18 @@ export default function ScriptDetailPage() {
               >
                 重新生成
               </Button>
+              {script.status === 'confirmed' &&
+                (trainingAsset?.planJson ? (
+                  <Link to={`/training/asset/${trainingAsset.id}`}>
+                    <Button icon={<Play />}>开始训练</Button>
+                  </Link>
+                ) : relatedAssets[0] ? (
+                  <Link to={`/assets/${relatedAssets[0].id}`}>
+                    <Button variant="outline" icon={<ListChecks />}>
+                      编排场景
+                    </Button>
+                  </Link>
+                ) : null)}
               {script.status === 'confirmed' ? (
                 <Link to={`/scenes/script/${script.id}`}>
                   <Button icon={<Box />}>生成对应 3D 场景</Button>

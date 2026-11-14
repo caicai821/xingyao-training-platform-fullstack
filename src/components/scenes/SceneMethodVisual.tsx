@@ -1,6 +1,6 @@
 import './scene-method-visuals.css'
 
-type MethodVisualKind = 'text' | 'image' | 'script'
+type MethodVisualKind = 'text' | 'image' | 'script' | 'capture'
 
 const FEATURE_POINTS = [
   { x: '16%', y: '24%' },
@@ -404,7 +404,16 @@ export function SceneMethodVisual({ kind }: { kind: MethodVisualKind }) {
       <div className="smv-grid" />
       <div className="smv-glow smv-glow--a" />
       <div className="smv-glow smv-glow--b" />
-      {kind === 'text' ? <TextVisual /> : kind === 'image' ? <ImageVisual /> : <ScriptVisual />}
+      {kind === 'text' ? (
+        <TextVisual />
+      ) : kind === 'script' ? (
+        <ScriptVisual />
+      ) : (
+        <ImageVisual />
+      )}
+      {kind === 'capture' && (
+        <span className="smv-capture-badge">3DGS · 实景采集</span>
+      )}
     </div>
   )
 }

@@ -19,6 +19,14 @@ interface PanoramaViewerProps {
   src: string
   alt?: string
   className?: string
+  /** 训练锚点：进入时定位到该视角；变化时平滑过渡 */
+  initialView?: { yaw: number; pitch: number; fov: number }
+  /** 用户拖动/缩放结束时回传当前视角，用于标定 */
+  onViewChange?: (view: { yaw: number; pitch: number; fov: number }) => void
+  /** 默认是否自动旋转；训练舞台建议关闭 */
+  autoRotateDefault?: boolean
+  /** 减少动态：锚点切换直接跳转 */
+  reducedMotion?: boolean
 }
 
 /**
@@ -103,15 +111,25 @@ function panoramaCandidates(src: string): string[] {
   return [`${match[1]}panorama.png${match[2] ?? ''}`, src]
 }
 
-export function PanoramaViewer({ src, alt = '场景全景', className }: PanoramaViewerProps) {
+export function PanoramaViewer({
+  src,
+  alt = '场景全景',
+  className,
+  initialView,
+  onViewChange,
+  autoRotateDefault = true,
+  reducedMotion = false,
+}: PanoramaViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
-  const yawRef = useRef(0)
-  const pitchRef = useRef(0)
-  const autoRotateRef = useRef(true)
+  const yawRef = useRef(initialView?.yaw ?? 0)
+  const pitchRef = useRef(initialView?.pitch ?? 0)
+  const autoRotateRef = useRef(autoRotateDefault)
   const dragRef = useRef({ active: false, x: 0, y: 0 })
   /** 按需渲染标记：视角/贴图/尺寸变化时置脏，静止时跳过 GPU 渲染 */
   const dirtyRef = useRef(true)
+  const onViewChangeRef = useRef(onViewChange)
+  onViewChangeRef.current = onViewChange
 
   const [mode, setMode] = useState<Mode>('probing')
   const [errorTitle, setErrorTitle] = useState('')
@@ -124,10 +142,18 @@ export function PanoramaViewer({ src, alt = '场景全景', className }: Panoram
   const [reloadToken, setReloadToken] = useState(0)
 
   const [pending, setPending] = useState(true)
-  const [autoRotate, setAutoRotate] = useState(true)
+  const [autoRotate, setAutoRotate] = useState(autoRotateDefault)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [hintVisible, setHintVisible] = useState(true)
   const [zoomLabel, setZoomLabel] = useState(100)
+
+  const emitView = useCallback(() => {
+    onViewChangeRef.current?.({
+      yaw: yawRef.current,
+      pitch: pitchRef.current,
+      fov: cameraRef.current?.fov ?? DEFAULT_FOV,
+    })
+  }, [])
 
   const resetView = useCallback(() => {
     yawRef.current = 0
@@ -139,7 +165,8 @@ export function PanoramaViewer({ src, alt = '场景全景', className }: Panoram
     }
     dirtyRef.current = true
     setZoomLabel(100)
-  }, [])
+    emitView()
+  }, [emitView])
 
   const toggleAutoRotate = useCallback(() => {
     setAutoRotate((previous) => {
@@ -303,9 +330,11 @@ export function PanoramaViewer({ src, alt = '场景全景', className }: Panoram
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    const camera = new THREE.PerspectiveCamera(DEFAULT_FOV, 16 / 9, 1, 2000)
+    const camera = new THREE.PerspectiveCamera(initialView?.fov ?? DEFAULT_FOV, 16 / 9, 1, 2000)
     // 相机固定在球心，只靠旋转观察球体内壁，避免位移造成透视形变
     camera.rotation.order = 'YXZ'
+    camera.rotation.y = yawRef.current
+    camera.rotation.x = pitchRef.current
     cameraRef.current = camera
 
     // updateStyle=false：只调整绘图缓冲，不写内联宽高，画布尺寸由 CSS 决定
@@ -395,6 +424,7 @@ export function PanoramaViewer({ src, alt = '场景全景', className }: Panoram
       if (renderer.domElement.hasPointerCapture(event.pointerId)) {
         renderer.domElement.releasePointerCapture(event.pointerId)
       }
+      emitView()
     }
 
     // 滚轮缩放：透视相机通过改变视野角实现「拉近拉远」
@@ -406,6 +436,7 @@ export function PanoramaViewer({ src, alt = '场景全景', className }: Panoram
       dirtyRef.current = true
       setZoomLabel(Math.round((DEFAULT_FOV / next) * 100))
       setHintVisible(false)
+      emitView()
     }
 
     const onDoubleClick = () => {
@@ -474,6 +505,63 @@ export function PanoramaViewer({ src, alt = '场景全景', className }: Panoram
       cameraRef.current = null
     }
   }, [mode, objectUrl, src, toggleFullscreen])
+
+  // 锚点切换：yaw/pitch/fov 用 700ms ease-out 过渡，避免瞬移造成眩晕。
+  useEffect(() => {
+    if (mode !== 'pano' || !initialView) return
+    const camera = cameraRef.current
+    if (!camera) return
+
+    const startYaw = yawRef.current
+    const startPitch = pitchRef.current
+    const startFov = camera.fov
+    let deltaYaw = (initialView.yaw - startYaw) % (Math.PI * 2)
+    if (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2
+    if (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2
+    const deltaPitch = initialView.pitch - startPitch
+    const deltaFov = initialView.fov - startFov
+    if (
+      Math.abs(deltaYaw) < 0.001 &&
+      Math.abs(deltaPitch) < 0.001 &&
+      Math.abs(deltaFov) < 0.01
+    ) {
+      return
+    }
+
+    const duration = reducedMotion ? 0 : 700
+    const startedAt = performance.now()
+    let frame = 0
+
+    const apply = (eased: number) => {
+      yawRef.current = startYaw + deltaYaw * eased
+      pitchRef.current = THREE.MathUtils.clamp(
+        startPitch + deltaPitch * eased,
+        -PITCH_LIMIT,
+        PITCH_LIMIT,
+      )
+      camera.fov = THREE.MathUtils.clamp(startFov + deltaFov * eased, MIN_FOV, MAX_FOV)
+      camera.updateProjectionMatrix()
+      dirtyRef.current = true
+    }
+
+    if (duration === 0) {
+      apply(1)
+      setZoomLabel(Math.round((DEFAULT_FOV / camera.fov) * 100))
+      return
+    }
+
+    const tick = () => {
+      const t = Math.min(1, (performance.now() - startedAt) / duration)
+      apply(1 - Math.pow(1 - t, 3))
+      if (t < 1) {
+        frame = requestAnimationFrame(tick)
+      } else {
+        setZoomLabel(Math.round((DEFAULT_FOV / camera.fov) * 100))
+      }
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [mode, initialView?.yaw, initialView?.pitch, initialView?.fov, reducedMotion])
 
   // 图片取不到：给出原因 + 重试入口，而不是一块没有任何操作余地的黑屏
   if (mode === 'error') {

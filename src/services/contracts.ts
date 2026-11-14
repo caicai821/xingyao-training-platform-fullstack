@@ -108,7 +108,9 @@ export interface SceneAssetService {
   get(id: string): Promise<SceneAsset | null>
   update(
     id: string,
-    patch: Partial<Pick<SceneAsset, 'name' | 'description' | 'tags' | 'note'>>,
+    patch: Partial<
+      Pick<SceneAsset, 'name' | 'description' | 'tags' | 'note' | 'planJson' | 'representation'>
+    >,
   ): Promise<SceneAsset>
 }
 

@@ -228,6 +228,8 @@ export function serializeAsset(
       : (asset.previewUrl ?? undefined),
     sceneFileUrl: asset.sceneFileUrl ?? undefined,
     sceneUrl: asset.sceneUrl ?? undefined,
+    representation: asset.representation ?? 'panorama',
+    planJson: asset.planJson ?? undefined,
     isDemo: asset.isDemo,
     note: asset.note,
     archivedAt: iso(asset.archivedAt),

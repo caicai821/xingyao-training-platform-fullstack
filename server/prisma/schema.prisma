@@ -391,6 +391,10 @@ model SceneAsset {
   previewUrl     String?
   sceneFileUrl   String?
   sceneUrl       String?
+  /** 场景渲染表示：panorama / 3dgs / glb；旧资产默认 panorama */
+  representation String          @default("panorama")
+  /** 训练编排计划：锚点、热区、步骤映射；为空表示尚未编排 */
+  planJson       Json?
   isDemo         Boolean         @default(true)
   note           String          @default("")
   archivedAt     DateTime?

@@ -31,12 +31,14 @@ const SceneCenterPage = lazy(() => import('@/pages/scenes/SceneCenterPage'))
 const TextScenePage = lazy(() => import('@/pages/scenes/TextScenePage'))
 const ImageScenePage = lazy(() => import('@/pages/scenes/ImageScenePage'))
 const ScriptScenePage = lazy(() => import('@/pages/scenes/ScriptScenePage'))
+const CaptureScenePage = lazy(() => import('@/pages/scenes/CaptureScenePage'))
 const TasksPage = lazy(() => import('@/pages/scenes/TasksPage'))
 const TaskDetailPage = lazy(() => import('@/pages/scenes/TaskDetailPage'))
 const TaskResultPage = lazy(() => import('@/pages/scenes/TaskResultPage'))
 const AssetsPage = lazy(() => import('@/pages/assets/AssetsPage'))
 const AssetDetailPage = lazy(() => import('@/pages/assets/AssetDetailPage'))
 const RecordsPage = lazy(() => import('@/pages/RecordsPage'))
+const TrainingPlayerPage = lazy(() => import('@/pages/training/TrainingPlayerPage'))
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'))
 
 function ScrollToTop() {
@@ -155,12 +157,15 @@ export default function App() {
             <Route path="scenes/image" element={<ImageScenePage />} />
             <Route path="scenes/script" element={<ScriptScenePage />} />
             <Route path="scenes/script/:scriptId" element={<ScriptScenePage />} />
+            <Route path="scenes/capture" element={<CaptureScenePage />} />
             <Route path="scenes/tasks" element={<TasksPage />} />
             <Route path="scenes/tasks/:id" element={<TaskDetailPage />} />
             <Route path="scenes/tasks/:id/result" element={<TaskResultPage />} />
             <Route path="assets" element={<AssetsPage />} />
             <Route path="assets/:id" element={<AssetDetailPage />} />
             <Route path="records" element={<RecordsPage />} />
+            <Route path="training/asset/:assetId" element={<TrainingPlayerPage />} />
+            <Route path="training/package/:packageId" element={<TrainingPlayerPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

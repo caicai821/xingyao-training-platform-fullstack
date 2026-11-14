@@ -1,3 +1,5 @@
+import type { SceneRepresentation, SceneTrainingPlan } from './training'
+
 export type AbilityDimensionKey =
   | 'communication'
   | 'social'
@@ -275,6 +277,10 @@ export interface SceneAsset {
   previewUrl?: string
   sceneFileUrl?: string
   sceneUrl?: string
+  /** 场景渲染表示：全景 / 3DGS / GLB；旧资产缺省按 panorama 处理 */
+  representation?: SceneRepresentation
+  /** 训练编排计划：锚点、热区、步骤映射；为空表示尚未编排 */
+  planJson?: SceneTrainingPlan
   isDemo: boolean
   note: string
   archivedAt?: string

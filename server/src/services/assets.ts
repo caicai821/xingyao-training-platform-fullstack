@@ -72,6 +72,17 @@ export async function updateAsset(
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.tags !== undefined ? { tags: input.tags } : {}),
         ...(input.note !== undefined ? { note: input.note } : {}),
+        ...(input.representation !== undefined
+          ? { representation: input.representation }
+          : {}),
+        ...(input.planJson !== undefined
+          ? {
+              planJson:
+                input.planJson === null
+                  ? Prisma.JsonNull
+                  : (input.planJson as Prisma.InputJsonValue),
+            }
+          : {}),
       },
       include: { previewFile: true },
     })

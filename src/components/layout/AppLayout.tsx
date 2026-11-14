@@ -85,6 +85,23 @@ export function AppLayout() {
     )
   }
 
+  // 训练播放器是沉浸式全屏：隐藏侧边栏与顶栏，但不绕过登录守卫。
+  if (location.pathname.startsWith('/training/')) {
+    return (
+      <div className="min-h-screen bg-ink-950">
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-ink-950 text-white/60">
+              正在准备训练舞台…
+            </div>
+          }
+        >
+          <Outlet />
+        </Suspense>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen bg-canvas">
       <aside

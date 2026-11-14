@@ -6,6 +6,8 @@ import {
   Copy,
   FileText,
   Image as ImageIcon,
+  ListChecks,
+  Play,
   Target,
   UserRound,
 } from 'lucide-react'
@@ -111,6 +113,17 @@ export default function TaskResultPage() {
                 <Button icon={<ImageIcon />}>查看场景资产</Button>
               </Link>
             )}
+            {asset?.planJson && script ? (
+              <Link to={`/training/asset/${asset.id}`}>
+                <Button icon={<Play />}>开始训练</Button>
+              </Link>
+            ) : asset ? (
+              <Link to={`/assets/${asset.id}`}>
+                <Button variant="outline" icon={<ListChecks />}>
+                  编排为训练场景
+                </Button>
+              </Link>
+            ) : null}
           </>
         }
       />

@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import {
   ArrowRight,
   Box,
+  Camera,
   CheckCircle2,
   FileText,
   Image as ImageIcon,
@@ -35,6 +36,14 @@ const methods = [
     to: '/scenes/script',
     icon: ListChecks,
   },
+  {
+    key: 'capture',
+    title: '实景重建',
+    description: '用空教室照片重建照片级 3DGS 场景。',
+    points: ['手机拍摄 100–300 张', '3DGS 接近实拍', '本地场景包 · 实验功能'],
+    to: '/scenes/capture',
+    icon: Camera,
+  },
 ] as const
 
 export function SceneCanvasHero() {
@@ -45,7 +54,7 @@ export function SceneCanvasHero() {
           <p className="text-[11px] font-medium tracking-[0.08em] text-ink-400">3D 场景生成</p>
           <h1 className="mt-1 text-page font-semibold text-ink-900">场景生成</h1>
           <p className="mt-1 max-w-2xl text-label leading-5 text-ink-500">
-            选择文本、图像或训练脚本作为输入，生成可进入的 3D 训练情境。
+            文本、图像、训练脚本用于生成式场景；实景重建用于核心教室的照片级 3DGS 场景。生成后编排为可训练场景包。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -62,7 +71,7 @@ export function SceneCanvasHero() {
         </div>
       </div>
 
-      <div className="mt-5 grid flex-1 gap-4 sm:grid-cols-3">
+      <div className="mt-5 grid flex-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {methods.map((method, index) => {
           const Icon = method.icon
           return (

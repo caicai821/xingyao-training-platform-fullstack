@@ -398,6 +398,7 @@ function createAssetForTask(db: MockDatabase, task: SceneTask): SceneAsset {
     updatedAt: nowISO(),
     tags: [task.sceneConfig.sceneType, SOURCE_TYPE_LABELS[task.sourceType], '演示场景'],
     previewSeed: `${task.id}:${task.sceneName}:${hashString(task.prompt)}`,
+    representation: 'panorama',
     isDemo: true,
     note: '场景资产已生成，关联到对应的场景任务。',
   }

@@ -1,0 +1,771 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Clock3,
+  Eye,
+  Loader2,
+  Play,
+  RefreshCw,
+  Volume2,
+  VolumeX,
+  Waves,
+} from 'lucide-react'
+import { useAppData } from '@/context/AppDataContext'
+import { useToast } from '@/context/ToastContext'
+import { errorMessage } from '@/hooks/useAsyncAction'
+import { Badge } from '@/components/ui/feedback'
+import { Button, ConfirmDialog } from '@/components/ui'
+import { PhotorealStage } from '@/components/training/PhotorealStage'
+import { TrainingHUD } from '@/components/training/TrainingHUD'
+import { TherapistBar } from '@/components/training/TherapistBar'
+import { compileTrainingPlan } from '@/training/compilePlan'
+import { blueprintForScene } from '@/training/plans/scene-blueprints'
+import {
+  getLocalPackage,
+  localPackageUrl,
+} from '@/training/localPackages'
+import {
+  buildInteractionInput,
+  buildSessionSummary,
+  helpLevelLabel,
+} from '@/training/session'
+import { previewTextureUrl } from '@/services/http'
+import { uid } from '@/lib/utils'
+import type { SceneAsset, TrainingScript } from '@/types'
+import type {
+  PromptLevel,
+  SceneRepresentation,
+  SceneTrainingPlan,
+  TrainingSessionSummary,
+  TrainingStepResult,
+  TrainingStepResultValue,
+} from '@/types/training'
+
+type Phase = 'intro' | 'running' | 'paused' | 'summary'
+
+interface ResolvedTraining {
+  errorTitle?: string
+  errorDetail?: string
+  title: string
+  script?: TrainingScript
+  learnerName?: string
+  learnerId?: string
+  plan?: SceneTrainingPlan
+  representation: SceneRepresentation
+  environmentUrl?: string
+  actorUrl?: string
+  taskId?: string
+  sourceLabel: string
+  asset?: SceneAsset
+  isDemo?: boolean
+}
+
+function isSplatUrl(url?: string): boolean {
+  if (!url) return false
+  const clean = url.split('?')[0].toLowerCase()
+  return ['.spz', '.sog', '.ply', '.splat', '.ksplat'].some((ext) => clean.endsWith(ext))
+}
+
+function ScreenShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="relative flex min-h-screen flex-col bg-ink-950 text-white">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(54,120,160,0.18),transparent_55%)]" />
+      <div className="relative z-10 flex min-h-screen flex-col">{children}</div>
+    </div>
+  )
+}
+
+export default function TrainingPlayerPage() {
+  const { assetId, packageId } = useParams()
+  const navigate = useNavigate()
+  const { assets, scripts, learners, services, refreshAll } = useAppData()
+  const { toast } = useToast()
+
+  const resolved = useMemo<ResolvedTraining>(() => {
+    if (assetId) {
+      const asset = assets.find((item) => item.id === assetId)
+      if (!asset) {
+        return { errorTitle: '未找到场景资产', title: '训练', representation: 'panorama', sourceLabel: '—' }
+      }
+      const script = asset.scriptId ? scripts.find((item) => item.id === asset.scriptId) : undefined
+      const learnerId = asset.learnerId ?? script?.learnerId
+      const learner = learnerId ? learners.find((item) => item.id === learnerId) : undefined
+      const representation = asset.representation ?? 'panorama'
+      let environmentUrl: string | undefined
+      if (representation === 'panorama') {
+        environmentUrl = asset.previewUrl
+          ? previewTextureUrl(asset.previewUrl) ?? asset.previewUrl
+          : undefined
+        // 演示数据没有真实生成图；只对演示教室补一张本地演示全景，不影响真实资产。
+        if (!environmentUrl && asset.isDemo && /教室|课堂/.test(asset.sceneType)) {
+          environmentUrl = '/demo/classroom-panorama.jpg'
+        }
+      } else if (representation === '3dgs') {
+        environmentUrl = [asset.sceneFileUrl, asset.sceneUrl, asset.previewUrl].find(isSplatUrl)
+      } else {
+        environmentUrl = asset.sceneFileUrl ?? asset.sceneUrl
+      }
+      if (!asset.planJson) {
+        return {
+          errorTitle: '该场景还没有编排为训练场景',
+          errorDetail: '请先在场景资产页生成训练计划草稿并标定锚点，再开始训练。',
+          title: asset.name,
+          asset,
+          script,
+          learnerId,
+          learnerName: learner?.name,
+          representation,
+          environmentUrl,
+          taskId: asset.taskId,
+          sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+        }
+      }
+      if (!script) {
+        return {
+          errorTitle: '该场景还没有关联训练脚本',
+          errorDetail: '训练需要脚本步骤、提示语和观察点；请先在资产页关联已确认脚本。',
+          title: asset.name,
+          asset,
+          representation,
+          environmentUrl,
+          taskId: asset.taskId,
+          sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+        }
+      }
+      if (!learner) {
+        return {
+          errorTitle: '缺少学员信息',
+          errorDetail: '请先在场景资产或训练脚本中关联学员，训练记录才能写入画像。',
+          title: asset.name,
+          asset,
+          script,
+          representation,
+          environmentUrl,
+          taskId: asset.taskId,
+          sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+        }
+      }
+      return {
+        title: asset.name,
+        asset,
+        script,
+        learnerId: learner.id,
+        learnerName: learner.name,
+        plan: asset.planJson,
+        representation,
+        environmentUrl,
+        taskId: asset.taskId,
+        sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+        isDemo: asset.isDemo,
+      }
+    }
+
+    if (packageId) {
+      const pkg = getLocalPackage(packageId)
+      if (!pkg) {
+        return { errorTitle: '未找到本地场景包', title: '训练', representation: '3dgs', sourceLabel: '实景重建' }
+      }
+      const script = pkg.scriptId ? scripts.find((item) => item.id === pkg.scriptId) : undefined
+      const learnerId = pkg.learnerId ?? script?.learnerId
+      const learner = learnerId ? learners.find((item) => item.id === learnerId) : undefined
+      if (!script) {
+        return {
+          errorTitle: '该场景包还没有关联训练脚本',
+          errorDetail: '请回到实景重建页关联一个已确认脚本。',
+          title: pkg.name,
+          representation: '3dgs',
+          environmentUrl: localPackageUrl(pkg, pkg.splatFile),
+          sourceLabel: '实景重建',
+        }
+      }
+      if (!learner) {
+        return {
+          errorTitle: '缺少学员信息',
+          errorDetail: '请先在场景包或训练脚本中关联学员。',
+          title: pkg.name,
+          script,
+          representation: '3dgs',
+          environmentUrl: localPackageUrl(pkg, pkg.splatFile),
+          sourceLabel: '实景重建',
+        }
+      }
+      const compiledPlan = compileTrainingPlan({
+        script,
+        blueprint: blueprintForScene(pkg.sceneType),
+      })
+      if (pkg.anchors?.length) {
+        const anchorIds = new Set(pkg.anchors.map((anchor) => anchor.id))
+        const fallbackAnchor = pkg.anchors[0]
+        compiledPlan.anchors = pkg.anchors
+        compiledPlan.steps = compiledPlan.steps.map((step) =>
+          anchorIds.has(step.anchorId)
+            ? step
+            : { ...step, anchorId: fallbackAnchor.id, hotspotIds: [] },
+        )
+      }
+      return {
+        title: pkg.name,
+        script,
+        learnerId: learner.id,
+        learnerName: learner.name,
+        plan: compiledPlan,
+        representation: '3dgs',
+        environmentUrl: localPackageUrl(pkg, pkg.splatFile),
+        actorUrl: pkg.actorFile ? localPackageUrl(pkg, pkg.actorFile) : undefined,
+        sourceLabel: '实景重建',
+      }
+    }
+
+    return { errorTitle: '训练入口参数缺失', title: '训练', representation: 'panorama', sourceLabel: '—' }
+  }, [assetId, packageId, assets, scripts, learners])
+
+  const steps = resolved.plan?.steps ?? []
+
+  const [phase, setPhase] = useState<Phase>('intro')
+  const [stepIndex, setStepIndex] = useState(0)
+  const currentStep = steps[Math.min(stepIndex, Math.max(steps.length - 1, 0))] ?? steps[0]
+  const [results, setResults] = useState<TrainingStepResult[]>([])
+  const [helpLevel, setHelpLevel] = useState<PromptLevel>(0)
+  const [note, setNote] = useState('')
+  const [ttsEnabled, setTtsEnabled] = useState(true)
+  const [reducedMotion, setReducedMotion] = useState(false)
+  const [sessionSummary, setSessionSummary] = useState<TrainingSessionSummary | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false)
+
+  const sessionIdRef = useRef('')
+  const sessionStartedAtRef = useRef(0)
+  const stepStartedAtRef = useRef(0)
+  const pauseStartedAtRef = useRef(0)
+  const pausedMsRef = useRef(0)
+
+  const currentAnchor = useMemo(() => {
+    if (!resolved.plan || !currentStep) return undefined
+    return (
+      resolved.plan.anchors.find((anchor) => anchor.id === currentStep.anchorId) ??
+      resolved.plan.anchors[0]
+    )
+  }, [resolved.plan, currentStep])
+
+  const speak = useCallback(
+    (text: string) => {
+      if (!ttsEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return
+      window.speechSynthesis.cancel()
+      const utterance = new SpeechSynthesisUtterance(text)
+      utterance.lang = 'zh-CN'
+      utterance.rate = 0.9
+      utterance.pitch = 1
+      window.speechSynthesis.speak(utterance)
+    },
+    [ttsEnabled],
+  )
+
+  const stopSpeaking = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+  }, [])
+
+  const submitSummary = useCallback(
+    async (summary: TrainingSessionSummary) => {
+      if (!resolved.plan || !resolved.learnerId) return
+      setSubmitting(true)
+      setSubmitError('')
+      try {
+        await services.evidence.submitInteraction(
+          buildInteractionInput(summary, resolved.plan, resolved.taskId),
+        )
+        setSubmitted(true)
+        await refreshAll(true)
+        toast({
+          title: '训练记录已写入画像',
+          description: '已完成提示等级、独立完成率和观察点的汇总。',
+        })
+      } catch (cause) {
+        setSubmitError(errorMessage(cause))
+        setSubmitted(false)
+      } finally {
+        setSubmitting(false)
+      }
+    },
+    [refreshAll, resolved.learnerId, resolved.plan, resolved.taskId, services.evidence, toast],
+  )
+
+  const finish = useCallback(
+    (finalResults: TrainingStepResult[], status: 'completed' | 'abandoned') => {
+      if (!resolved.script || !resolved.learnerId || !resolved.plan) return
+      const endedAt = new Date().toISOString()
+      const pausedExtra =
+        phase === 'paused' && pauseStartedAtRef.current > 0
+          ? Date.now() - pauseStartedAtRef.current
+          : 0
+      const durationMs = Math.max(
+        0,
+        Date.now() - sessionStartedAtRef.current - pausedMsRef.current - pausedExtra,
+      )
+      const summary = buildSessionSummary({
+        id: sessionIdRef.current,
+        scriptId: resolved.script.id,
+        assetId: resolved.asset?.id ?? packageId ?? 'local',
+        learnerId: resolved.learnerId,
+        startedAt: new Date(sessionStartedAtRef.current).toISOString(),
+        endedAt,
+        status,
+        results: finalResults,
+        totalSteps: steps.length,
+        durationMs,
+      })
+      stopSpeaking()
+      setSessionSummary(summary)
+      setPhase('summary')
+      void submitSummary(summary)
+    },
+    [packageId, phase, resolved.asset?.id, resolved.learnerId, resolved.plan, resolved.script, steps.length, stopSpeaking, submitSummary],
+  )
+
+  const start = useCallback(() => {
+    sessionIdRef.current = uid('training')
+    sessionStartedAtRef.current = Date.now()
+    stepStartedAtRef.current = Date.now()
+    pausedMsRef.current = 0
+    setResults([])
+    setStepIndex(0)
+    setHelpLevel(0)
+    setNote('')
+    setSessionSummary(null)
+    setSubmitError('')
+    setSubmitted(false)
+    setPhase('running')
+  }, [])
+
+  const record = useCallback(
+    (value: TrainingStepResultValue) => {
+      if (!currentStep) return
+      if (phase !== 'running' && !(phase === 'paused' && value === 'abandoned')) return
+      const now = Date.now()
+      const result: TrainingStepResult = {
+        stepId: currentStep.stepId,
+        stepTitle: currentStep.title,
+        startedAt: new Date(stepStartedAtRef.current).toISOString(),
+        endedAt: new Date(now).toISOString(),
+        latencyMs: Math.max(0, now - stepStartedAtRef.current),
+        helpLevel,
+        result: value,
+        note: note.trim(),
+      }
+      const next = [...results, result]
+      setResults(next)
+      setNote('')
+      if (value === 'abandoned') {
+        finish(next, 'abandoned')
+        return
+      }
+      if (stepIndex >= steps.length - 1) {
+        finish(next, 'completed')
+        return
+      }
+      setStepIndex(stepIndex + 1)
+      setHelpLevel(0)
+      stepStartedAtRef.current = now
+    },
+    [currentStep, finish, helpLevel, note, phase, results, stepIndex, steps.length],
+  )
+
+  const togglePause = useCallback(() => {
+    if (phase === 'running') {
+      pauseStartedAtRef.current = Date.now()
+      stopSpeaking()
+      setPhase('paused')
+      return
+    }
+    if (phase === 'paused') {
+      const delta = Date.now() - pauseStartedAtRef.current
+      pausedMsRef.current += delta
+      stepStartedAtRef.current += delta
+      setPhase('running')
+    }
+  }, [phase, stopSpeaking])
+
+  const repeatPrompt = useCallback(() => {
+    if (currentStep) speak(currentStep.promptText)
+  }, [currentStep, speak])
+
+  const handleHotspotClick = useCallback(
+    (hotspot: { label: string }) => {
+      setNote((previous) => previous || `孩子点击了「${hotspot.label}」`)
+      speak(hotspot.label)
+    },
+    [speak],
+  )
+
+  useEffect(() => {
+    if (phase !== 'running' || !currentStep) return
+    speak(currentStep.promptText)
+    return () => stopSpeaking()
+  }, [phase, stepIndex, currentStep, speak, stopSpeaking])
+
+  useEffect(() => () => stopSpeaking(), [stopSpeaking])
+
+  useEffect(() => {
+    if (phase !== 'running' && phase !== 'paused') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (event.key >= '0' && event.key <= '5') {
+        setHelpLevel(Number(event.key) as PromptLevel)
+        return
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        record('independent')
+        return
+      }
+      if (event.key === 'Backspace') {
+        event.preventDefault()
+        record('not_completed')
+        return
+      }
+      if (event.key.toLowerCase() === 'r') {
+        event.preventDefault()
+        repeatPrompt()
+        return
+      }
+      if (event.key.toLowerCase() === 'p') {
+        event.preventDefault()
+        togglePause()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [phase, record, repeatPrompt, togglePause])
+
+  if (resolved.errorTitle) {
+    return (
+      <ScreenShell>
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-white/5 p-6 text-center shadow-2xl backdrop-blur">
+            <div className="mx-auto flex size-11 items-center justify-center rounded-full bg-amber-300/15 text-amber-200">
+              <Eye className="size-5" />
+            </div>
+            <h1 className="mt-3 text-lg font-semibold">{resolved.errorTitle}</h1>
+            <p className="mt-2 text-[12px] leading-6 text-white/55">{resolved.errorDetail}</p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              {resolved.asset && (
+                <Link to={`/assets/${resolved.asset.id}`}>
+                  <Button variant="outline" className="border-white/20 text-white hover:bg-white/10">
+                    返回场景资产
+                  </Button>
+                </Link>
+              )}
+              <Link to="/scenes">
+                <Button variant="ghost" className="text-white/60 hover:bg-white/10 hover:text-white">
+                  返回场景生成
+                </Button>
+              </Link>
+            </div>
+          </div>
+        </div>
+      </ScreenShell>
+    )
+  }
+
+  if (phase === 'intro') {
+    return (
+      <ScreenShell>
+        <div className="flex flex-1 items-center justify-center p-5">
+          <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-white/5 p-6 shadow-2xl backdrop-blur sm:p-8">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="brand">训练会话</Badge>
+              <Badge tone={resolved.representation === '3dgs' ? 'success' : 'neutral'}>
+                {resolved.sourceLabel}
+              </Badge>
+              {resolved.isDemo && <Badge tone="warning">演示场景</Badge>}
+              <span className="text-[11px] text-white/40">{steps.length} 个步骤</span>
+            </div>
+            <h1 className="mt-3 text-2xl font-semibold">{resolved.title}</h1>
+            <p className="mt-2 text-[13px] leading-6 text-white/55">
+              {resolved.learnerName} · {resolved.script?.name}
+            </p>
+            <div className="mt-5 rounded-xl border border-white/10 bg-ink-950/50 p-4 text-[12px] leading-6 text-white/60">
+              <p className="font-medium text-white/80">开始前请确认</p>
+              <ul className="mt-2 space-y-1.5">
+                <li>· 孩子看大屏，在现实世界用语言或手势回应；不需要键盘移动。</li>
+                <li>· 治疗师控制步骤、提示等级、暂停和记录；孩子可随时暂停或退出。</li>
+                <li>· 语音提示只读当前一步；如果孩子对声音敏感，可先关闭语音。</li>
+                <li>· 记录会汇总为交互证据，写入能力画像；不宣称疗效。</li>
+              </ul>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setTtsEnabled((value) => !value)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] text-white/70 hover:bg-white/10"
+              >
+                {ttsEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+                语音提示：{ttsEnabled ? '开' : '关'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setReducedMotion((value) => !value)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] text-white/70 hover:bg-white/10"
+              >
+                <Waves className="size-3.5" />
+                减少动态：{reducedMotion ? '开' : '关'}
+              </button>
+            </div>
+            <div className="mt-6 flex flex-wrap items-center gap-2">
+              <Button
+                icon={<Play />}
+                onClick={start}
+                disabled={!resolved.environmentUrl}
+                className="bg-brand-600 text-white hover:bg-brand-700"
+              >
+                开始训练
+              </Button>
+              <Button
+                variant="ghost"
+                className="text-white/55 hover:bg-white/10 hover:text-white"
+                onClick={() => navigate(-1)}
+              >
+                返回
+              </Button>
+              {!resolved.environmentUrl && (
+                <span className="text-[11px] text-amber-200/80">场景文件缺失，暂时无法开始。</span>
+              )}
+            </div>
+          </div>
+        </div>
+      </ScreenShell>
+    )
+  }
+
+  if (phase === 'summary' && sessionSummary) {
+    const durationSeconds = Math.round(sessionSummary.durationMs / 1000)
+    return (
+      <ScreenShell>
+        <div className="flex flex-1 items-center justify-center p-5">
+          <div className="w-full max-w-3xl rounded-2xl border border-white/15 bg-white/5 p-6 shadow-2xl backdrop-blur sm:p-8">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={sessionSummary.status === 'completed' ? 'success' : 'warning'}>
+                {sessionSummary.status === 'completed' ? '训练完成' : '提前结束'}
+              </Badge>
+              <span className="text-[11px] text-white/40">
+                {resolved.learnerName} · {resolved.script?.name}
+              </span>
+            </div>
+            <h1 className="mt-3 text-2xl font-semibold">会话摘要</h1>
+            <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[
+                ['完成步数', `${sessionSummary.completedSteps}/${sessionSummary.totalSteps}`],
+                ['独立完成率', `${Math.round(sessionSummary.independentRate * 100)}%`],
+                ['平均提示等级', String(sessionSummary.averageHelpLevel)],
+                ['总时长', `${Math.floor(durationSeconds / 60)}分${durationSeconds % 60}秒`],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-xl border border-white/10 bg-ink-950/45 p-3">
+                  <p className="text-[10px] text-white/40">{label}</p>
+                  <p className="mt-1 text-xl font-semibold text-white">{value}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-5 overflow-hidden rounded-xl border border-white/10">
+              <div className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,0.7fr))] gap-2 border-b border-white/10 bg-white/5 px-3 py-2 text-[10px] text-white/40">
+                <span>步骤</span>
+                <span>结果</span>
+                <span>提示等级</span>
+                <span>用时</span>
+              </div>
+              {sessionSummary.results.map((result) => (
+                <div
+                  key={`${result.stepId}-${result.endedAt}`}
+                  className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,0.7fr))] gap-2 border-b border-white/5 px-3 py-2 text-[11px] text-white/65 last:border-0"
+                >
+                  <span className="truncate">{result.stepTitle}</span>
+                  <span>{result.result === 'independent' ? '独立' : result.result === 'prompted' ? '提示后' : result.result === 'abandoned' ? '退出' : '未完成'}</span>
+                  <span>{helpLevelLabel(result.helpLevel)}</span>
+                  <span>{Math.round(result.latencyMs / 1000)}s</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px]">
+              {submitting && (
+                <span className="inline-flex items-center gap-1.5 text-white/50">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  正在写入画像…
+                </span>
+              )}
+              {submitted && (
+                <span className="inline-flex items-center gap-1.5 text-success-300">
+                  <CheckCircle2 className="size-3.5" />
+                  已写入画像反馈
+                </span>
+              )}
+              {submitError && (
+                <span className="inline-flex items-center gap-2 text-amber-200">
+                  写入失败：{submitError}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => sessionSummary && void submitSummary(sessionSummary)}
+                  >
+                    重试
+                  </button>
+                </span>
+              )}
+            </div>
+
+            <div className="mt-6 flex flex-wrap gap-2">
+              <Link to={resolved.learnerId ? `/profiles/${resolved.learnerId}` : '/profiles'}>
+                <Button className="bg-brand-600 text-white hover:bg-brand-700">查看画像更新</Button>
+              </Link>
+              <Button
+                variant="outline"
+                className="border-white/20 text-white hover:bg-white/10"
+                icon={<RefreshCw />}
+                onClick={start}
+              >
+                再练一次
+              </Button>
+              <Link to={resolved.script ? `/scripts/${resolved.script.id}` : '/scripts'}>
+                <Button variant="ghost" className="text-white/55 hover:bg-white/10 hover:text-white">
+                  返回脚本
+                </Button>
+              </Link>
+            </div>
+            <p className="mt-4 text-[10px] leading-5 text-white/30">
+              数据用途：提示等级、独立完成率、时延与观察点汇总会写入交互证据；仅作训练参考，不替代临床评估。
+            </p>
+          </div>
+        </div>
+      </ScreenShell>
+    )
+  }
+
+  return (
+    <ScreenShell>
+      <div className="relative flex-1 overflow-hidden">
+        <PhotorealStage
+          representation={resolved.representation}
+          environmentUrl={resolved.environmentUrl}
+          anchor={currentAnchor}
+          reducedMotion={reducedMotion}
+          hotspots={resolved.plan?.hotspots ?? []}
+          onHotspotClick={handleHotspotClick}
+          actorUrl={resolved.actorUrl}
+          className="absolute inset-0"
+        />
+
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-ink-950/80 to-transparent px-4 py-3">
+          <div className="pointer-events-auto flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<ArrowLeft />}
+              className="text-white/70 hover:bg-white/10 hover:text-white"
+              onClick={() => setConfirmEndOpen(true)}
+            >
+              结束
+            </Button>
+            <div className="min-w-0">
+              <p className="truncate text-[12px] font-medium text-white/85">{resolved.title}</p>
+              <p className="text-[10px] text-white/40">
+                {resolved.learnerName} · 第 {stepIndex + 1}/{steps.length} 步
+              </p>
+            </div>
+          </div>
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/60">
+              <Clock3 className="size-3" />
+              {phase === 'paused' ? '已暂停' : '进行中'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setTtsEnabled((value) => !value)}
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
+            >
+              {ttsEnabled ? <Volume2 className="size-3" /> : <VolumeX className="size-3" />}
+              语音
+            </button>
+            <button
+              type="button"
+              onClick={() => setReducedMotion((value) => !value)}
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
+            >
+              <Waves className="size-3" />
+              减少动态
+            </button>
+            <button
+              type="button"
+              onClick={togglePause}
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
+            >
+              {phase === 'paused' ? '继续' : '暂停'}
+            </button>
+          </div>
+        </div>
+
+        {phase === 'paused' && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-ink-950/60 backdrop-blur-sm">
+            <div className="rounded-2xl border border-white/15 bg-ink-950/80 px-8 py-6 text-center">
+              <p className="text-lg font-semibold">已暂停</p>
+              <p className="mt-1 text-[12px] text-white/50">孩子可以休息一下；计时已暂停。</p>
+              <Button
+                className="mt-4 bg-brand-600 text-white hover:bg-brand-700"
+                icon={<Play />}
+                onClick={togglePause}
+              >
+                继续训练
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {currentStep && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 p-4">
+            <div className="mx-auto flex max-w-[1500px] flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+              <TrainingHUD
+                step={currentStep}
+                stepIndex={stepIndex}
+                totalSteps={steps.length}
+                onRepeat={repeatPrompt}
+                ttsEnabled={ttsEnabled}
+              />
+              <div className="xl:max-w-2xl xl:flex-1">
+                <TherapistBar
+                  helpLevel={helpLevel}
+                  onHelpLevel={setHelpLevel}
+                  note={note}
+                  onNote={setNote}
+                  onResult={record}
+                  onRepeat={repeatPrompt}
+                  onPause={togglePause}
+                  paused={phase === 'paused'}
+                  onEnd={() => setConfirmEndOpen(true)}
+                  observationKeys={currentStep.observationKeys}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={confirmEndOpen}
+        title="结束本次训练？"
+        description="已完成的步骤会保留，并按“提前结束”写入交互证据。"
+        confirmLabel="结束并记录"
+        tone="danger"
+        onConfirm={() => {
+          setConfirmEndOpen(false)
+          record('abandoned')
+        }}
+        onClose={() => setConfirmEndOpen(false)}
+      />
+    </ScreenShell>
+  )
+}

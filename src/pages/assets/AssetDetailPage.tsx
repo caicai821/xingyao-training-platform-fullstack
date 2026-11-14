@@ -3,9 +3,12 @@ import { Link, useParams } from 'react-router-dom'
 import {
   Box,
   Image as ImageIcon,
+  ListChecks,
   Pencil,
+  Play,
   Plus,
   Save,
+  Sparkles,
 } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
@@ -28,10 +31,14 @@ import { SourceTypeBadge } from '@/components/domain/StatusBadges'
 import { AssociationTrail } from '@/components/domain/WorkflowChain'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import { ScenePreview } from '@/components/domain/ScenePreview'
+import { AnchorCalibrator } from '@/components/training/AnchorCalibrator'
+import { compileObservationPlan, compileTrainingPlan } from '@/training/compilePlan'
+import { compileClassroomRequestHelpPlan } from '@/training/plans/classroom-request-help'
 import { latestProfileFor } from '@/lib/selectors'
 import { previewTextureUrl } from '@/services/http'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 import type { SceneAsset } from '@/types'
+import type { SceneTrainingPlan } from '@/types/training'
 
 interface EditForm {
   name: string
@@ -47,6 +54,9 @@ export default function AssetDetailPage() {
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState<EditForm | null>(null)
   const [saving, setSaving] = useState(false)
+  const [calibratorOpen, setCalibratorOpen] = useState(false)
+  const [drafting, setDrafting] = useState(false)
+  const [savingPlan, setSavingPlan] = useState(false)
 
   const asset = assets.find((item) => item.id === id)
 
@@ -109,6 +119,60 @@ export default function AssetDetailPage() {
     }
   }
 
+  const generateDraft = async () => {
+    setDrafting(true)
+    try {
+      const plan = script
+        ? /课堂|教室/.test(asset.sceneType)
+          ? compileClassroomRequestHelpPlan(script)
+          : compileTrainingPlan({ script })
+        : compileObservationPlan(asset.sceneType)
+      await services.assets.update(asset.id, {
+        planJson: plan,
+        representation: asset.representation ?? 'panorama',
+      })
+      await refreshAll(true)
+      setCalibratorOpen(true)
+      toast({
+        title: '训练计划草稿已生成',
+        description: script
+          ? '已按脚本步骤映射锚点、热区和观察点，请标定实际视角。'
+          : '该资产未关联脚本，已生成场景观察计划；正式训练建议关联已确认脚本。',
+      })
+    } catch (cause) {
+      toast({ tone: 'error', title: '生成草稿失败', description: errorMessage(cause) })
+    } finally {
+      setDrafting(false)
+    }
+  }
+
+  const openOrchestration = () => {
+    if (asset.planJson) {
+      setCalibratorOpen(true)
+      return
+    }
+    void generateDraft()
+  }
+
+  const savePlan = async (plan: SceneTrainingPlan) => {
+    setSavingPlan(true)
+    try {
+      await services.assets.update(asset.id, {
+        planJson: plan,
+        representation: asset.representation ?? 'panorama',
+      })
+      await refreshAll(true)
+      setCalibratorOpen(false)
+      toast({ title: '训练编排已保存', description: '现在可以开始训练会话。' })
+    } catch (cause) {
+      toast({ tone: 'error', title: '保存编排失败', description: errorMessage(cause) })
+    } finally {
+      setSavingPlan(false)
+    }
+  }
+
+  const trainingReady = Boolean(asset.planJson && script && learner)
+
   return (
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
       <PageHeader
@@ -136,6 +200,19 @@ export default function AssetDetailPage() {
                 </Button>
               </Link>
             )}
+            {trainingReady && (
+              <Link to={`/training/asset/${asset.id}`}>
+                <Button icon={<Play />}>开始训练</Button>
+              </Link>
+            )}
+            <Button
+              variant="outline"
+              icon={<ListChecks />}
+              onClick={openOrchestration}
+              loading={drafting}
+            >
+              {asset.planJson ? '编辑训练编排' : '编排为训练场景'}
+            </Button>
             <Button icon={<Pencil />} onClick={() => startEdit(asset)}>
               编辑信息
             </Button>
@@ -202,6 +279,112 @@ export default function AssetDetailPage() {
               <p className="mt-4 rounded-lg bg-ink-50 px-3.5 py-3 text-caption leading-5 text-ink-500">
                 备注：{asset.note}
               </p>
+            )}
+          </SectionCard>
+
+          <SectionCard
+            title="训练编排"
+            description="把场景资产变成可执行的训练场景包：锚点、热区、步骤映射与观察点。"
+            actions={
+              <Badge tone={asset.planJson ? 'success' : 'neutral'}>
+                {asset.planJson ? '已编排' : '未编排'}
+              </Badge>
+            }
+          >
+            {!asset.planJson ? (
+              <div className="rounded-xl border border-dashed border-line bg-warm px-4 py-5">
+                <p className="flex items-center gap-1.5 text-label font-medium text-ink-700">
+                  <Sparkles className="size-4 text-brand-500" />
+                  还没有训练计划
+                </p>
+                <p className="mt-1 text-caption leading-5 text-ink-500">
+                  生成草稿会根据{script ? '训练脚本步骤' : '场景类型与关键元素'}映射锚点、热区和观察点；
+                  治疗师再按实际画面标定视角。
+                </p>
+                <Button
+                  size="sm"
+                  className="mt-3"
+                  icon={<ListChecks />}
+                  loading={drafting}
+                  onClick={() => void generateDraft()}
+                >
+                  生成训练计划草稿
+                </Button>
+                {!script && (
+                  <p className="mt-2 text-caption text-warning-600">
+                    当前资产未关联训练脚本：只能生成场景观察计划，正式训练需要先关联已确认脚本。
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    ['锚点', `${asset.planJson.anchors.length} 个`],
+                    ['热区', `${asset.planJson.hotspots.length} 个`],
+                    ['步骤', `${asset.planJson.steps.length} 个`],
+                    [
+                      '观察点',
+                      `${new Set(asset.planJson.steps.flatMap((step) => step.observationKeys)).size} 个`,
+                    ],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-lg border border-line bg-white px-3 py-2">
+                      <p className="text-caption text-ink-400">{label}</p>
+                      <p className="mt-0.5 text-label font-medium text-ink-800">{value}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div className="rounded-lg border border-line p-3">
+                    <p className="text-caption font-medium text-ink-400">视角锚点</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {asset.planJson.anchors.map((anchor) => (
+                        <Badge key={anchor.id} tone="neutral">
+                          {anchor.label}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-line p-3">
+                    <p className="text-caption font-medium text-ink-400">步骤映射</p>
+                    <div className="mt-2 space-y-1.5">
+                      {asset.planJson.steps.map((step, index) => {
+                        const anchor = asset.planJson?.anchors.find(
+                          (item) => item.id === step.anchorId,
+                        )
+                        return (
+                          <p key={step.stepId} className="truncate text-caption text-ink-600">
+                            {index + 1}. {step.title} → {anchor?.label ?? step.anchorId}
+                          </p>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<ListChecks />}
+                    onClick={openOrchestration}
+                  >
+                    编辑编排 / 标定视角
+                  </Button>
+                  {trainingReady ? (
+                    <Link to={`/training/asset/${asset.id}`}>
+                      <Button size="sm" icon={<Play />}>
+                        开始训练
+                      </Button>
+                    </Link>
+                  ) : (
+                    <span className="text-caption text-warning-600">
+                      需要关联已确认脚本和学员后才能开始训练。
+                    </span>
+                  )}
+                </div>
+              </div>
             )}
           </SectionCard>
 
@@ -403,6 +586,15 @@ export default function AssetDetailPage() {
           </div>
         )}
       </Modal>
+
+      <AnchorCalibrator
+        open={calibratorOpen}
+        asset={asset}
+        plan={asset.planJson}
+        onClose={() => setCalibratorOpen(false)}
+        onSave={savePlan}
+        saving={savingPlan}
+      />
     </div>
   )
 }
