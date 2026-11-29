@@ -23,6 +23,7 @@ import {
   Select,
 } from '@/components/ui'
 import { Badge } from '@/components/ui/feedback'
+import { Scanning3DStage } from '@/components/domain/Scanning3DStage'
 import { SCENE_TYPES } from '@/lib/constants'
 import { formatFileSize, relativeTime } from '@/lib/utils'
 import {
@@ -514,6 +515,18 @@ export default function CaptureScenePage() {
         </div>
 
         <div className="space-y-5 lg:sticky lg:top-24">
+          <Scanning3DStage
+            mode="reconstruction"
+            progress={packages.length > 0 ? 100 : 75}
+            title="3DGS 实景重建视口"
+            subtitle={
+              packages.length > 0
+                ? '本地场景包已登记，高斯辐射场与相机空间锚点解算完成'
+                : '实景照片采集管线就绪，准备解算稀疏点云与高斯泼溅辐射场'
+            }
+            compact
+          />
+
           <Card className="p-5">
             <p className="text-label font-medium text-ink-700">为什么用 3DGS</p>
             <p className="mt-2 text-caption leading-6 text-ink-500">

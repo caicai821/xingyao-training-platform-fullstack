@@ -32,7 +32,7 @@ import {
   TagInput,
   Textarea,
 } from '@/components/ui'
-import { Badge } from '@/components/ui/feedback'
+import { Badge, PageSkeleton, SkeletonCard } from '@/components/ui/feedback'
 import {
   GoalStatusBadge,
   ProfileStatusBadge,
@@ -54,6 +54,8 @@ export default function ScriptDetailPage() {
     assets,
     services,
     refreshAll,
+    loading,
+    initialized,
   } = useAppData()
   const { toast } = useToast()
 
@@ -86,6 +88,13 @@ export default function ScriptDetailPage() {
   const script = scripts.find((item) => item.id === id)
 
   if (!script) {
+    if (loading || !initialized) {
+      return (
+        <div className="mx-auto w-full max-w-page animate-fade-in space-y-6">
+          <PageSkeleton />
+        </div>
+      )
+    }
     return (
       <EmptyState
         icon={<History />}
@@ -844,9 +853,9 @@ export default function ScriptDetailPage() {
       >
         <div className="space-y-3">
           {history === null || historyLoading ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-caption text-ink-400">
-              <RefreshCw className="h-4 w-4 animate-spin" />
-              正在加载历史版本…
+            <div className="space-y-3 py-2">
+              <SkeletonCard />
+              <SkeletonCard />
             </div>
           ) : history.length === 0 ? (
             <EmptyState title="暂无历史版本" description="脚本保存或重新生成后，旧版本会出现在这里。" />

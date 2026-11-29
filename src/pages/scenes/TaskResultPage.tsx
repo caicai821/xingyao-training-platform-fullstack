@@ -21,21 +21,29 @@ import {
   InfoGrid,
   SectionCard,
 } from '@/components/ui'
-import { Badge } from '@/components/ui/feedback'
+import { Badge, PageSkeleton } from '@/components/ui/feedback'
 import { SourceTypeBadge, TaskStatusBadge } from '@/components/domain/StatusBadges'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import { ScenePreview } from '@/components/domain/ScenePreview'
+import { PhotorealStage } from '@/components/training/PhotorealStage'
 import { previewTextureUrl } from '@/services/http'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 
 export default function TaskResultPage() {
   const { id } = useParams()
-  const { tasks, learners, goals, scripts, assets } = useAppData()
+  const { tasks, learners, goals, scripts, assets, loading, initialized } = useAppData()
   const { toast } = useToast()
 
   const task = tasks.find((item) => item.id === id)
 
   if (!task) {
+    if (loading || !initialized) {
+      return (
+        <div className="mx-auto w-full max-w-page animate-fade-in space-y-6">
+          <PageSkeleton />
+        </div>
+      )
+    }
     return (
       <EmptyState
         icon={<Box />}
@@ -140,7 +148,26 @@ export default function TaskResultPage() {
               </div>
               <Badge tone="success">生成完成</Badge>
             </div>
-            {task.result.previewUrl ? (
+            {asset?.representation === '3dgs' && (asset.sceneFileUrl ?? task.result.sceneFileUrl) ? (
+              <div className="relative aspect-[2/1] w-full overflow-hidden bg-ink-950">
+                <PhotorealStage
+                  representation="3dgs"
+                  environmentUrl={(asset.sceneFileUrl ?? task.result.sceneFileUrl) as string}
+                  anchor={asset.planJson?.anchors?.[0]}
+                  reducedMotion
+                  quality="preview"
+                  sceneRotation={asset.planJson?.sceneRotation}
+                  scenePivot={asset.planJson?.scenePivot}
+                  className="h-full w-full"
+                />
+                <span className="pointer-events-none absolute left-3 top-3 rounded-full bg-ink-950/70 px-2.5 py-1 text-[11px] text-white/75 backdrop-blur">
+                  3DGS 场景预览
+                </span>
+                <span className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-ink-950/60 px-2.5 py-1 text-[10px] text-white/50 backdrop-blur">
+                  拖动可查看四周
+                </span>
+              </div>
+            ) : task.result.previewUrl ? (
               <PanoramaViewer
                 src={previewTextureUrl(task.result.previewUrl) ?? task.result.previewUrl}
                 alt={task.sceneName}

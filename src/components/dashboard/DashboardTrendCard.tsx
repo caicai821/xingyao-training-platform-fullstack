@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { TrendingUp } from 'lucide-react'
-import { SectionCard, Tabs } from '@/components/ui'
+import { AnimatedNumber, SectionCard, Tabs } from '@/components/ui'
 import { MultiTrendChart, type MultiTrendSeries } from '@/components/charts'
 import { dailySeries, weeklySeries } from '@/lib/metrics'
 import { cn } from '@/lib/utils'
@@ -85,7 +85,9 @@ export function DashboardTrendCard({
             >
               <span className={cn('h-0.5 w-3 rounded-full', dotTones[item.tone])} aria-hidden="true" />
               {item.label}
-              <span className="tnum font-medium text-ink-800">{total}</span>
+              <span className="tnum font-medium text-ink-800">
+                <AnimatedNumber value={total} />
+              </span>
               {delta !== 0 && (
                 <span
                   className={cn(

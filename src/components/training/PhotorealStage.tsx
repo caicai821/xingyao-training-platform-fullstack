@@ -15,6 +15,12 @@ interface PhotorealStageProps {
   onHotspotClick?: (hotspot: SceneHotspot) => void
   actorUrl?: string
   className?: string
+  /** preview 用于资产卡片/详情预览，降低渲染分辨率；training 用于正式训练 */
+  quality?: 'preview' | 'training'
+  /** 场景模型朝向修正，单位：度 */
+  sceneRotation?: [number, number, number]
+  /** 旋转围绕的世界坐标点；缺省为原点 */
+  scenePivot?: [number, number, number]
 }
 
 function StageMessage({
@@ -101,6 +107,9 @@ export function PhotorealStage({
   onHotspotClick,
   actorUrl,
   className,
+  quality = 'training',
+  sceneRotation,
+  scenePivot,
 }: PhotorealStageProps) {
   if (representation === 'panorama') {
     if (!environmentUrl) {
@@ -150,6 +159,9 @@ export function PhotorealStage({
         onHotspotClick={onHotspotClick}
         actorUrl={actorUrl}
         className={className}
+        quality={quality}
+        sceneRotation={sceneRotation}
+        scenePivot={scenePivot}
       />
     )
   }
@@ -162,6 +174,28 @@ export function PhotorealStage({
   )
 }
 
+function applySplatTransform(
+  target: THREE.Object3D,
+  rotation?: [number, number, number],
+  pivot?: [number, number, number],
+) {
+  if (!rotation) return
+  const [rx, ry, rz] = rotation
+  const quaternion = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(
+      THREE.MathUtils.degToRad(rx),
+      THREE.MathUtils.degToRad(ry),
+      THREE.MathUtils.degToRad(rz),
+      'YXZ',
+    ),
+  )
+  const center = new THREE.Vector3(...(pivot ?? [0, 0, 0]))
+  const offset = center.clone().sub(center.clone().applyQuaternion(quaternion))
+  target.quaternion.copy(quaternion)
+  target.position.copy(offset)
+  target.updateMatrixWorld(true)
+}
+
 function SplatStage({
   environmentUrl,
   anchor,
@@ -170,6 +204,9 @@ function SplatStage({
   onHotspotClick,
   actorUrl,
   className,
+  quality,
+  sceneRotation,
+  scenePivot,
 }: {
   environmentUrl: string
   anchor?: CameraAnchor
@@ -178,14 +215,23 @@ function SplatStage({
   onHotspotClick?: (hotspot: SceneHotspot) => void
   actorUrl?: string
   className?: string
+  quality: 'preview' | 'training'
+  sceneRotation?: [number, number, number]
+  scenePivot?: [number, number, number]
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
   const boxRef = useRef<THREE.Box3 | null>(null)
+  const splatRef = useRef<SplatMesh | null>(null)
+  const sceneRotationRef = useRef(sceneRotation)
+  const scenePivotRef = useRef(scenePivot)
   const yawRef = useRef(0)
   const pitchRef = useRef(0)
   const dragRef = useRef({ active: false, x: 0, y: 0 })
+  const velocityRef = useRef({ yaw: 0, pitch: 0 })
+  const momentumRef = useRef(0)
   const animRef = useRef(0)
+  const renderRef = useRef<() => void>(() => {})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -195,11 +241,15 @@ function SplatStage({
 
     let disposed = false
     let splat: SplatMesh | null = null
+    let renderFrame = 0
+    let renderPending = false
+    // 高斯泼溅不需要 MSAA；关闭抗锯齿能明显降低填充压力。
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: false,
       powerPreference: 'high-performance',
     })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    // 3DGS 的关键瓶颈在填充率：固定 1x 像素比，再按品质缩放绘制缓冲。
+    renderer.setPixelRatio(1)
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = 1
@@ -216,17 +266,56 @@ function SplatStage({
     camera.rotation.order = 'YXZ'
     cameraRef.current = camera
 
-    const spark = new SparkRenderer({ renderer })
+    const renderNow = () => {
+      if (disposed || document.hidden) return
+      renderer.render(scene, camera)
+    }
+    // 只在画面真正变化时渲染：拖动、锚点切换、Spark 排序完成。
+    // 静止时不再每帧重绘，把 GPU 留给训练交互。
+    const scheduleRender = () => {
+      if (disposed || renderPending) return
+      renderPending = true
+      renderFrame = requestAnimationFrame(() => {
+        renderPending = false
+        renderNow()
+      })
+    }
+    renderRef.current = scheduleRender
+
+    const spark = new SparkRenderer({
+      renderer,
+      onDirty: scheduleRender,
+      // 略收窄高斯范围，减少近处大泼溅的填充开销。
+      maxStdDev: Math.sqrt(4),
+      // 851K 泼溅点全量排序很贵；限制排序频率，拖动时几乎看不出差别。
+      minSortIntervalMs: 50,
+      clipXY: 1.0,
+      maxPixelRadius: 192,
+    })
     scene.add(spark)
     splat = new SplatMesh({ url: environmentUrl })
+    splatRef.current = splat
     scene.add(splat)
 
+    const applySceneRotation = () => {
+      if (!splat) return
+      applySplatTransform(splat, sceneRotationRef.current, scenePivotRef.current)
+    }
+    applySceneRotation()
+
+    // 预览是静态按需渲染，可以保留更多细节；训练页优先流畅度。
+    const renderScale = quality === 'preview' ? 0.85 : 0.8
     const measure = () => {
       const width = container.clientWidth || 640
       const height = container.clientHeight || 400
-      renderer.setSize(width, height, false)
+      renderer.setSize(
+        Math.max(1, Math.round(width * renderScale)),
+        Math.max(1, Math.round(height * renderScale)),
+        false,
+      )
       camera.aspect = width / height
       camera.updateProjectionMatrix()
+      scheduleRender()
     }
     measure()
 
@@ -259,6 +348,7 @@ function SplatStage({
         camera.fov = fov
         camera.rotation.set(pitchRef.current, yawRef.current, 0, 'YXZ')
         camera.updateProjectionMatrix()
+        scheduleRender()
         return
       }
 
@@ -285,6 +375,7 @@ function SplatStage({
         camera.fov = startFov + (fov - startFov) * eased
         camera.rotation.set(pitchRef.current, yawRef.current, 0, 'YXZ')
         camera.updateProjectionMatrix()
+        scheduleRender()
         if (t < 1) animRef.current = requestAnimationFrame(tick)
       }
       animRef.current = requestAnimationFrame(tick)
@@ -293,9 +384,12 @@ function SplatStage({
     splat.initialized
       .then(() => {
         if (disposed || !splat) return
+        // Spark 初始化完成后可能重置对象变换，这里再应用一次。
+        applySceneRotation()
         boxRef.current = splat.getBoundingBox(true)
         setLoading(false)
         setCameraFromAnchor(anchor, true)
+        scheduleRender()
       })
       .catch((cause: unknown) => {
         if (disposed) return
@@ -303,8 +397,37 @@ function SplatStage({
         setError(cause instanceof Error ? cause.message : '无法加载 3DGS 场景')
       })
 
+    const MAX_PITCH = Math.PI / 2 - 0.03
+
+    const stopMomentum = () => {
+      cancelAnimationFrame(momentumRef.current)
+      momentumRef.current = 0
+    }
+    const startMomentum = () => {
+      stopMomentum()
+      const tick = () => {
+        const v = velocityRef.current
+        v.yaw *= 0.9
+        v.pitch *= 0.9
+        if (Math.abs(v.yaw) + Math.abs(v.pitch) < 0.0006) {
+          v.yaw = 0
+          v.pitch = 0
+          momentumRef.current = 0
+          return
+        }
+        yawRef.current += v.yaw
+        pitchRef.current = THREE.MathUtils.clamp(pitchRef.current + v.pitch, -MAX_PITCH, MAX_PITCH)
+        camera.rotation.set(pitchRef.current, yawRef.current, 0, 'YXZ')
+        scheduleRender()
+        momentumRef.current = requestAnimationFrame(tick)
+      }
+      momentumRef.current = requestAnimationFrame(tick)
+    }
+
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return
+      stopMomentum()
+      velocityRef.current = { yaw: 0, pitch: 0 }
       dragRef.current = { active: true, x: event.clientX, y: event.clientY }
       renderer.domElement.style.cursor = 'grabbing'
       renderer.domElement.setPointerCapture(event.pointerId)
@@ -316,13 +439,15 @@ function SplatStage({
       const dy = event.clientY - drag.y
       drag.x = event.clientX
       drag.y = event.clientY
-      yawRef.current -= dx * 0.0032
-      pitchRef.current = THREE.MathUtils.clamp(
-        pitchRef.current - dy * 0.0032,
-        -Math.PI / 2 + 0.05,
-        Math.PI / 2 - 0.05,
-      )
+      // 按住 Shift 精细调整；默认更跟手，轻甩后还有一点惯性。
+      const sensitivity = event.shiftKey ? 0.0022 : 0.006
+      const dYaw = -dx * sensitivity
+      const dPitch = -dy * sensitivity
+      yawRef.current += dYaw
+      pitchRef.current = THREE.MathUtils.clamp(pitchRef.current + dPitch, -MAX_PITCH, MAX_PITCH)
+      velocityRef.current = { yaw: dYaw, pitch: dPitch }
       camera.rotation.set(pitchRef.current, yawRef.current, 0, 'YXZ')
+      scheduleRender()
     }
     const endDrag = (event: PointerEvent) => {
       if (!dragRef.current.active) return
@@ -331,15 +456,19 @@ function SplatStage({
       if (renderer.domElement.hasPointerCapture(event.pointerId)) {
         renderer.domElement.releasePointerCapture(event.pointerId)
       }
+      const v = velocityRef.current
+      if (Math.abs(v.yaw) + Math.abs(v.pitch) > 0.0015) startMomentum()
+    }
+    const onDoubleClick = () => {
+      stopMomentum()
+      velocityRef.current = { yaw: 0, pitch: 0 }
+      setCameraFromAnchor(anchor, false)
     }
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
     renderer.domElement.addEventListener('pointermove', onPointerMove)
     renderer.domElement.addEventListener('pointerup', endDrag)
     renderer.domElement.addEventListener('pointercancel', endDrag)
-
-    renderer.setAnimationLoop(() => {
-      if (!document.hidden) renderer.render(scene, camera)
-    })
+    renderer.domElement.addEventListener('dblclick', onDoubleClick)
 
     const observer = new ResizeObserver(measure)
     observer.observe(container)
@@ -352,6 +481,9 @@ function SplatStage({
     return () => {
       disposed = true
       cancelAnimationFrame(animRef.current)
+      cancelAnimationFrame(renderFrame)
+      cancelAnimationFrame(momentumRef.current)
+      renderRef.current = () => {}
       observer.disconnect()
       window.removeEventListener('resize', measure)
       document.removeEventListener('visibilitychange', onVisibility)
@@ -359,7 +491,7 @@ function SplatStage({
       renderer.domElement.removeEventListener('pointermove', onPointerMove)
       renderer.domElement.removeEventListener('pointerup', endDrag)
       renderer.domElement.removeEventListener('pointercancel', endDrag)
-      renderer.setAnimationLoop(null)
+      renderer.domElement.removeEventListener('dblclick', onDoubleClick)
       splat?.dispose()
       spark.dispose?.()
       renderer.dispose()
@@ -369,10 +501,29 @@ function SplatStage({
       }
       cameraRef.current = null
       boxRef.current = null
+      splatRef.current = null
     }
     // anchor 在另一个 effect 里切换，避免每次锚点变化都重建 WebGL 上下文。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [environmentUrl])
+  }, [environmentUrl, quality])
+
+  // 角度面板拖动时只更新模型变换，不重建 WebGL 场景。
+  useEffect(() => {
+    sceneRotationRef.current = sceneRotation
+    scenePivotRef.current = scenePivot
+    const splat = splatRef.current
+    if (!splat) return
+    applySplatTransform(splat, sceneRotation, scenePivot)
+    renderRef.current()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    sceneRotation?.[0],
+    sceneRotation?.[1],
+    sceneRotation?.[2],
+    scenePivot?.[0],
+    scenePivot?.[1],
+    scenePivot?.[2],
+  ])
 
   // 锚点变化：只移动相机，不重建场景。
   useEffect(() => {
@@ -418,6 +569,7 @@ function SplatStage({
       camera.fov = startFov + (fov - startFov) * eased
       camera.rotation.set(pitchRef.current, yawRef.current, 0, 'YXZ')
       camera.updateProjectionMatrix()
+      renderRef.current()
     }
 
     if (duration === 0) {

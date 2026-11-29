@@ -18,15 +18,18 @@ export function TrainingHUD({
   totalSteps,
   onRepeat,
   ttsEnabled,
+  ttsDisabled = false,
 }: {
   step: TrainingStepPlan
   stepIndex: number
   totalSteps: number
   onRepeat: () => void
   ttsEnabled: boolean
+  ttsDisabled?: boolean
 }) {
   const meta = interactionMeta[step.interaction.kind] ?? interactionMeta.therapist_record
   const Icon = meta.icon
+  const hasPrompt = Boolean(step.promptText.trim())
   return (
     <div className="pointer-events-auto w-full max-w-xl rounded-2xl border border-white/15 bg-ink-950/72 p-5 text-white shadow-2xl backdrop-blur-md sm:p-6">
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/55">
@@ -44,27 +47,35 @@ export function TrainingHUD({
         )}
       </div>
       <p className="mt-3 text-[13px] font-medium text-white/60">{step.title}</p>
-      <p className="mt-2 text-balance text-[22px] font-semibold leading-9 text-white sm:text-[26px] sm:leading-10">
-        {step.promptText}
-      </p>
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          icon={<Volume2 />}
-          onClick={onRepeat}
-          disabled={!ttsEnabled}
-          className={cn(
-            'border-white/20 bg-white/5 text-white hover:bg-white/15 hover:text-white',
-            !ttsEnabled && 'opacity-40',
-          )}
-        >
-          再听一遍
-        </Button>
-        <span className="text-[10px] text-white/35">
-          提示一次只呈现一个指令；治疗师可暂停、重复或降级提示。
-        </span>
-      </div>
+      {hasPrompt ? (
+        <p className="mt-2 text-balance text-[22px] font-semibold leading-9 text-white sm:text-[26px] sm:leading-10">
+          {step.promptText}
+        </p>
+      ) : (
+        <p className="mt-2 text-[13px] leading-6 text-white/45">
+          本步骤不播放语音，治疗师按画面与观察点记录即可。
+        </p>
+      )}
+      {hasPrompt && !ttsDisabled && (
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            icon={<Volume2 />}
+            onClick={onRepeat}
+            disabled={!ttsEnabled}
+            className={cn(
+              'border-white/20 bg-white/5 text-white hover:bg-white/15 hover:text-white',
+              !ttsEnabled && 'opacity-40',
+            )}
+          >
+            再听一遍
+          </Button>
+          <span className="text-[10px] text-white/35">
+            提示一次只呈现一个指令；治疗师可暂停、重复或降级提示。
+          </span>
+        </div>
+      )}
     </div>
   )
 }

@@ -23,12 +23,13 @@ import {
   InfoGrid,
   SectionCard,
 } from '@/components/ui'
-import { Alert, Badge, ProgressBar } from '@/components/ui/feedback'
+import { Alert, Badge, PageSkeleton, ProgressBar } from '@/components/ui/feedback'
 import {
   SourceTypeBadge,
   TaskStatusBadge,
 } from '@/components/domain/StatusBadges'
 import { ScenePreview } from '@/components/domain/ScenePreview'
+import { Scanning3DStage } from '@/components/domain/Scanning3DStage'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import { previewTextureUrl } from '@/services/http'
 import { formatDateTime, relativeTime } from '@/lib/utils'
@@ -47,6 +48,8 @@ export default function TaskDetailPage() {
     services,
     refreshAll,
     refreshTasks,
+    loading,
+    initialized,
   } = useAppData()
   const { toast } = useToast()
 
@@ -78,6 +81,13 @@ export default function TaskDetailPage() {
   }, [task, toast])
 
   if (!task) {
+    if (loading || !initialized) {
+      return (
+        <div className="mx-auto w-full max-w-page animate-fade-in space-y-6">
+          <PageSkeleton />
+        </div>
+      )
+    }
     return (
       <EmptyState
         icon={<Box />}
@@ -517,24 +527,20 @@ export default function TaskDetailPage() {
                 <p className="mt-1 text-label text-ink-400">提交后才会开始生成场景。</p>
               </div>
             ) : (
-              <div className="rounded-xl border border-line bg-ink-50/30 p-5">
-                <div className="flex items-center gap-2">
-                  <RefreshCw className="size-4 animate-spin text-brand-500" />
-                  <p className="text-label font-medium text-ink-700">
-                    {task.status === 'pending'
-                      ? '任务已进入待提交队列'
-                      : task.status === 'queued'
-                        ? '任务排队中'
-                        : '场景生成中'}
-                  </p>
-                  <span className="tnum ml-auto text-label text-ink-400">{task.progress}%</span>
-                </div>
-                <ProgressBar value={task.progress} className="mt-3" animated />
-                <div className="mt-5 h-48 rounded-lg border border-dashed border-line-strong bg-ink-50/60" />
-                <p className="mt-3 text-caption text-ink-400">
-                  生成结果返回后会显示在此处。
-                </p>
-              </div>
+              <Scanning3DStage
+                progress={task.progress}
+                mode={task.sourceType === 'image' ? 'reconstruction' : 'generation'}
+                title={task.sceneName}
+                subtitle={
+                  task.status === 'pending'
+                    ? '任务已登记进入待生成队列，计算节点正准备分配…'
+                    : task.status === 'queued'
+                      ? '已排队进入 3D 渲染与点云重构管线，即将开始计算…'
+                      : task.sourceType === 'image'
+                        ? '正在对参考图像序列进行多视角度点云匹配与辐射场几何优化…'
+                        : '正在通过多模态神经辐射模型生成全景透视空间与交互锚点…'
+                }
+              />
             )}
           </SectionCard>
         </div>

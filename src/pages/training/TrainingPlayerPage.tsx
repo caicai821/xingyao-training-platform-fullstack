@@ -256,6 +256,13 @@ export default function TrainingPlayerPage() {
   const [submitted, setSubmitted] = useState(false)
   const [confirmEndOpen, setConfirmEndOpen] = useState(false)
 
+  // 纯观察场景不播放语音，也不展示对话提示。
+  const planTtsDisabled = resolved.plan?.ttsDisabled === true
+
+  useEffect(() => {
+    setTtsEnabled(!planTtsDisabled)
+  }, [planTtsDisabled, resolved.asset?.id, isDemoRoute])
+
   const sessionIdRef = useRef('')
   const sessionStartedAtRef = useRef(0)
   const stepStartedAtRef = useRef(0)
@@ -272,6 +279,7 @@ export default function TrainingPlayerPage() {
 
   const speak = useCallback(
     (text: string) => {
+      if (!text.trim()) return
       if (!ttsEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return
       window.speechSynthesis.cancel()
       const utterance = new SpeechSynthesisUtterance(text)
@@ -512,6 +520,7 @@ export default function TrainingPlayerPage() {
               <Badge tone={resolved.representation === '3dgs' ? 'success' : 'neutral'}>
                 {resolved.sourceLabel}
               </Badge>
+              {planTtsDisabled && <Badge tone="neutral">无语音 · 观察模式</Badge>}
               {resolved.isDemo && <Badge tone="warning">演示场景</Badge>}
               <span className="text-[11px] text-white/40">{steps.length} 个步骤</span>
             </div>
@@ -524,7 +533,12 @@ export default function TrainingPlayerPage() {
               <ul className="mt-2 space-y-1.5">
                 <li>· 孩子看大屏，在现实世界用语言或手势回应；不需要键盘移动。</li>
                 <li>· 治疗师控制步骤、提示等级、暂停和记录；孩子可随时暂停或退出。</li>
-                <li>· 语音提示只读当前一步；如果孩子对声音敏感，可先关闭语音。</li>
+                <li>
+                  ·{' '}
+                  {planTtsDisabled
+                    ? '本场景不播放语音，也不包含对话任务；步骤只呈现画面与简短文字。'
+                    : '语音提示只读当前一步；如果孩子对声音敏感，可先关闭语音。'}
+                </li>
                 <li>
                   ·{' '}
                   {resolved.isDemo
@@ -539,14 +553,16 @@ export default function TrainingPlayerPage() {
               </div>
             )}
             <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setTtsEnabled((value) => !value)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] text-white/70 hover:bg-white/10"
-              >
-                {ttsEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
-                语音提示：{ttsEnabled ? '开' : '关'}
-              </button>
+              {!planTtsDisabled && (
+                <button
+                  type="button"
+                  onClick={() => setTtsEnabled((value) => !value)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] text-white/70 hover:bg-white/10"
+                >
+                  {ttsEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+                  语音提示：{ttsEnabled ? '开' : '关'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setReducedMotion((value) => !value)}
@@ -716,6 +732,8 @@ export default function TrainingPlayerPage() {
           hotspots={resolved.plan?.hotspots ?? []}
           onHotspotClick={handleHotspotClick}
           actorUrl={resolved.actorUrl}
+          sceneRotation={resolved.plan?.sceneRotation}
+          scenePivot={resolved.plan?.scenePivot}
           className="absolute inset-0"
         />
 
@@ -742,14 +760,16 @@ export default function TrainingPlayerPage() {
               <Clock3 className="size-3" />
               {phase === 'paused' ? '已暂停' : '进行中'}
             </span>
-            <button
-              type="button"
-              onClick={() => setTtsEnabled((value) => !value)}
-              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
-            >
-              {ttsEnabled ? <Volume2 className="size-3" /> : <VolumeX className="size-3" />}
-              语音
-            </button>
+            {!planTtsDisabled && (
+              <button
+                type="button"
+                onClick={() => setTtsEnabled((value) => !value)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
+              >
+                {ttsEnabled ? <Volume2 className="size-3" /> : <VolumeX className="size-3" />}
+                语音
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setReducedMotion((value) => !value)}
@@ -793,6 +813,7 @@ export default function TrainingPlayerPage() {
                 totalSteps={steps.length}
                 onRepeat={repeatPrompt}
                 ttsEnabled={ttsEnabled}
+                ttsDisabled={planTtsDisabled}
               />
               <div className="xl:max-w-2xl xl:flex-1">
                 <TherapistBar
@@ -806,6 +827,7 @@ export default function TrainingPlayerPage() {
                   paused={phase === 'paused'}
                   onEnd={() => setConfirmEndOpen(true)}
                   observationKeys={currentStep.observationKeys}
+                  allowRepeat={!planTtsDisabled && Boolean(currentStep.promptText.trim())}
                 />
               </div>
             </div>

@@ -1,6 +1,9 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
+  useRef,
+  useState,
   type MouseEvent,
   type ReactNode,
 } from 'react'
@@ -13,11 +16,16 @@ import { Input } from './form'
 export function Card({
   className,
   children,
+  hoverable = false,
   ...props
-}: React.HTMLAttributes<HTMLDivElement>) {
+}: React.HTMLAttributes<HTMLDivElement> & { hoverable?: boolean }) {
   return (
     <div
-      className={cn('rounded-card border border-line bg-surface shadow-card', className)}
+      className={cn(
+        'rounded-card border border-line bg-surface shadow-card',
+        hoverable && 'card-tactile cursor-pointer',
+        className,
+      )}
       {...props}
     >
       {children}
@@ -74,6 +82,86 @@ export function SectionCard({
   )
 }
 
+export function AnimatedNumber({
+  value,
+  duration = 600,
+  className,
+}: {
+  value: number | string
+  duration?: number
+  className?: string
+}) {
+  const str = String(value ?? '').trim()
+  const match = str.match(/^([^\d+-]*)([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(.*)$/)
+
+  const prefix = match ? match[1] : ''
+  const numRaw = match ? match[2] : ''
+  const suffix = match ? match[3] : ''
+
+  const hasCommas = numRaw.includes(',')
+  const targetNumber = match ? parseFloat(numRaw.replace(/,/g, '')) : NaN
+  const isDecimal = numRaw.includes('.')
+  const decimalPlaces = isDecimal ? numRaw.split('.')[1].length : 0
+
+  const [current, setCurrent] = useState<number>(() => (isNaN(targetNumber) ? 0 : 0))
+  const currentRef = useRef<number>(0)
+  const isFirstMount = useRef(true)
+
+  useEffect(() => {
+    if (isNaN(targetNumber)) return
+
+    if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setCurrent(targetNumber)
+      currentRef.current = targetNumber
+      return
+    }
+
+    const startVal = isFirstMount.current ? 0 : currentRef.current
+    isFirstMount.current = false
+    const startTime = performance.now()
+    let frameId: number
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime
+      const progress = Math.min(1, elapsed / duration)
+      // Ease out cubic
+      const ease = 1 - Math.pow(1 - progress, 3)
+      const nextVal = startVal + (targetNumber - startVal) * ease
+      currentRef.current = nextVal
+      setCurrent(nextVal)
+
+      if (progress < 1) {
+        frameId = requestAnimationFrame(tick)
+      } else {
+        currentRef.current = targetNumber
+        setCurrent(targetNumber)
+      }
+    }
+
+    frameId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frameId)
+  }, [targetNumber, duration])
+
+  if (isNaN(targetNumber)) {
+    return <span className={className}>{value}</span>
+  }
+
+  let formatted = isDecimal ? current.toFixed(decimalPlaces) : Math.round(current).toString()
+  if (hasCommas) {
+    const parts = formatted.split('.')
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    formatted = parts.join('.')
+  }
+
+  return (
+    <span className={cn('tnum transition-opacity', className)}>
+      {prefix}
+      {formatted}
+      {suffix}
+    </span>
+  )
+}
+
 export function StatStrip({
   items,
   className,
@@ -84,19 +172,25 @@ export function StatStrip({
   const columns = items.length >= 5 ? 'lg:grid-cols-5' : items.length === 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
   return (
     <Card className={cn('grid grid-cols-2 gap-px overflow-hidden bg-line', columns, className)}>
-      {items.map((item, index) => (
-        <div
-          key={item.label}
-          className={cn(
-            'min-w-0 bg-surface px-4 py-3',
-            items.length % 2 === 1 && index === items.length - 1 && 'col-span-2 lg:col-span-1',
-          )}
-        >
-          <p className="text-[11px] leading-4 text-ink-400">{item.label}</p>
-          <p className="tnum mt-0.5 text-lg font-semibold leading-6 text-ink-900">{item.value}</p>
-          {item.hint && <p className="mt-0.5 truncate text-[11px] leading-4 text-ink-400">{item.hint}</p>}
-        </div>
-      ))}
+      {items.map((item, index) => {
+        const isNumeric =
+          typeof item.value === 'number' || (typeof item.value === 'string' && /^\d/.test(item.value))
+        return (
+          <div
+            key={item.label}
+            className={cn(
+              'min-w-0 bg-surface px-4 py-3 transition-colors hover:bg-warm/60',
+              items.length % 2 === 1 && index === items.length - 1 && 'col-span-2 lg:col-span-1',
+            )}
+          >
+            <p className="text-[11px] leading-4 text-ink-400">{item.label}</p>
+            <div className="tnum mt-0.5 text-lg font-semibold leading-6 text-ink-900">
+              {isNumeric ? <AnimatedNumber value={item.value as number | string} /> : item.value}
+            </div>
+            {item.hint && <p className="mt-0.5 truncate text-[11px] leading-4 text-ink-400">{item.hint}</p>}
+          </div>
+        )
+      })}
     </Card>
   )
 }
@@ -156,27 +250,103 @@ export function Tabs({
   variant?: 'underline' | 'pill'
   className?: string
 }) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const [indicatorStyle, setIndicatorStyle] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
+
+  const updateIndicator = useCallback(() => {
+    const container = containerRef.current
+    const target = tabRefs.current.get(value)
+    if (!container || !target) return
+
+    const containerRect = container.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+
+    if (targetRect.width === 0) return
+
+    setIndicatorStyle({
+      left: targetRect.left - containerRect.left + container.scrollLeft,
+      top: targetRect.top - containerRect.top + container.scrollTop,
+      width: targetRect.width,
+      height: targetRect.height,
+    })
+  }, [value])
+
+  useEffect(() => {
+    updateIndicator()
+    window.addEventListener('resize', updateIndicator)
+    const container = containerRef.current
+    if (container) {
+      container.addEventListener('scroll', updateIndicator, { passive: true })
+    }
+
+    const ro =
+      typeof ResizeObserver !== 'undefined' && container
+        ? new ResizeObserver(() => {
+            updateIndicator()
+          })
+        : null
+
+    if (ro && container) {
+      ro.observe(container)
+      const target = tabRefs.current.get(value)
+      if (target) ro.observe(target)
+    }
+
+    return () => {
+      window.removeEventListener('resize', updateIndicator)
+      if (container) {
+        container.removeEventListener('scroll', updateIndicator)
+      }
+      ro?.disconnect()
+    }
+  }, [updateIndicator, items, value])
+
   if (variant === 'pill') {
     return (
       <div
+        ref={containerRef}
         className={cn(
-          'inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control border border-line bg-warm p-0.5',
+          'relative inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control border border-line bg-warm p-0.5 scrollbar-none',
           className,
         )}
         role="tablist"
       >
+        {indicatorStyle && (
+          <span
+            className="pointer-events-none absolute rounded-[4px] border border-line bg-white shadow-xs transition-all duration-200 ease-out"
+            style={{
+              left: `${indicatorStyle.left}px`,
+              top: `${indicatorStyle.top}px`,
+              width: `${indicatorStyle.width}px`,
+              height: `${indicatorStyle.height}px`,
+            }}
+            aria-hidden="true"
+          />
+        )}
         {items.map((item) => (
           <button
             key={item.key}
+            ref={(node) => {
+              if (node) tabRefs.current.set(item.key, node)
+              else tabRefs.current.delete(item.key)
+            }}
             type="button"
             role="tab"
             aria-selected={value === item.key}
             onClick={() => onChange(item.key)}
             className={cn(
-              'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[4px] px-2.5 text-caption transition-colors',
+              'relative z-10 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[4px] px-2.5 text-caption transition-colors',
               value === item.key
-                ? 'border border-line bg-white font-medium text-ink-900'
-                : 'border border-transparent text-ink-500 hover:text-ink-800',
+                ? indicatorStyle
+                  ? 'font-medium text-ink-900'
+                  : 'border border-line bg-white font-medium text-ink-900'
+                : 'text-ink-500 hover:text-ink-800',
             )}
           >
             {item.icon}
@@ -189,11 +359,30 @@ export function Tabs({
       </div>
     )
   }
+
   return (
-    <div className={cn('flex w-full gap-5 overflow-x-auto border-b border-line', className)} role="tablist">
+    <div
+      ref={containerRef}
+      className={cn('relative flex w-full gap-5 overflow-x-auto border-b border-line scrollbar-none', className)}
+      role="tablist"
+    >
+      {indicatorStyle && (
+        <span
+          className="pointer-events-none absolute bottom-0 h-0.5 bg-brand-600 transition-all duration-250 ease-out"
+          style={{
+            left: `${indicatorStyle.left}px`,
+            width: `${indicatorStyle.width}px`,
+          }}
+          aria-hidden="true"
+        />
+      )}
       {items.map((item) => (
         <button
           key={item.key}
+          ref={(node) => {
+            if (node) tabRefs.current.set(item.key, node)
+            else tabRefs.current.delete(item.key)
+          }}
           type="button"
           role="tab"
           aria-selected={value === item.key}
@@ -217,7 +406,7 @@ export function Tabs({
               {item.count}
             </span>
           )}
-          {value === item.key && (
+          {value === item.key && !indicatorStyle && (
             <span className="absolute inset-x-0 -bottom-px h-0.5 bg-brand-600" />
           )}
         </button>
@@ -511,6 +700,37 @@ export function InfoGrid({
   )
 }
 
+function useTransitionMount(open: boolean, duration = 220) {
+  const [mounted, setMounted] = useState(open)
+  const [active, setActive] = useState(false)
+
+  useEffect(() => {
+    let timer: number
+    let frame1: number
+    let frame2: number
+    if (open) {
+      setMounted(true)
+      frame1 = requestAnimationFrame(() => {
+        frame2 = requestAnimationFrame(() => {
+          setActive(true)
+        })
+      })
+      return () => {
+        cancelAnimationFrame(frame1)
+        cancelAnimationFrame(frame2)
+      }
+    } else {
+      setActive(false)
+      timer = window.setTimeout(() => {
+        setMounted(false)
+      }, duration)
+      return () => window.clearTimeout(timer)
+    }
+  }, [open, duration])
+
+  return { mounted, active }
+}
+
 export function Modal({
   open,
   onClose,
@@ -528,8 +748,10 @@ export function Modal({
   footer?: ReactNode
   size?: 'sm' | 'md' | 'lg' | 'xl'
 }) {
+  const { mounted, active } = useTransitionMount(open, 200)
+
   useEffect(() => {
-    if (!open) return
+    if (!mounted) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
     }
@@ -540,9 +762,9 @@ export function Modal({
       document.removeEventListener('keydown', onKeyDown)
       document.body.style.overflow = previous
     }
-  }, [open, onClose])
+  }, [mounted, onClose])
 
-  if (!open) return null
+  if (!mounted) return null
   const widths = {
     sm: 'max-w-md',
     md: 'max-w-lg',
@@ -551,17 +773,28 @@ export function Modal({
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[90] flex items-end justify-center p-0 sm:items-center sm:p-6">
+    <div
+      className={cn(
+        'fixed inset-0 z-[90] flex items-end justify-center p-0 sm:items-center sm:p-6',
+        !active && 'pointer-events-none',
+      )}
+    >
       <div
-        className="absolute inset-0 bg-black/40 animate-fade-in"
+        className={cn(
+          'absolute inset-0 bg-ink-950/45 backdrop-blur-md transition-opacity duration-200 ease-out',
+          active ? 'opacity-100' : 'opacity-0',
+        )}
         onClick={onClose}
       />
       <div
         role="dialog"
         aria-modal="true"
         className={cn(
-          'relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-panel bg-white shadow-pop animate-fade-up sm:rounded-panel',
+          'relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-panel bg-white shadow-pop transition-all duration-200 ease-out sm:rounded-panel',
           widths[size],
+          active
+            ? 'opacity-100 translate-y-0 scale-100'
+            : 'opacity-0 translate-y-4 sm:translate-y-2 scale-95',
         )}
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-3.5 sm:px-6">
@@ -650,8 +883,10 @@ export function Drawer({
   footer?: ReactNode
   size?: 'sm' | 'md' | 'lg'
 }) {
+  const { mounted, active } = useTransitionMount(open, 220)
+
   useEffect(() => {
-    if (!open) return
+    if (!mounted) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
     }
@@ -662,23 +897,27 @@ export function Drawer({
       document.removeEventListener('keydown', onKeyDown)
       document.body.style.overflow = previous
     }
-  }, [open, onClose])
+  }, [mounted, onClose])
 
-  if (!open) return null
+  if (!mounted) return null
   const widths = { sm: 'max-w-md', md: 'max-w-xl', lg: 'max-w-3xl' }
 
   return createPortal(
-    <div className="fixed inset-0 z-[90]">
+    <div className={cn('fixed inset-0 z-[90]', !active && 'pointer-events-none')}>
       <div
-        className="absolute inset-0 bg-black/40 animate-fade-in"
+        className={cn(
+          'absolute inset-0 bg-ink-950/45 backdrop-blur-md transition-opacity duration-220 ease-out',
+          active ? 'opacity-100' : 'opacity-0',
+        )}
         onClick={onClose}
       />
       <aside
         role="dialog"
         aria-modal="true"
         className={cn(
-          'absolute inset-y-0 right-0 flex w-full flex-col bg-white shadow-pop animate-slide-in-right',
+          'absolute inset-y-0 right-0 flex w-full flex-col bg-white shadow-pop transition-all duration-220 ease-out',
           widths[size],
+          active ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-90',
         )}
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-3.5">

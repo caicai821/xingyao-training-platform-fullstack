@@ -12,13 +12,35 @@ const envBaseUrl = env.VITE_API_BASE_URL || '/api/v1'
 export const DEFAULT_SETTINGS: AppSettings = {
   apiMode: env.VITE_API_MODE === 'live' ? 'live' : 'mock',
   apiBaseUrl: envBaseUrl,
-  uploadUrl: env.VITE_UPLOAD_URL || `${envBaseUrl.replace(/\/$/, '')}/uploads`,
+  uploadUrl: env.VITE_UPLOAD_URL || '/uploads',
   requestTimeout: Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 30000,
   uploadTimeout:
     Number.isFinite(envUploadTimeout) && envUploadTimeout > 0 ? envUploadTimeout : 120000,
   simulateFailure: false,
   simulateDelay: 900,
   showDemoBadge: true,
+}
+
+/**
+ * 开发环境的历史配置迁移：
+ * 早期 .env 把 API 写死为 http://localhost:4000，页面若从 127.0.0.1 打开，
+ * 会变成跨站请求，SameSite=Lax 的会话 Cookie 被浏览器丢弃，表现为“登录成功但不跳转”。
+ * 这里把旧的本地绝对地址改回同源相对路径，由 Vite 的 /api 代理转发。
+ */
+function normalizeDevSettings(settings: AppSettings): AppSettings {
+  if (!env.DEV) return settings
+  const localBase = /^https?:\/\/(?:localhost|127\.0\.0\.1):4000\/api\/v1\/?$/i
+  const localUpload = /^https?:\/\/(?:localhost|127\.0\.0\.1):4000\/api\/v1\/uploads\/?$/i
+  const legacyRelativeUpload = /^\/api\/v1\/uploads\/?$/i
+  const next = { ...settings }
+  if (localBase.test(next.apiBaseUrl.trim())) next.apiBaseUrl = '/api/v1'
+  if (
+    localUpload.test(next.uploadUrl.trim()) ||
+    legacyRelativeUpload.test(next.uploadUrl.trim())
+  ) {
+    next.uploadUrl = '/uploads'
+  }
+  return next
 }
 
 // 模块级缓存：getSettings 在每个请求都会调用，避免每次都 JSON.parse localStorage
@@ -35,11 +57,12 @@ export function getSettings(): AppSettings {
   if (cached) return cached
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
-    cached = raw
+    const merged = raw
       ? { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) }
       : { ...DEFAULT_SETTINGS }
+    cached = normalizeDevSettings(merged)
   } catch {
-    cached = { ...DEFAULT_SETTINGS }
+    cached = normalizeDevSettings({ ...DEFAULT_SETTINGS })
   }
   return cached
 }

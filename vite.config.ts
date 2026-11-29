@@ -33,5 +33,21 @@ export default defineConfig({
     port: 5173,
     host: '0.0.0.0',
     strictPort: true,
+    // 开发时前后端同源：页面从 127.0.0.1:5173 打开，/api 由 Vite 转发到后端。
+    // 这样会话 Cookie 是第一方 Cookie，不会因为 localhost / 127.0.0.1 跨站被浏览器丢弃。
+    proxy: {
+      '/api': {
+        target: process.env.VITE_API_PROXY_TARGET ?? 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    proxy: {
+      '/api': {
+        target: process.env.VITE_API_PROXY_TARGET ?? 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
+    },
   },
 })

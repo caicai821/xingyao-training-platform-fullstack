@@ -59,6 +59,11 @@ const MIME_TYPES: Record<string, string> = {
   '.ttf': 'font/ttf',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.spz': 'application/octet-stream',
+  '.ply': 'application/octet-stream',
+  '.sog': 'application/octet-stream',
+  '.splat': 'application/octet-stream',
+  '.ksplat': 'application/octet-stream',
   '.zip': 'application/zip',
 }
 

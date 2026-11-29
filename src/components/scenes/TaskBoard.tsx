@@ -69,6 +69,24 @@ export function TaskBoard({
                         className="mb-2.5 aspect-[16/9] w-full rounded-lg"
                       />
                     )}
+                    {(task.status === 'generating' || task.status === 'queued') && (
+                      <div className="relative mb-2.5 aspect-[16/9] w-full overflow-hidden rounded-lg bg-ink-950 border border-cyan-900/40">
+                        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-cyan-950/40 via-ink-950 to-ink-950" />
+                        {task.status === 'generating' && (
+                          <div className="absolute inset-x-0 animate-laser-scan">
+                            <div className="h-6 w-full -mt-6 bg-gradient-to-t from-cyan-400/20 to-transparent" />
+                            <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 flex items-center justify-center">
+                          <span className="text-[10px] font-medium text-cyan-300/80 tracking-wider">
+                            {task.status === 'generating'
+                              ? `3D 激光扫描中 · ${task.progress}%`
+                              : '计算节点排队就绪中…'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-start gap-2">
                       <span className="min-w-0 flex-1 truncate text-caption font-medium text-ink-800 transition group-hover:text-brand-700">
                         {task.sceneName}

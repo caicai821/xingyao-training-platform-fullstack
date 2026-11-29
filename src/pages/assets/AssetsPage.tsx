@@ -4,6 +4,7 @@ import { Image as ImageIcon, LayoutGrid, List, Plus } from 'lucide-react'
 import { useAppData, useGoalMap, useLearnerMap } from '@/context/AppDataContext'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
+  AnimatedNumber,
   Button,
   Card,
   DataTable,
@@ -192,7 +193,7 @@ export default function AssetsPage() {
             </div>
             <div className="flex items-center gap-1 xl:ml-auto">
               <span className="mr-2 text-label text-ink-400">
-                {rows.length} 个资产
+                <AnimatedNumber value={rows.length} /> 个资产
               </span>
               <button
                 type="button"
@@ -268,7 +269,7 @@ export default function AssetsPage() {
                   <Link
                     key={asset.id}
                     to={`/assets/${asset.id}`}
-                    className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-white transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card"
+                    className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-white transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card card-tactile"
                   >
                     <div className="relative">
                       <ScenePreview
@@ -278,6 +279,11 @@ export default function AssetsPage() {
                         showWatermark={false}
                         className="aspect-[16/10] w-full"
                       />
+                      {asset.representation === '3dgs' && (
+                        <span className="absolute right-2 top-2 rounded-full bg-ink-950/70 px-2 py-0.5 text-[10px] font-medium text-white/80 backdrop-blur">
+                          3DGS
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-1 flex-col p-4">
                       <div className="flex items-start justify-between gap-2">

@@ -162,8 +162,94 @@ export function EmptyState({
   )
 }
 
-export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn('animate-pulse rounded-md bg-ink-100', className)} />
+export function Skeleton({
+  className,
+  variant = 'rectangular',
+  shimmer = true,
+}: {
+  className?: string
+  variant?: 'text' | 'circular' | 'rectangular'
+  shimmer?: boolean
+}) {
+  const rounded = variant === 'circular' ? 'rounded-full' : variant === 'text' ? 'rounded' : 'rounded-md'
+  return (
+    <div
+      className={cn(
+        'overflow-hidden bg-ink-100/80',
+        rounded,
+        shimmer && 'shimmer-skeleton',
+        className,
+      )}
+      aria-hidden="true"
+    />
+  )
+}
+
+export function SkeletonText({
+  lines = 2,
+  className,
+}: {
+  lines?: number
+  className?: string
+}) {
+  return (
+    <div className={cn('space-y-2', className)} aria-hidden="true">
+      {Array.from({ length: lines }).map((_, index) => (
+        <Skeleton
+          key={index}
+          variant="text"
+          className={cn('h-3.5', index === lines - 1 && lines > 1 ? 'w-3/5' : 'w-full')}
+        />
+      ))}
+    </div>
+  )
+}
+
+export function SkeletonCard({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn('rounded-card border border-line bg-surface p-4 space-y-3', className)}
+      aria-hidden="true"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-4 w-28" />
+        <Skeleton variant="circular" className="size-6" />
+      </div>
+      <SkeletonText lines={2} />
+    </div>
+  )
+}
+
+export function PageSkeleton({ className }: { className?: string }) {
+  return (
+    <div className={cn('animate-fade-in space-y-6', className)} aria-hidden="true">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-48" />
+          <Skeleton className="h-4 w-72" />
+        </div>
+        <div className="flex gap-2">
+          <Skeleton className="h-8 w-24 rounded-control" />
+          <Skeleton className="h-8 w-28 rounded-control" />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+        {Array.from({ length: 6 }).map((_, index) => (
+          <SkeletonCard key={index} className="h-24 p-3" />
+        ))}
+      </div>
+      <div className="grid gap-5 lg:grid-cols-3">
+        <div className="space-y-4 lg:col-span-2">
+          <SkeletonCard className="h-64" />
+          <SkeletonCard className="h-48" />
+        </div>
+        <div className="space-y-4">
+          <SkeletonCard className="h-48" />
+          <SkeletonCard className="h-64" />
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export function Spinner({ label }: { label?: string }) {

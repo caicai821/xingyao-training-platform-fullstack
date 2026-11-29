@@ -6,7 +6,7 @@ import { useTheme } from '@/context/ThemeContext'
 import { BrandMark } from '@/components/brand/BrandMark'
 import { Sidebar } from './Sidebar'
 import { Topbar } from './Topbar'
-import { Alert } from '@/components/ui/feedback'
+import { Alert, PageSkeleton } from '@/components/ui/feedback'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 
@@ -163,18 +163,7 @@ export function AppLayout() {
               }
             />
           )}
-          <Suspense
-            fallback={
-              <div className="flex min-h-[40vh] items-center justify-center">
-                <div className="flex flex-col items-center text-center">
-                  <div className="h-0.5 w-40 overflow-hidden rounded-full bg-ink-100">
-                    <div className="h-full w-1/2 animate-pulse-soft rounded-full bg-brand-600" />
-                  </div>
-                  <p className="mt-3 text-caption text-ink-400">正在加载页面</p>
-                </div>
-              </div>
-            }
-          >
+          <Suspense fallback={<PageSkeleton />}>
             <Outlet />
           </Suspense>
         </main>

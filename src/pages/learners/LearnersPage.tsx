@@ -4,6 +4,7 @@ import { Plus, Users } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
+  AnimatedNumber,
   Avatar,
   Card,
   DataTable,
@@ -93,10 +94,12 @@ export default function LearnersPage() {
           { label: '在训学员', value: activeCount, hint: '当前状态为在训', tone: 'success' as const, badge: '在训' },
           { label: '已生成画像', value: generatedProfiles, hint: '自动生成并确认', tone: 'success' as const, badge: '画像' },
         ].map((item) => (
-          <Card key={item.label} className="flex items-center justify-between p-5">
+          <Card key={item.label} hoverable className="flex items-center justify-between p-5">
             <div>
               <p className="text-label text-ink-400">{item.label}</p>
-              <p className="tnum mt-1 text-section font-semibold text-ink-900">{item.value}</p>
+              <p className="tnum mt-1 text-section font-semibold text-ink-900">
+                <AnimatedNumber value={item.value} />
+              </p>
               <p className="mt-0.5 text-caption text-ink-300">{item.hint}</p>
             </div>
             <Badge tone={item.tone} dot>

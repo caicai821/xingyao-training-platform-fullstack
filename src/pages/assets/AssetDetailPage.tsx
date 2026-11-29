@@ -8,7 +8,9 @@ import {
   Play,
   Plus,
   Save,
+  SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
@@ -26,12 +28,13 @@ import {
   TagInput,
   Textarea,
 } from '@/components/ui'
-import { Badge } from '@/components/ui/feedback'
+import { Badge, PageSkeleton } from '@/components/ui/feedback'
 import { SourceTypeBadge } from '@/components/domain/StatusBadges'
 import { AssociationTrail } from '@/components/domain/WorkflowChain'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import { ScenePreview } from '@/components/domain/ScenePreview'
 import { AnchorCalibrator } from '@/components/training/AnchorCalibrator'
+import { PhotorealStage } from '@/components/training/PhotorealStage'
 import { compileObservationPlan, compileTrainingPlan } from '@/training/compilePlan'
 import { compileClassroomRequestHelpPlan } from '@/training/plans/classroom-request-help'
 import { latestProfileFor } from '@/lib/selectors'
@@ -49,7 +52,8 @@ interface EditForm {
 
 export default function AssetDetailPage() {
   const { id } = useParams()
-  const { assets, tasks, learners, goals, scripts, profiles, services, refreshAll } = useAppData()
+  const { assets, tasks, learners, goals, scripts, profiles, services, refreshAll, loading, initialized } =
+    useAppData()
   const { toast } = useToast()
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState<EditForm | null>(null)
@@ -57,10 +61,20 @@ export default function AssetDetailPage() {
   const [calibratorOpen, setCalibratorOpen] = useState(false)
   const [drafting, setDrafting] = useState(false)
   const [savingPlan, setSavingPlan] = useState(false)
+  const [angleOpen, setAngleOpen] = useState(false)
+  const [angle, setAngle] = useState<[number, number, number] | null>(null)
+  const [savingAngle, setSavingAngle] = useState(false)
 
   const asset = assets.find((item) => item.id === id)
 
   if (!asset) {
+    if (loading || !initialized) {
+      return (
+        <div className="mx-auto w-full max-w-page animate-fade-in space-y-6">
+          <PageSkeleton />
+        </div>
+      )
+    }
     return (
       <EmptyState
         icon={<ImageIcon />}
@@ -171,6 +185,39 @@ export default function AssetDetailPage() {
     }
   }
 
+  const openAngleEditor = () => {
+    setAngle(asset.planJson?.sceneRotation ?? [90, 0, 0])
+    setAngleOpen(true)
+  }
+
+  const saveAngle = async () => {
+    if (!angle || !asset.planJson) return
+    setSavingAngle(true)
+    try {
+      const pivot =
+        asset.planJson.scenePivot ?? ([0, 0, 0] as [number, number, number])
+      await services.assets.update(asset.id, {
+        planJson: {
+          ...asset.planJson,
+          sceneRotation: angle,
+          scenePivot: pivot,
+        },
+        representation: asset.representation ?? '3dgs',
+      })
+      await refreshAll(true)
+      setAngleOpen(false)
+      setAngle(null)
+      toast({
+        title: '场景角度已保存',
+        description: '预览和训练都会使用保存后的角度。',
+      })
+    } catch (cause) {
+      toast({ tone: 'error', title: '保存角度失败', description: errorMessage(cause) })
+    } finally {
+      setSavingAngle(false)
+    }
+  }
+
   const trainingReady = Boolean(asset.planJson && script && learner)
 
   return (
@@ -227,7 +274,124 @@ export default function AssetDetailPage() {
               <p className="text-label font-medium text-ink-800">场景预览</p>
               <Badge tone="success">场景结果</Badge>
             </div>
-            {asset.previewUrl ? (
+            {asset.representation === '3dgs' && asset.sceneFileUrl ? (
+              <div className="relative aspect-[2/1] w-full overflow-hidden bg-ink-950">
+                <PhotorealStage
+                  representation="3dgs"
+                  environmentUrl={asset.sceneFileUrl}
+                  anchor={asset.planJson?.anchors?.[0]}
+                  reducedMotion
+                  quality="preview"
+                  sceneRotation={angle ?? asset.planJson?.sceneRotation}
+                  scenePivot={asset.planJson?.scenePivot}
+                  className="h-full w-full"
+                />
+                <span className="pointer-events-none absolute left-3 top-3 rounded-full bg-ink-950/70 px-2.5 py-1 text-[11px] text-white/75 backdrop-blur">
+                  3DGS 场景预览
+                </span>
+                {!angleOpen && (
+                  <span className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-ink-950/60 px-2.5 py-1 text-[10px] text-white/50 backdrop-blur">
+                    拖动可查看四周 · 双击复位
+                  </span>
+                )}
+                {trainingReady && (
+                  <Link
+                    to={`/training/asset/${asset.id}`}
+                    className="absolute right-3 top-3 rounded-full bg-white/90 px-3 py-1.5 text-[11px] font-medium text-ink-800 shadow-sm backdrop-blur transition hover:bg-white"
+                  >
+                    开始训练
+                  </Link>
+                )}
+                {!angleOpen && (
+                  <button
+                    type="button"
+                    onClick={openAngleEditor}
+                    className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-ink-950/70 px-3 py-1.5 text-[11px] text-white/80 backdrop-blur transition hover:bg-ink-950/85 hover:text-white"
+                  >
+                    <SlidersHorizontal className="size-3.5" />
+                    调整角度
+                  </button>
+                )}
+
+                {angleOpen && angle && (
+                  <div className="absolute inset-x-3 bottom-3 z-20 rounded-xl border border-white/15 bg-ink-950/88 p-3 text-white shadow-2xl backdrop-blur-md">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-medium text-white/85">场景角度</p>
+                        <p className="text-[10px] text-white/40">
+                          拖动滑杆实时预览，保存后训练同步
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAngleOpen(false)
+                          setAngle(null)
+                        }}
+                        className="flex size-6 items-center justify-center rounded-full text-white/50 transition hover:bg-white/10 hover:text-white"
+                        aria-label="关闭角度调整"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="mt-2 space-y-1.5">
+                      {(['X', 'Y', 'Z'] as const).map((axis, index) => (
+                        <label key={axis} className="flex items-center gap-2 text-[10px]">
+                          <span className="w-3 text-white/50">{axis}</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={360}
+                            step={1}
+                            value={angle[index]}
+                            onChange={(event) => {
+                              const next = [...angle] as [number, number, number]
+                              next[index] = Number(event.target.value)
+                              setAngle(next)
+                            }}
+                            className="h-1 flex-1 cursor-pointer accent-white"
+                          />
+                          <span className="tnum w-9 text-right text-white/75">
+                            {angle[index]}°
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAngle([(angle[0] + 180) % 360, angle[1], angle[2]])
+                        }
+                        className="rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-[10px] text-white/75 transition hover:bg-white/15 hover:text-white"
+                      >
+                        翻转 180°
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAngle(asset.planJson?.sceneRotation ?? [90, 0, 0])
+                        }
+                        className="rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-[10px] text-white/75 transition hover:bg-white/15 hover:text-white"
+                      >
+                        还原已保存
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void saveAngle()}
+                        disabled={savingAngle}
+                        className="ml-auto inline-flex items-center gap-1 rounded-full bg-brand-500 px-3 py-1 text-[10px] font-medium text-white transition hover:bg-brand-400 disabled:opacity-50"
+                      >
+                        <Save className="size-3" />
+                        {savingAngle ? '保存中…' : '保存角度'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : asset.previewUrl ? (
               <PanoramaViewer
                 src={previewTextureUrl(asset.previewUrl) ?? asset.previewUrl}
                 alt={asset.name}

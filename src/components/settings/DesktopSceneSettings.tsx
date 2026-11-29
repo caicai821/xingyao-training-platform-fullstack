@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Boxes, CheckCircle2, ExternalLink, FolderOpen, Loader2, PlugZap, RefreshCw, XCircle } from 'lucide-react'
 import { Button, Field, Input, SectionCard, Select } from '@/components/ui'
-import { Alert, Badge } from '@/components/ui/feedback'
+import { Alert, Badge, Skeleton, SkeletonText } from '@/components/ui/feedback'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 
@@ -133,9 +133,13 @@ export function DesktopSceneSettings() {
       }
     >
       {loading ? (
-        <div className="flex items-center gap-2 text-[12px] text-ink-400">
-          <Loader2 className="size-3.5 animate-spin" />
-          正在读取本机配置…
+        <div className="space-y-4 p-1">
+          <SkeletonText lines={2} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+          <Skeleton className="h-16 w-full" />
         </div>
       ) : (
         <div className="space-y-4">

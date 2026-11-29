@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, CheckCircle2, History, ListChecks } from 'lucide-react'
 import type { Activity, ActivityType, SceneTask, TrainingScript } from '@/types'
-import { Badge, EmptyState, SectionCard } from '@/components/ui'
+import { AnimatedNumber, Badge, EmptyState, SectionCard } from '@/components/ui'
 import { TASK_STATUS_LABELS } from '@/lib/constants'
 import { cn, relativeTime } from '@/lib/utils'
 
@@ -32,7 +32,9 @@ function TodoGroup({
       <div className="flex items-center justify-between gap-2">
         <p className="text-caption font-medium text-ink-500">
           {label}
-          <span className="tnum ml-1.5 text-ink-300">{count}</span>
+          <span className="tnum ml-1.5 text-ink-300">
+            <AnimatedNumber value={count} />
+          </span>
         </p>
         <Link
           to={to}
@@ -64,7 +66,11 @@ export function DashboardRail({
         title="今日待办"
         description={todoTotal ? `共 ${todoTotal} 项待处理` : '今天没有积压事项'}
         icon={<ListChecks />}
-        actions={<Badge tone="brand">{todoTotal}</Badge>}
+        actions={
+          <Badge tone="brand">
+            <AnimatedNumber value={todoTotal} />
+          </Badge>
+        }
         contentClassName="p-0"
       >
         {todoTotal === 0 ? (

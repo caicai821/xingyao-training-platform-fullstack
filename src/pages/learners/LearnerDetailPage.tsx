@@ -23,7 +23,7 @@ import {
   SectionCard,
   Tabs,
 } from '@/components/ui'
-import { Badge, ProgressBar } from '@/components/ui/feedback'
+import { Badge, PageSkeleton, ProgressBar } from '@/components/ui/feedback'
 import {
   GoalStatusBadge,
   LearnerStatusBadge,
@@ -47,12 +47,20 @@ import { formatDate, relativeTime } from '@/lib/utils'
 
 export default function LearnerDetailPage() {
   const { id } = useParams()
-  const { learners, assessments, profiles, goals, scripts, tasks, assets } = useAppData()
+  const { learners, assessments, profiles, goals, scripts, tasks, assets, loading, initialized } =
+    useAppData()
   const [tab, setTab] = useState('profile')
 
   const learner = learners.find((item) => item.id === id)
 
   if (!learner) {
+    if (loading || !initialized) {
+      return (
+        <div className="mx-auto w-full max-w-page animate-fade-in space-y-6">
+          <PageSkeleton />
+        </div>
+      )
+    }
     return (
       <EmptyState
         icon={<UserRound />}

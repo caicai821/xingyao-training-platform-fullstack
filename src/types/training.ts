@@ -91,6 +91,12 @@ export interface SceneTrainingPlan {
   steps: TrainingStepPlan[]
   createdAt: string
   updatedAt: string
+  /** 纯观察场景：不播放语音提示，步骤不显示对话文本 */
+  ttsDisabled?: boolean
+  /** 场景模型的朝向修正，单位：度；[x, y, z] */
+  sceneRotation?: [number, number, number]
+  /** 旋转围绕的世界坐标点；缺省为原点 */
+  scenePivot?: [number, number, number]
 }
 
 export interface SceneBlueprint {

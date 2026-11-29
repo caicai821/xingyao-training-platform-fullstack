@@ -4,12 +4,13 @@ import {
   ArrowRight,
   Box,
   CheckCircle2,
+  ChevronRight,
   FileText,
   Image as ImageIcon,
   Target,
   Users,
 } from 'lucide-react'
-import { Card } from '@/components/ui'
+import { AnimatedNumber, Card } from '@/components/ui'
 import { cn, todayLabel } from '@/lib/utils'
 
 export interface WorkflowCounts {
@@ -59,6 +60,8 @@ export function WorkflowCockpit({
             : activeTasks > 0
               ? 'task'
               : null
+
+  const currentStageIndex = currentKey ? stages.findIndex((s) => s.key === currentKey) : -1
 
   const attention: Partial<
     Record<(typeof stages)[number]['key'], { label: string; tone: 'warning' | 'brand' }>
@@ -119,24 +122,61 @@ export function WorkflowCockpit({
         ) : null}
       </div>
 
-      <div className="grid grid-cols-2 gap-px border-y border-line bg-line sm:grid-cols-3 lg:grid-cols-6">
+      <div className="relative grid grid-cols-2 gap-px border-y border-line bg-line sm:grid-cols-3 lg:grid-cols-6">
         {stages.map((stage, index) => {
           const Icon = stage.icon
           const current = stage.key === currentKey
           const badge = attention[stage.key]
+          const isPast = currentStageIndex !== -1 && index < currentStageIndex
           return (
             <Link
               key={stage.key}
               to={stage.to}
               aria-current={current ? 'step' : undefined}
               className={cn(
-                'group relative bg-surface px-4 py-3 transition-colors hover:bg-warm',
-                current && 'bg-brand-50/60',
+                'group relative bg-surface px-4 py-3 transition-all hover:bg-warm hover:z-30 card-tactile',
+                current && 'bg-brand-50/70 animate-stage-glow z-10',
               )}
             >
-              {current && (
-                <span className="absolute inset-x-0 top-0 h-0.5 bg-brand-600" aria-hidden="true" />
+              {current ? (
+                <span
+                  className="absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r from-brand-600 via-sky-400 to-brand-600 shadow-[0_0_8px_rgba(37,73,108,0.45)]"
+                  aria-hidden="true"
+                />
+              ) : isPast ? (
+                <span
+                  className="absolute inset-x-0 top-0 h-0.5 bg-brand-300"
+                  aria-hidden="true"
+                />
+              ) : null}
+
+              {/* 流动连接导引箭头（桌面端阶段之间） */}
+              {index < stages.length - 1 && (
+                <span
+                  className="pointer-events-none absolute -right-2.5 top-1/2 z-20 hidden -translate-y-1/2 items-center lg:flex"
+                  aria-hidden="true"
+                >
+                  <span
+                    className={cn(
+                      'flex size-5 items-center justify-center rounded-full border bg-surface/95 text-ink-300 shadow-xs transition-colors',
+                      isPast
+                        ? 'border-brand-200 text-brand-600 bg-brand-50/90'
+                        : current
+                          ? 'border-brand-400 text-brand-600 shadow-[0_0_8px_rgba(37,73,108,0.25)]'
+                          : 'border-line text-ink-300',
+                    )}
+                  >
+                    <ChevronRight
+                      className={cn(
+                        'size-3.5',
+                        index <= (currentStageIndex === -1 ? stages.length : currentStageIndex) &&
+                          'animate-flow-pulse',
+                      )}
+                    />
+                  </span>
+                </span>
               )}
+
               <span className="flex items-center justify-between gap-2">
                 <span className="tnum text-[11px] text-ink-300">
                   {String(index + 1).padStart(2, '0')}
@@ -144,23 +184,33 @@ export function WorkflowCockpit({
                 {badge ? (
                   <span
                     className={cn(
-                      'text-[11px] leading-4',
+                      'text-[11px] font-medium leading-4',
                       badge.tone === 'warning' ? 'text-warning-600' : 'text-brand-600',
                     )}
                   >
                     {badge.label}
                   </span>
                 ) : current ? (
-                  <span className="text-[11px] leading-4 text-brand-700">当前</span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-brand-100/90 px-1.5 py-0.5 text-[10px] font-semibold text-brand-800 shadow-xs">
+                    <span className="size-1.5 rounded-full bg-brand-600 animate-pulse" />
+                    当前环节
+                  </span>
                 ) : null}
               </span>
-              <span className="mt-2 flex items-center gap-1.5 text-caption text-ink-500">
-                <Icon className="size-3.5 text-ink-400" />
+              <span className="mt-2 flex items-center gap-2 text-caption text-ink-500">
+                {current ? (
+                  <span className="relative flex size-5 items-center justify-center rounded-full bg-brand-100 text-brand-700">
+                    <span className="absolute inset-0 rounded-full bg-brand-500/25 animate-ping" />
+                    <Icon className="relative size-3 text-brand-700" />
+                  </span>
+                ) : (
+                  <Icon className="size-3.5 text-ink-400" />
+                )}
                 {stage.label}
               </span>
               <span className="mt-0.5 flex items-baseline gap-1">
                 <span className="tnum text-[22px] font-semibold leading-7 text-ink-900">
-                  {counts[stage.key]}
+                  <AnimatedNumber value={counts[stage.key]} duration={700} />
                 </span>
                 <span className="text-[11px] text-ink-400">{stage.unit}</span>
               </span>

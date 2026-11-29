@@ -6,6 +6,7 @@ import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
+  AnimatedNumber,
   Button,
   Card,
   DataTable,
@@ -212,13 +213,13 @@ export default function TasksPage() {
           </Select>
         </div>
         <p className="text-label text-ink-400 lg:ml-auto">
-          共 <span className="font-medium text-ink-700">{rows.length}</span> 个任务
+          共 <span className="font-medium text-ink-700"><AnimatedNumber value={rows.length} /></span> 个任务
         </p>
       </div>
       {counts.active > 0 && (
         <div className="flex items-center gap-2">
           <Badge tone="brand" dot>
-            {counts.active} 个任务正在处理，状态每 1.6 秒自动刷新
+            <AnimatedNumber value={counts.active} /> 个任务正在处理，状态每 1.6 秒自动刷新
           </Badge>
         </div>
       )}
@@ -277,13 +278,20 @@ export default function TasksPage() {
               {pagedResults.map((task) => {
               const learner = task.learnerId ? learnerMap.get(task.learnerId) : undefined
               return (
-                <Card key={task.id} className="overflow-hidden">
-                  <ScenePreview
-                    seed={task.result?.previewSeed ?? task.id}
-                    sceneType={task.sceneConfig.sceneType}
-                    colorKey={task.id}
-                    className="aspect-[16/10] w-full"
-                  />
+                <Card key={task.id} hoverable className="overflow-hidden">
+                  <div className="relative">
+                    <ScenePreview
+                      seed={task.result?.previewSeed ?? task.id}
+                      sceneType={task.sceneConfig.sceneType}
+                      colorKey={task.id}
+                      className="aspect-[16/10] w-full"
+                    />
+                    {task.result?.resolution === '3DGS' && (
+                      <span className="absolute right-2 top-2 rounded-full bg-ink-950/70 px-2 py-0.5 text-[10px] font-medium text-white/80 backdrop-blur">
+                        3DGS
+                      </span>
+                    )}
+                  </div>
                   <div className="p-5">
                     <div className="flex items-start justify-between gap-2">
                       <p className="truncate text-label font-medium text-ink-800">{task.sceneName}</p>

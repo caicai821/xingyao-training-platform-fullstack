@@ -16,6 +16,7 @@ export function TherapistBar({
   paused,
   onEnd,
   observationKeys,
+  allowRepeat = true,
 }: {
   helpLevel: PromptLevel
   onHelpLevel: (level: PromptLevel) => void
@@ -27,6 +28,7 @@ export function TherapistBar({
   paused: boolean
   onEnd: () => void
   observationKeys: string[]
+  allowRepeat?: boolean
 }) {
   return (
     <div className="pointer-events-auto w-full rounded-2xl border border-white/15 bg-ink-950/82 p-4 text-white shadow-2xl backdrop-blur-md">
@@ -99,15 +101,17 @@ export function TherapistBar({
 
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<RotateCcw />}
-            onClick={onRepeat}
-            className="text-white/65 hover:bg-white/10 hover:text-white"
-          >
-            重复提示
-          </Button>
+          {allowRepeat && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<RotateCcw />}
+              onClick={onRepeat}
+              className="text-white/65 hover:bg-white/10 hover:text-white"
+            >
+              重复提示
+            </Button>
+          )}
           <Button
             size="sm"
             variant="ghost"
@@ -128,7 +132,8 @@ export function TherapistBar({
           </Button>
         </div>
         <p className="text-[9px] text-white/30">
-          快捷键：0–5 提示等级 · Enter 独立 · Backspace 未完成 · R 重复 · P 暂停
+          快捷键：0–5 提示等级 · Enter 独立 · Backspace 未完成
+          {allowRepeat ? ' · R 重复' : ''} · P 暂停
         </p>
       </div>
     </div>

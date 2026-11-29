@@ -9,7 +9,7 @@ import { RecentTasksCard } from '@/components/dashboard/RecentTasksCard'
 import { SecondaryPanels } from '@/components/dashboard/SecondaryPanels'
 import { GoalTimeline } from '@/components/domain/GoalTimeline'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { Badge, Button, Card, EmptyState, SectionCard, Tabs } from '@/components/ui'
+import { AnimatedNumber, Badge, Button, Card, EmptyState, SectionCard, Tabs } from '@/components/ui'
 import { TASK_STATUS_LABELS } from '@/lib/constants'
 
 export default function DashboardPage() {
@@ -140,10 +140,12 @@ export default function DashboardPage() {
                 {todoGroups
                   .filter((group) => group.items.length > 0)
                   .map((group) => (
-                    <Card key={group.key} className="p-4">
+                    <Card key={group.key} hoverable className="p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-label font-medium text-ink-700">{group.label}</p>
-                        <Badge tone="warning">{group.items.length} 项</Badge>
+                        <Badge tone="warning">
+                          <AnimatedNumber value={group.items.length} /> 项
+                        </Badge>
                       </div>
                       <ul className="mt-2.5 space-y-1.5">
                         {group.items.map((item) => (

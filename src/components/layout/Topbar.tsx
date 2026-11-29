@@ -175,7 +175,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           {notificationsOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setNotificationsOpen(false)} />
-              <div className="absolute right-0 top-full z-50 mt-2 w-[21rem] overflow-hidden rounded-2xl border border-line/80 bg-surface shadow-card">
+              <div className="absolute right-0 top-full z-50 mt-2 w-[21rem] origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop animate-dropdown-enter">
                 <div className="flex items-center justify-between border-b border-line/70 bg-ink-50/40 px-4 py-3">
                   <p className="text-label font-semibold text-ink-900">最近动态</p>
                   {activeTasks > 0 && <Badge tone="brand" className="tnum">{activeTasks} 个任务进行中</Badge>}
@@ -241,7 +241,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           {menuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-              <div className="absolute right-0 top-full z-50 mt-2 w-60 overflow-hidden rounded-2xl border border-line bg-surface py-1.5 shadow-card">
+              <div className="absolute right-0 top-full z-50 mt-2 w-60 origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md py-1.5 shadow-pop animate-dropdown-enter">
                 <p className="px-4 pb-1 pt-1.5 text-caption font-medium tracking-[0.12em] text-ink-300">
                   快速新建
                 </p>
@@ -298,7 +298,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           {accountOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setAccountOpen(false)} />
-              <div className="absolute right-0 top-full z-50 mt-2 w-64 overflow-hidden rounded-2xl border border-line/80 bg-surface shadow-card">
+              <div className="absolute right-0 top-full z-50 mt-2 w-64 origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop animate-dropdown-enter">
                 <div className="flex items-center gap-2.5 border-b border-line/70 bg-ink-50/40 px-4 py-3">
                   <span className="flex size-9 items-center justify-center rounded-full bg-violet-50 text-violet-600 ring-1 ring-violet-100">
                     <UserRound className="size-4" strokeWidth={1.8} />
