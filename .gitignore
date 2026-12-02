@@ -1,4 +1,6 @@
 node_modules
+.tools/
+*.zip
 dist
 .shots
 .env
@@ -17,3 +19,10 @@ build-resources/
 server/.devdb/
 server/.devdb-backup*/
 server/.test-uploads/
+integrations/hunyuanworld-adapter/outputs/
+integrations/hunyuanworld-adapter/state/
+integrations/hunyuanworld-adapter/.adapter.pid
+integrations/hunyuanworld-adapter/__pycache__/
+
+# AI 协作历史记录（本地导出，含对话隐私，禁止入库）
+docs/agent-history/
