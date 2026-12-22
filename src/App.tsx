@@ -1,4 +1,4 @@
-import { lazy, useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { BrandMark } from '@/components/brand/BrandMark'
@@ -37,6 +37,8 @@ const SceneSelectionPage = lazy(() => import('@/pages/scenes/SceneSelectionPage'
 const TasksPage = lazy(() => import('@/pages/scenes/TasksPage'))
 const TaskDetailPage = lazy(() => import('@/pages/scenes/TaskDetailPage'))
 const TaskResultPage = lazy(() => import('@/pages/scenes/TaskResultPage'))
+const SceneProjectionPage = lazy(() => import('@/pages/scenes/SceneProjectionPage'))
+const ProjectionOutputPage = lazy(() => import('@/pages/scenes/ProjectionOutputPage'))
 const AssetsPage = lazy(() => import('@/pages/assets/AssetsPage'))
 const AssetDetailPage = lazy(() => import('@/pages/assets/AssetDetailPage'))
 const RecordsPage = lazy(() => import('@/pages/RecordsPage'))
@@ -65,12 +67,12 @@ function AuthCheckingScreen() {
   )
 }
 
-function WorkspaceGuard() {
+function WorkspaceGuard({ children }: { children?: ReactNode }) {
   const { settings } = useAppData()
   const { status } = useAuth()
   const location = useLocation()
 
-  if (settings.apiMode !== 'live') return <AppLayout />
+  if (settings.apiMode !== 'live') return children ?? <AppLayout />
   if (status === 'loading') return <AuthCheckingScreen />
   if (status !== 'authenticated') {
     return (
@@ -81,7 +83,7 @@ function WorkspaceGuard() {
       />
     )
   }
-  return <AppLayout />
+  return children ?? <AppLayout />
 }
 
 function LoginRoute() {
@@ -135,6 +137,11 @@ export default function App() {
       <BootstrapGate>
         <Routes>
           <Route path="login" element={<LoginRoute />} />
+          <Route path="scenes/projection/output/:session/:wall" element={
+            <WorkspaceGuard>
+              <Suspense fallback={<AuthCheckingScreen />}><ProjectionOutputPage /></Suspense>
+            </WorkspaceGuard>
+          } />
           <Route element={<WorkspaceGuard />}>
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="dashboard" element={<DashboardPage />} />
@@ -156,6 +163,7 @@ export default function App() {
             <Route path="scripts/new" element={<ScriptWizardPage />} />
             <Route path="scripts/:id" element={<ScriptDetailPage />} />
             <Route path="scenes" element={<SceneCenterPage />} />
+            <Route path="scenes/projection" element={<SceneProjectionPage />} />
             <Route path="scenes/text" element={<TextScenePage />} />
             <Route path="scenes/image" element={<ImageScenePage />} />
             <Route path="scenes/script" element={<ScriptScenePage />} />

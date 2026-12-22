@@ -260,8 +260,16 @@ export const promptScriptGenerateSchema = z.discriminatedUnion('source', [
   z.object({
     source: z.literal('profile'),
     learnerId: z.string().min(1, '请选择学员').max(64),
+    recommendation: z.object({
+      dimension: z.string().trim().min(1).max(80),
+      evidenceText: z.string().trim().min(1).max(3000),
+      goal: z.string().trim().min(1).max(300),
+      layout: z.string().trim().min(1).max(600),
+    }).strict().optional(),
   }).strict(),
 ])
+
+export const scriptProfileEvidenceSchema = z.object({ learnerId: z.string().min(1).max(64) })
 
 export const scriptGenerateSchema = z.union([promptScriptGenerateSchema, legacyScriptGenerateSchema])
 
@@ -345,6 +353,7 @@ export const sceneTaskCreateSchema = z.object({
   sceneName: z.string().trim().min(1, '请填写场景名称').max(200),
   scenePurpose: z.string().trim().max(1000).default(''),
   prompt: z.string().trim().max(6000).default(''),
+  promptMode: z.literal('verbatim').optional(),
   learnerId: z.string().min(1).max(64).optional(),
   trainingGoalId: z.string().min(1).max(64).optional(),
   scriptId: z.string().min(1).max(64).optional(),
@@ -352,9 +361,21 @@ export const sceneTaskCreateSchema = z.object({
   sceneConfig: sceneConfigSchema.optional(),
   submit: z.boolean().default(false),
 }).superRefine((value, ctx) => {
+  if (value.promptMode && !value.prompt) {
+    ctx.addIssue({ code: 'custom', path: ['prompt'], message: '请填写要发送的提示词' })
+  }
   if (value.sourceType !== 'script' && !value.sceneConfig) {
     ctx.addIssue({ code: 'custom', path: ['sceneConfig'], message: '请填写场景配置' })
   }
+})
+
+export const scenePromptPreviewSchema = z.object({
+  description: z.string().trim().min(1).max(6000),
+  sceneConfig: sceneConfigSchema,
+})
+
+export const scenePromptTranslationSchema = z.object({
+  prompt: z.string().trim().min(1).max(6000),
 })
 
 export const sceneTaskListQuery = z.object({

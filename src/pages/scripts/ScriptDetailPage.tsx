@@ -416,7 +416,13 @@ export default function ScriptDetailPage() {
               setSourceAttempt((attempt) => attempt + 1)
             }}>重新加载来源信息</Button>
           ) : script.source === 'profile' ? (
-            profileDescriptions.length ? <ProfileSourceContent descriptions={profileDescriptions} /> : (
+            sourceDetails?.kind === 'profile' && sourceDetails.recommendation ? (
+              <InfoGrid columns={2} items={[
+                { label: '训练目标', value: sourceDetails.recommendation.goal },
+                { label: '观察依据', value: `${sourceDetails.recommendation.dimension} · ${sourceDetails.recommendation.evidenceText}` },
+                { label: '场景布置', value: sourceDetails.recommendation.layout },
+              ]} />
+            ) : profileDescriptions.length ? <ProfileSourceContent descriptions={profileDescriptions} /> : (
               <p className="text-body text-ink-500">这份脚本未保存当时的画像描述，当前也暂无可用的月度描述。</p>
             )
           ) : goalDetails ? <GoalSourceContent {...goalDetails} /> : (

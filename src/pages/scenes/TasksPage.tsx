@@ -26,12 +26,13 @@ import { Alert, Badge, ProgressBar } from '@/components/ui/feedback'
 import { SourceTypeBadge, TaskStatusBadge } from '@/components/domain/StatusBadges'
 import { ScenePreview } from '@/components/domain/ScenePreview'
 import { TaskBoard } from '@/components/scenes/TaskBoard'
+import { ArchiveSceneTaskDialog, canArchiveSceneTask } from '@/components/scenes/ArchiveSceneTaskDialog'
 import {
   SOURCE_TYPE_LABELS,
   TASK_STATUS_LABELS,
 } from '@/lib/constants'
 import { relativeTime } from '@/lib/utils'
-import type { SceneSourceType, SceneTaskStatus } from '@/types'
+import type { SceneSourceType, SceneTask, SceneTaskStatus } from '@/types'
 
 const PAGE_SIZE = 10
 const RESULT_PAGE_SIZE = 12
@@ -39,7 +40,7 @@ const RESULT_PAGE_SIZE = 12
 export default function TasksPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { tasks, learners, refreshTasks, taskRefreshError } = useAppData()
+  const { tasks, learners, assets, refreshTasks, taskRefreshError } = useAppData()
   const { toast } = useToast()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | SceneTaskStatus>('all')
@@ -48,6 +49,8 @@ export default function TasksPage() {
   const [dateFilter, setDateFilter] = useState('all')
   const [page, setPage] = useState(1)
   const [refreshing, setRefreshing] = useState(false)
+  const [taskToArchive, setTaskToArchive] = useState<SceneTask | null>(null)
+  const assetTaskIds = useMemo(() => new Set(assets.map((asset) => asset.taskId)), [assets])
   const refreshTimerRef = useRef<number | null>(null)
 
   useEffect(
@@ -473,6 +476,11 @@ export default function TasksPage() {
                               >
                                 详情
                               </Link>
+                              {canArchiveSceneTask(task, assetTaskIds.has(task.id)) && (
+                                <Button size="sm" variant="ghost" onClick={() => setTaskToArchive(task)}>
+                                  移除
+                                </Button>
+                              )}
                             </div>
                           </TD>
                         </TR>
@@ -526,6 +534,7 @@ export default function TasksPage() {
           </Card>
         </>
       )}
+      <ArchiveSceneTaskDialog task={taskToArchive} onClose={() => setTaskToArchive(null)} />
     </div>
   )
 }

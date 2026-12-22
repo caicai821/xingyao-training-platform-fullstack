@@ -222,10 +222,27 @@ describe('core training workflow', () => {
       await prisma.abilityProfile.update({
         where: { id: profile.id }, data: { monthlyDimensionInsights },
       })
+      const evidence = await app.inject({
+        method: 'POST', url: '/api/v1/training-scripts/profile-evidence', headers,
+        payload: { learnerId: learner.id },
+      })
+      expect(evidence.statusCode).toBe(200)
+      const [description] = evidence.json().data.descriptions
+      const recommendation = {
+        dimension: description.name,
+        evidenceText: description.text,
+        goal: '持续关注一次桌面活动',
+        layout: '在一张桌面上放一套可见材料',
+      }
+      const rejectedRecommendation = await createScript({
+        source: 'profile', learnerId: learner.id, recommendation: { ...recommendation, evidenceText: '过期观察' },
+      })
+      expect(rejectedRecommendation.statusCode).toBe(409)
+      expect(generate).toHaveBeenCalledTimes(1)
       upstream.mockResolvedValueOnce(new Response(JSON.stringify({
         choices: [{ message: { content: JSON.stringify({ scenePrompt: hidden }) } }],
       })))
-      const outcome = await createScript({ source: 'profile', learnerId: learner.id })
+      const outcome = await createScript({ source: 'profile', learnerId: learner.id, recommendation })
       expect(outcome.statusCode).toBe(201)
       expect(monthly).toHaveBeenCalledWith(expect.objectContaining({
         history: [expect.objectContaining({ dimension: 'attention', summary: recent })],
@@ -247,11 +264,16 @@ describe('core training workflow', () => {
           expect(read.json().data.sourceDetails).toMatchObject({
             kind: 'profile',
             descriptions: [{ text: '学员在安静环境中能持续关注任务' }],
+            recommendation: { ...recommendation, evidenceText: '学员在安静环境中能持续关注任务' },
           })
         } else {
           expect(JSON.stringify(read.json().data)).not.toContain('sourceDetails')
         }
       }
+      const scenePrompt = await app.inject({ url: `/api/v1/training-scripts/${script.id}/scene-prompt`, headers })
+      expect(scenePrompt.statusCode).toBe(200)
+      expect(scenePrompt.headers['cache-control']).toBe('no-store')
+      expect(scenePrompt.json().data.prompt).toBe(hidden)
 
       const task = await app.inject({
         method: 'POST',

@@ -43,6 +43,8 @@ interface AppDataContextValue extends AppDataState {
   refreshAll: (silent?: boolean) => Promise<void>
   refreshTasks: () => Promise<void>
   applyTask: (task: SceneTask) => void
+  removeTask: (id: string) => void
+  removeAsset: (id: string) => void
   removeScript: (id: string) => void
   updateSettings: (patch: Partial<AppSettings>) => void
   resetDemoData: () => Promise<void>
@@ -193,6 +195,23 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }))
   }, [])
 
+  const removeTask = useCallback((id: string) => {
+    refreshSeqRef.current += 1
+    tasksSeqRef.current += 1
+    setData((previous) => ({
+      ...previous,
+      tasks: previous.tasks.filter((task) => task.id !== id),
+    }))
+  }, [])
+
+  const removeAsset = useCallback((id: string) => {
+    refreshSeqRef.current += 1
+    setData((previous) => ({
+      ...previous,
+      assets: previous.assets.filter((asset) => asset.id !== id),
+    }))
+  }, [])
+
   const removeScript = useCallback((id: string) => {
     refreshSeqRef.current += 1
     tasksSeqRef.current += 1
@@ -288,6 +307,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       refreshAll,
       refreshTasks,
       applyTask,
+      removeTask,
+      removeAsset,
       removeScript,
       updateSettings,
       resetDemoData,
@@ -303,6 +324,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       refreshAll,
       refreshTasks,
       applyTask,
+      removeTask,
+      removeAsset,
       removeScript,
       updateSettings,
       resetDemoData,

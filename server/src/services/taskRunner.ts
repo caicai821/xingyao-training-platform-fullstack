@@ -10,6 +10,7 @@ import type {
 } from '../providers/index.js'
 import { AppError } from '../utils/errors.js'
 import { referenceUploadConfigured, uploadReferenceImages } from './referenceUploads.js'
+import { generatedSceneAssetName } from '../utils/sceneAssetName.js'
 import { prefetchPreview } from './scenePreviewCache.js'
 import { createSignedContentUrl } from './uploads.js'
 import { ACTIVE_SCENE_TASK_STATUSES } from './tasks.js'
@@ -231,17 +232,16 @@ async function buildJobRequest(
     throw new AppError(400, 'SCENE_PROMPT_MISSING', '场景描述缺失，请补充描述后创建任务。')
   }
   const uploadedImages =
-    referenceUploadConfigured(config) && storedImages.length > 0
+    task.providerMode === 'real' && referenceUploadConfigured(config) && storedImages.length > 0
       ? await uploadReferenceImages(
           prisma,
           config,
           storedImages.map((image) => image.id),
         )
       : undefined
-  const uploadIds = config.sceneReferenceUploadMode === 'adapter' ? uploadedImages : undefined
-  const imageUrls = uploadIds
-    ? []
-    : uploadedImages ?? storedImages.map((image) => createSignedContentUrl(config, image.id))
+  const references = uploadedImages ?? storedImages.map((image) => createSignedContentUrl(config, image.id))
+  const imageUrls = references.filter((reference) => /^https?:\/\//i.test(reference))
+  const uploadIds = references.filter((reference) => !/^https?:\/\//i.test(reference))
 
   return {
     taskId: task.id,
@@ -253,7 +253,7 @@ async function buildJobRequest(
     promptMode: task.verbatimPrompt ? 'verbatim' : undefined,
     sceneConfig,
     imageUrls,
-    uploadIds,
+    uploadIds: uploadIds.length ? uploadIds : undefined,
     learner: learner
       ? {
           id: learner.id,
@@ -420,8 +420,9 @@ async function finishTask(
   const isDemo = task.isDemo
   const resultPayload = {
     previewSeed,
-    resolution: (!scriptTask && result?.resolution) || (isDemo ? '2048 × 1280' : '未提供'),
+    resolution: ((!scriptTask || result?.panoramaUrl) && result?.resolution) || (isDemo ? '2048 × 1280' : '未提供'),
     previewUrl: result?.previewUrl,
+    panoramaUrl: result?.panoramaUrl,
     sceneFileUrl: result?.sceneFileUrl,
     modelUrl: result?.modelUrl,
     sceneUrl: result?.sceneUrl,
@@ -451,7 +452,7 @@ async function finishTask(
       where: { id: task.id },
       include: { files: true },
     })
-    const sceneConfig = (taskWithFiles.sceneConfig ?? {}) as { sceneType?: string }
+    const sceneConfig = (taskWithFiles.sceneConfig ?? {}) as { sceneType?: string; keyElements?: unknown }
     const sceneType = sceneConfig.sceneType ?? '自定义场景'
     const tags = [
       sceneType,
@@ -463,7 +464,12 @@ async function finishTask(
       where: { taskId: task.id },
       create: {
         taskId: task.id,
-        name: taskWithFiles.sceneName,
+        name: generatedSceneAssetName({
+          prompt: taskWithFiles.prompt,
+          sceneType,
+          sceneName: taskWithFiles.sceneName,
+          keyElements: sceneConfig.keyElements,
+        }),
         sceneType,
         description:
           taskWithFiles.scenePurpose ||
@@ -510,12 +516,10 @@ async function finishTask(
 
   // 生成服务随时可能关机，成功当刻就把预览图抓到本地，保证之后离线也能查看。
   // 这里不阻塞轮询循环：缓存只是增强，失败也不影响任务结果。
-  if (!isDemo && result?.previewUrl) {
-    // 同时缓存缩略图与原始全景：卡片封面用 preview.png，全景查看器用同级的 panorama.png
-    const targets = [result.previewUrl]
-    const panorama = result.previewUrl.replace(/\/preview\.png(?=$|\?)/, '/panorama.png')
-    if (panorama !== result.previewUrl) targets.push(panorama)
-    void Promise.all(targets.map((url) => prefetchPreview(config, url)))
+  if (!isDemo && (result?.previewUrl || result?.panoramaUrl)) {
+    const panorama = result.panoramaUrl ?? result.previewUrl?.replace(/\/preview\.png(?=$|\?)/, '/panorama.png')
+    const targets = new Set([result.previewUrl, panorama].filter((url): url is string => Boolean(url)))
+    void Promise.all([...targets].map((url) => prefetchPreview(config, url)))
       .then((cached) => {
         logger.info({ taskId: task.id, cached }, 'scene preview cached locally')
       })

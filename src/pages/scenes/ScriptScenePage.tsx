@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
-import { errorMessage } from '@/hooks/useAsyncAction'
+import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Avatar,
@@ -648,15 +648,40 @@ function PromptScriptScene({ script }: { script: TrainingScript }) {
   const { toast } = useToast()
   const navigate = useNavigate()
   const [sceneName, setSceneName] = useState(() => `${script.name} · 3D 场景`)
+  const [prompt, setPrompt] = useState('')
+  const [promptStatus, setPromptStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [translation, setTranslation] = useState<{ source: string; text: string }>()
+  const translate = useAsyncAction()
   const [pending, setPending] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void services.scripts.scenePrompt(script.id, controller.signal).then((result) => {
+      if (controller.signal.aborted) return
+      setPrompt(result.prompt)
+      setPromptStatus('ready')
+    }).catch(() => {
+      if (!controller.signal.aborted) setPromptStatus('error')
+    })
+    return () => controller.abort()
+  }, [script.id, services])
+
+  async function readTranslation() {
+    try {
+      const result = await translate.run(() => services.tasks.translatePrompt(prompt))
+      setTranslation({ source: prompt, text: result.translation })
+    } catch (cause) {
+      toast({ tone: 'error', title: '无法读取中文参考', description: errorMessage(cause) })
+    }
+  }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (pending || !sceneName.trim()) return
+    if (pending || !sceneName.trim() || !prompt.trim()) return
     setPending(true)
     try {
       const task = await services.tasks.create(
-        { sourceType: 'script', scriptId: script.id, sceneName: sceneName.trim() },
+        { sourceType: 'script', scriptId: script.id, sceneName: sceneName.trim(), prompt: prompt.trim(), promptMode: 'verbatim' },
         { submit: true },
       )
       await refreshAll(true)
@@ -680,8 +705,25 @@ function PromptScriptScene({ script }: { script: TrainingScript }) {
             <Field label="场景名称" required>
               <Input value={sceneName} disabled={pending} onChange={(event) => setSceneName(event.target.value)} maxLength={200} />
             </Field>
+            <Field label="英文提示词" required hint="修改仅用于本次场景生成。">
+              <Textarea
+                value={prompt}
+                rows={5}
+                maxLength={6000}
+                disabled={promptStatus === 'loading'}
+                placeholder={promptStatus === 'loading' ? '正在读取脚本提示词' : '填写场景描述'}
+                onChange={(event) => setPrompt(event.target.value)}
+              />
+            </Field>
+            {promptStatus === 'error' && <Alert tone="warning" title="脚本提示词读取失败，可以手动填写。" />}
+            <Button type="button" variant="outline" loading={translate.pending} disabled={!prompt.trim()} onClick={() => void readTranslation()}>
+              查看中文参考
+            </Button>
+            {translation?.source === prompt && (
+              <p className="text-body leading-7 text-ink-600">{translation.text}</p>
+            )}
             <div className="flex justify-end">
-              <Button type="submit" icon={<Send />} loading={pending} disabled={pending || !sceneName.trim()}>
+              <Button type="submit" icon={<Send />} loading={pending} disabled={pending || !sceneName.trim() || !prompt.trim()}>
                 生成 3D 场景
               </Button>
             </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   Box,
   CircleX,
@@ -29,6 +29,7 @@ import {
   TaskStatusBadge,
 } from '@/components/domain/StatusBadges'
 import { ScenePreview } from '@/components/domain/ScenePreview'
+import { ArchiveSceneTaskDialog, canArchiveSceneTask } from '@/components/scenes/ArchiveSceneTaskDialog'
 import { Scanning3DStage } from '@/components/domain/Scanning3DStage'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import { previewTextureUrl } from '@/services/http'
@@ -40,6 +41,7 @@ const pipeline = ['已提交', '排队中', '生成中', '已完成']
 
 export default function TaskDetailPage() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const {
     tasks,
     learners,
@@ -58,6 +60,7 @@ export default function TaskDetailPage() {
 
   const [retryOpen, setRetryOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [retrying, setRetrying] = useState(false)
@@ -213,6 +216,9 @@ export default function TaskDetailPage() {
             <Link to="/scenes/tasks">
               <Button variant="outline">返回任务列表</Button>
             </Link>
+            {canArchiveSceneTask(task, Boolean(asset)) && (
+              <Button variant="outline" onClick={() => setArchiveOpen(true)}>移除任务</Button>
+            )}
             {active && (
               <>
                 <Button variant="outline" icon={<CircleX />} onClick={() => setCancelOpen(true)}>
@@ -644,6 +650,11 @@ export default function TaskDetailPage() {
         </div>
       </div>
 
+      <ArchiveSceneTaskDialog
+        task={archiveOpen ? task : null}
+        onClose={() => setArchiveOpen(false)}
+        onArchived={() => navigate('/scenes/tasks', { replace: true })}
+      />
       <ConfirmDialog
         open={retryOpen}
         title="重新提交任务"

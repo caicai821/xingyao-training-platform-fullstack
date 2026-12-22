@@ -231,6 +231,44 @@ export async function getScript(prisma: PrismaClient, id: string) {
   return findScriptWithVersions(prisma, id)
 }
 
+export async function getProfileSceneEvidence(
+  prisma: PrismaClient,
+  providers: Providers,
+  learnerId: string,
+  requireConsent: boolean,
+) {
+  await requireLearner(prisma, learnerId)
+  let asOf = new Date()
+  const profile = await prisma.abilityProfile.findFirst({
+    where: { learnerId, isDemo: false },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, monthlyDimensionInsights: true, fusionId: true },
+  })
+  let insights = profile?.monthlyDimensionInsights
+  if (profile && monthlyDescriptionsNeedRefresh(insights, asOf, profile.fusionId)) {
+    try {
+      await refreshMonthlyDimensionInsights(prisma, providers.monthlyDimensions, {
+        learnerId, profileId: profile.id, requireConsent,
+      })
+    } catch {
+      throw new AppError(502, 'MONTHLY_PROFILE_REFRESH_FAILED', '近一个月的能力画像描述更新失败，请稍后重试')
+    }
+    const fresh = await prisma.abilityProfile.findUniqueOrThrow({
+      where: { id: profile.id }, select: { monthlyDimensionInsights: true, fusionId: true },
+    })
+    insights = fresh.monthlyDimensionInsights
+    asOf = new Date()
+    if (monthlyDescriptionsNeedRefresh(insights, asOf, fresh.fusionId)) {
+      throw conflict('能力画像刚有更新，请重新生成训练脚本')
+    }
+  }
+  const descriptions = currentMonthlyDescriptions(insights, asOf)
+  if (!descriptions.length) {
+    throw new AppError(409, 'PROFILE_MONTHLY_DATA_REQUIRED', '近一个月暂无可用的能力画像描述，请补充采集分析或选择训练目标')
+  }
+  return { descriptions, asOf }
+}
+
 export async function generatePromptScript(
   prisma: PrismaClient,
   providers: Providers,
@@ -261,36 +299,32 @@ export async function generatePromptScript(
       ...(goal.sceneOptions ? { sceneOptions: goal.sceneOptions } : {}),
     }
   } else {
-    const profile = await prisma.abilityProfile.findFirst({
-      where: { learnerId: learner.id, isDemo: false },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { id: true, monthlyDimensionInsights: true, fusionId: true },
-    })
-    let insights = profile?.monthlyDimensionInsights
-    if (profile && monthlyDescriptionsNeedRefresh(insights, asOf, profile.fusionId)) {
-      try {
-        await refreshMonthlyDimensionInsights(prisma, providers.monthlyDimensions, {
-          learnerId: learner.id, profileId: profile.id, requireConsent,
-        })
-      } catch {
-        throw new AppError(502, 'MONTHLY_PROFILE_REFRESH_FAILED', '近一个月的能力画像描述更新失败，请稍后重试')
+    const evidence = await getProfileSceneEvidence(prisma, providers, learner.id, requireConsent)
+    asOf = evidence.asOf
+    const descriptions = evidence.descriptions.map(({ name, text }) => ({ name, text: anonymize(text) }))
+    const guidance = input.source === 'profile' ? input.recommendation : undefined
+    let recommendation
+    if (guidance) {
+      const selected = descriptions.find(({ name }) => name === guidance.dimension)
+      if (!selected || selected.text !== anonymize(guidance.evidenceText)) {
+        throw conflict('近期观察已更新，请重新核对推荐依据')
       }
-      const fresh = await prisma.abilityProfile.findUniqueOrThrow({
-        where: { id: profile.id }, select: { monthlyDimensionInsights: true, fusionId: true },
-      })
-      insights = fresh.monthlyDimensionInsights
-      asOf = new Date()
-      if (monthlyDescriptionsNeedRefresh(insights, asOf, fresh.fusionId)) {
-        throw conflict('能力画像刚有更新，请重新生成训练脚本')
+      recommendation = {
+        dimension: selected.name,
+        evidenceText: selected.text,
+        goal: anonymize(guidance.goal),
+        layout: anonymize(guidance.layout),
       }
+      brief = [
+        '已确认的训练场景建议',
+        `训练目标：${recommendation.goal}`,
+        `依据：${selected.name}：${selected.text}`,
+        `场景布置：${recommendation.layout}`,
+      ].join('\n')
+    } else {
+      brief = ['近一个月能力画像', ...descriptions.map(({ name, text }) => `${name}：${text}`)].join('\n')
     }
-    const descriptions = currentMonthlyDescriptions(insights, asOf)
-      .map(({ name, text }) => ({ name, text: anonymize(text) }))
-    if (!descriptions.length) {
-      throw new AppError(409, 'PROFILE_MONTHLY_DATA_REQUIRED', '近一个月暂无可用的能力画像描述，请补充采集分析或选择训练目标')
-    }
-    brief = ['近一个月能力画像', ...descriptions.map(({ name, text }) => `${name}：${text}`)].join('\n')
-    sourceDetails = { kind: 'profile', descriptions }
+    sourceDetails = { kind: 'profile', descriptions, ...(recommendation ? { recommendation } : {}) }
   }
 
   const scenePrompt = await providers.sceneScript(brief)

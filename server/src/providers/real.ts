@@ -66,6 +66,7 @@ const scenePollSchema = z.object({
     .object({
       previewSeed: z.string().optional(),
       previewUrl: httpUrlSchema.optional(),
+      panoramaUrl: httpUrlSchema.optional(),
       sceneFileUrl: httpUrlSchema.optional(),
       sceneUrl: httpUrlSchema.optional(),
       modelUrl: httpUrlSchema.optional(),
@@ -259,6 +260,7 @@ class RealSceneProvider implements SceneProvider {
         result: {
           previewSeed: result.previewSeed ?? `real:${input.jobId}`,
           previewUrl: result.previewUrl,
+          panoramaUrl: result.panoramaUrl,
           sceneFileUrl: result.sceneFileUrl,
           sceneUrl: result.sceneUrl,
           modelUrl: result.modelUrl,

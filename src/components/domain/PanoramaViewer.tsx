@@ -13,6 +13,7 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { applyWallProjection, type WallProjection } from '@/components/scenes/projectionRoom'
 
 interface PanoramaViewerProps {
   /** 等距柱状（equirectangular）全景图地址，建议走同源代理 */
@@ -27,6 +28,7 @@ interface PanoramaViewerProps {
   autoRotateDefault?: boolean
   /** 减少动态：锚点切换直接跳转 */
   reducedMotion?: boolean
+  projection?: WallProjection
 }
 
 /**
@@ -119,6 +121,7 @@ export function PanoramaViewer({
   onViewChange,
   autoRotateDefault = true,
   reducedMotion = false,
+  projection,
 }: PanoramaViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
@@ -128,6 +131,11 @@ export function PanoramaViewer({
   const dragRef = useRef({ active: false, x: 0, y: 0 })
   /** 按需渲染标记：视角/贴图/尺寸变化时置脏，静止时跳过 GPU 渲染 */
   const dirtyRef = useRef(true)
+  const projectionRef = useRef(projection)
+  useEffect(() => {
+    projectionRef.current = projection
+    dirtyRef.current = true
+  }, [projection])
   const onViewChangeRef = useRef(onViewChange)
   onViewChangeRef.current = onViewChange
 
@@ -456,7 +464,7 @@ export function PanoramaViewer({
     const renderFrame = () => {
       frameId = requestAnimationFrame(renderFrame)
       if (document.hidden) return
-      if (autoRotateRef.current && !dragRef.current.active) {
+      if (!projectionRef.current && autoRotateRef.current && !dragRef.current.active) {
         yawRef.current += 0.0011
         dirtyRef.current = true
       }
@@ -464,6 +472,7 @@ export function PanoramaViewer({
       dirtyRef.current = false
       camera.rotation.y = yawRef.current
       camera.rotation.x = pitchRef.current
+      if (projectionRef.current) applyWallProjection(camera, projectionRef.current, yawRef.current)
       renderer.render(scene, camera)
     }
     renderFrame()
@@ -594,6 +603,9 @@ export function PanoramaViewer({
   }
 
   if (mode === 'flat') {
+    if (projection) {
+      return <p role="status" className="grid h-full place-items-center bg-ink-950 p-3 text-center text-label text-white">需要 360° 全景图才能投影。</p>
+    }
     return (
       <div className={cn('relative isolate overflow-hidden bg-ink-950', className)}>
         <img src={objectUrl || src} alt={alt} className="h-full w-full object-contain" />
@@ -613,6 +625,7 @@ export function PanoramaViewer({
       className={cn(
         'relative isolate select-none overflow-hidden bg-ink-950',
         isFullscreen && 'h-screen w-screen',
+        projection && 'pointer-events-none',
         className,
       )}
     >
@@ -623,7 +636,7 @@ export function PanoramaViewer({
         </div>
       )}
 
-      {!pending && (
+      {!pending && !projection && (
         <>
           {hintVisible && (
             <div className="pointer-events-none absolute left-4 top-4 z-10 flex items-center gap-1.5 rounded-full bg-ink-950/60 px-3 py-1.5 text-[11px] text-white/85 backdrop-blur-sm">

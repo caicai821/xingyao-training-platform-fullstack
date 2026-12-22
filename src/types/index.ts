@@ -150,7 +150,14 @@ export interface ScriptVersion {
 
 export type ScriptSourceDetails =
   | (Pick<TrainingGoal, 'title' | 'category' | 'description' | 'successCriteria' | 'relatedDimensions' | 'sceneOptions'> & { kind: 'goal' })
-  | { kind: 'profile'; descriptions: { name: string; text: string }[] }
+  | { kind: 'profile'; descriptions: { name: string; text: string }[]; recommendation?: ScriptSceneRecommendation }
+
+export interface ScriptSceneRecommendation {
+  dimension: string
+  evidenceText: string
+  goal: string
+  layout: string
+}
 
 export interface TrainingScript {
   id: string
@@ -184,7 +191,7 @@ export interface TrainingScript {
 
 export type PromptScriptGenerationInput =
   | { source: 'goal'; learnerId: string; goalId: string }
-  | { source: 'profile'; learnerId: string }
+  | { source: 'profile'; learnerId: string; recommendation?: ScriptSceneRecommendation }
 
 export interface ScriptGenerationInput {
   source?: undefined
@@ -232,6 +239,7 @@ export interface SceneGenerationInput {
   sceneName: string
   scenePurpose?: string
   prompt?: string
+  promptMode?: 'verbatim'
   learnerId?: string
   trainingGoalId?: string
   scriptId?: string
@@ -243,6 +251,7 @@ export interface SceneTaskResult {
   previewSeed: string
   resolution: string
   previewUrl?: string
+  panoramaUrl?: string
   sceneFileUrl?: string
   modelUrl?: string
   sceneUrl?: string
@@ -252,6 +261,8 @@ export interface SceneTaskResult {
 }
 
 export interface SceneTask {
+  archivedAt?: string
+  assetArchived?: boolean
   id: string
   code: string
   sourceType: SceneSourceType

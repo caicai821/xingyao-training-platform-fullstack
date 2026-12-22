@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import type { CameraAnchor, SceneHotspot, SceneRepresentation } from '@/types/training'
 import { enableSceneWalking } from './sceneWalking'
+import { applyWallProjection, type WallProjection } from '@/components/scenes/projectionRoom'
 
 export interface PhotorealStageControls {
   focus: () => void
@@ -33,6 +34,7 @@ interface PhotorealStageProps {
   sceneRotation?: [number, number, number]
   /** 旋转围绕的世界坐标点；缺省为原点 */
   scenePivot?: [number, number, number]
+  projection?: WallProjection
 }
 
 function StageMessage({
@@ -127,6 +129,7 @@ export function PhotorealStage({
   thumbnail = false,
   sceneRotation,
   scenePivot,
+  projection,
 }: PhotorealStageProps) {
   if (representation === 'panorama') {
     if (!environmentUrl) {
@@ -146,6 +149,7 @@ export function PhotorealStage({
           initialView={anchor ? { yaw: anchor.yaw, pitch: anchor.pitch, fov: anchor.fov } : undefined}
           autoRotateDefault={false}
           reducedMotion={reducedMotion}
+          projection={projection}
         />
         <HotspotOverlay
           hotspots={hotspots}
@@ -184,6 +188,7 @@ export function PhotorealStage({
         thumbnail={thumbnail}
         sceneRotation={sceneRotation}
         scenePivot={scenePivot}
+        projection={projection}
       />
     )
   }
@@ -234,6 +239,7 @@ function SplatStage({
   thumbnail,
   sceneRotation,
   scenePivot,
+  projection,
 }: {
   environmentUrl: string
   anchor?: CameraAnchor
@@ -250,6 +256,7 @@ function SplatStage({
   thumbnail: boolean
   sceneRotation?: [number, number, number]
   scenePivot?: [number, number, number]
+  projection?: WallProjection
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
@@ -264,6 +271,11 @@ function SplatStage({
   const momentumRef = useRef(0)
   const animRef = useRef(0)
   const renderRef = useRef<() => void>(() => {})
+  const projectionRef = useRef(projection)
+  useEffect(() => {
+    projectionRef.current = projection
+    renderRef.current()
+  }, [projection])
   const resetViewRef = useRef<() => void>(() => {})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -309,12 +321,19 @@ function SplatStage({
     const scene = new THREE.Scene()
     scene.background = new THREE.Color(0x0b1220)
     const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.01, 1000)
+    const wallCamera = new THREE.PerspectiveCamera()
     camera.rotation.order = 'YXZ'
     cameraRef.current = camera
 
     const renderNow = () => {
       if (disposed || document.hidden) return
-      renderer.render(scene, camera)
+      const projection = projectionRef.current
+      if (projection) {
+        wallCamera.near = camera.near
+        wallCamera.far = camera.far
+        applyWallProjection(wallCamera, projection, yawRef.current, camera.position)
+      }
+      renderer.render(scene, projection ? wallCamera : camera)
     }
     // 只在画面真正变化时渲染：拖动、锚点切换、Spark 排序完成。
     // 静止时不再每帧重绘，把 GPU 留给训练交互。

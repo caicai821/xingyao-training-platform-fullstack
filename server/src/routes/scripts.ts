@@ -6,6 +6,7 @@ import {
   scriptCreateSchema,
   scriptGenerateSchema,
   scriptListQuery,
+  scriptProfileEvidenceSchema,
   scriptRegenerateSchema,
   scriptUpdateQuery,
   scriptUpdateSchema,
@@ -18,6 +19,7 @@ import {
   duplicateScript,
   generatePromptScript,
   generateScript,
+  getProfileSceneEvidence,
   getScript,
   listScriptVersions,
   listScripts,
@@ -26,6 +28,7 @@ import {
 } from '../services/scripts.js'
 import { buildPaginationMeta, resolvePagination } from '../utils/pagination.js'
 import { serializeScript } from '../utils/serializers.js'
+import { conflict } from '../utils/errors.js'
 import { sendCreated, sendData } from './helpers.js'
 import type { RouteDeps } from './types.js'
 
@@ -54,6 +57,16 @@ export async function scriptRoutes(app: FastifyInstance, deps: RouteDeps) {
       return sendData(reply, items.map((script) => serializeScript(script)), buildPaginationMeta(total, pagination))
     },
   )
+
+  server.post('/training-scripts/profile-evidence', {
+    schema: { tags: ['训练脚本'], summary: '核对近期的场景推荐依据', body: scriptProfileEvidenceSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    const { descriptions } = await getProfileSceneEvidence(
+      deps.prisma, deps.providers, request.body.learnerId, deps.config.guardianConsentRequired,
+    )
+    return sendData(reply.header('Cache-Control', 'no-store'), { descriptions })
+  })
 
   server.post(
     '/training-scripts/generate',
@@ -108,6 +121,17 @@ export async function scriptRoutes(app: FastifyInstance, deps: RouteDeps) {
       return sendData(reply, serializeScript(script, true))
     },
   )
+
+  server.get('/training-scripts/:id/scene-prompt', {
+    schema: { tags: ['训练脚本'], summary: '读取生成场景用的提示词', params: idParamsSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    const script = await getScript(deps.prisma, request.params.id)
+    if (script.source === 'LEGACY' || script.status !== 'CONFIRMED' || !script.scenePrompt?.trim()) {
+      throw conflict('这份脚本没有可用于生成场景的提示词')
+    }
+    return sendData(reply.header('Cache-Control', 'no-store'), { prompt: script.scenePrompt })
+  })
 
   server.delete(
     '/training-scripts/:id',

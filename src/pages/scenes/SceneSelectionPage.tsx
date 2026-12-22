@@ -37,6 +37,7 @@ export default function SceneSelectionPage() {
       {selection ? (
         <Card className="space-y-4 p-4">
           <LibraryScenePreview scene={selection.scene} />
+          <Link className="block text-label font-semibold text-brand-700 hover:underline" to={`/scenes/projection?selection=${encodeURIComponent(selection.id)}`}>打开三墙投影</Link>
           <p className="text-caption text-ink-600">{[selection.scene.category, selection.scene.style, selection.scene.complexity].filter(Boolean).join(' · ')}</p>
           {selection.description && <p className="whitespace-pre-wrap text-label text-ink-700">{selection.description}</p>}
           <Link className="text-label font-semibold text-brand-700 hover:underline" to={returnPath}>选择其他场景</Link>

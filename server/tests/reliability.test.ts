@@ -76,6 +76,29 @@ function sampleMultipart(learnerId: string): { payload: Buffer; contentType: str
 }
 
 describe('task lifecycle reliability', () => {
+  it('仅在任务和关联资产可移除时归档记录，保留生成结果', async () => {
+    const headers = authHeaders(cookie)
+    const id = await createSubmittedTask(app, cookie)
+    const url = `/api/v1/scene-tasks/${id}`
+    const archive = () => app.inject({ method: 'DELETE', url, headers })
+    expect((await archive()).statusCode).toBe(409)
+
+    await runTaskTick(prisma, config, providers, silentLogger)
+    await runTaskTick(prisma, config, providers, silentLogger)
+    const asset = await prisma.sceneAsset.findUniqueOrThrow({ where: { taskId: id } })
+    expect((await archive()).statusCode).toBe(409)
+    expect((await app.inject({ method: 'POST', url: `/api/v1/scene-assets/${asset.id}/archive`, headers })).statusCode)
+      .toBe(200)
+    expect((await archive()).statusCode).toBe(204)
+    expect((await archive()).statusCode).toBe(204)
+    expect((await app.inject({ url, headers })).statusCode).toBe(404)
+    const matches = await app.inject({ url: `/api/v1/scene-tasks?ids=${id}`, headers })
+    expect(matches.json().data).toEqual([])
+    expect((await prisma.sceneTask.findUniqueOrThrow({ where: { id } })).archivedAt).toBeInstanceOf(Date)
+    expect(await prisma.sceneAsset.findUnique({ where: { id: asset.id } })).not.toBeNull()
+    expect(await prisma.activity.count({ where: { title: '场景任务记录已移除' } })).toBe(1)
+  })
+
   it('草稿提交校验必填项，批量查询包含已结束的指定任务', async () => {
     const headers = authHeaders(cookie)
     for (const sourceType of ['text', 'image']) {

@@ -16,6 +16,8 @@ import {
   assetListQuery,
   assetUpdateSchema,
   idParamsSchema,
+  scenePromptPreviewSchema,
+  scenePromptTranslationSchema,
   sceneTaskCreateSchema,
   sceneTaskListQuery,
 } from '../schemas/index.js'
@@ -27,6 +29,7 @@ import {
   updateAsset,
 } from '../services/assets.js'
 import {
+  archiveTask,
   cancelTask,
   createTask,
   getTask,
@@ -53,6 +56,8 @@ import {
 } from '../services/sceneLibrary.js'
 import { buildPaginationMeta, resolvePagination } from '../utils/pagination.js'
 import { AppError } from '../utils/errors.js'
+import { translateScenePrompt } from '../providers/sceneScript.js'
+import { createProjectionModelReader } from '../services/projectionModel.js'
 import { serializeAsset, serializeTask } from '../utils/serializers.js'
 import { sendCreated, sendData } from './helpers.js'
 import type { RouteDeps } from './types.js'
@@ -63,6 +68,31 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
     publicBaseUrl: deps.config.publicBaseUrl,
     sceneTaskRunnerEnabled: deps.config.enableTaskRunner,
   }
+
+  let modelConfig = deps.config
+  let readProjectionModel = createProjectionModelReader(modelConfig)
+  server.get('/scene-tasks/:id/projection-model', {
+    schema: { tags: ['场景任务'], summary: '读取同源投影模型', params: idParamsSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    const task = await getTask(deps.prisma, request.params.id)
+    const model = z.object({ modelUrl: z.string().url() }).safeParse(task.result)
+    const url = model.success ? model.data.modelUrl : ''
+    const format = /\.(glb|ply)(?=$|[?#])/i.exec(url)?.[1]?.toLowerCase()
+    if (task.status !== 'SUCCEEDED' || task.asset?.archivedAt || (format !== 'glb' && format !== 'ply')) {
+      throw new AppError(404, 'NOT_FOUND', '该场景没有可漫游的网格模型')
+    }
+    if (modelConfig !== deps.config) {
+      modelConfig = deps.config
+      readProjectionModel = createProjectionModelReader(modelConfig)
+    }
+    const file = await readProjectionModel(url, format)
+    return reply.type(file.contentType)
+      .header('Content-Length', String(file.size))
+      .header('Cache-Control', 'private, max-age=300')
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(createReadStream(file.filePath))
+  })
 
   server.get(
     '/scene-tasks',
@@ -92,6 +122,26 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
       )
     },
   )
+
+  server.post('/scene-tasks/prompt-preview', {
+    schema: { tags: ['场景任务'], summary: '整理英文全景提示词', body: scenePromptPreviewSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    const { description, sceneConfig } = request.body
+    const prompt = await deps.providers.sceneScript([
+      '用不超过 50 个英文单词整理成全景描述。保留用户指定的物件和方位，仅用场景设置补全未写的细节。',
+      JSON.stringify({ 用户描述: description, 默认设置: sceneConfig }),
+    ].join('\n'))
+    return sendData(reply.header('Cache-Control', 'no-store'), { prompt })
+  })
+
+  server.post('/scene-tasks/prompt-translation', {
+    schema: { tags: ['场景任务'], summary: '读取场景提示词的中文参考', body: scenePromptTranslationSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    const translation = await translateScenePrompt(deps.config, request.body.prompt)
+    return sendData(reply.header('Cache-Control', 'no-store'), { translation })
+  })
 
   server.post(
     '/scene-tasks',
@@ -142,6 +192,18 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
       const actor = currentUser(request)
       const task = await submitTask(deps.prisma, deps.config, request.params.id, actor.id)
       return sendData(reply, serializeTask(task, serializerOptions))
+    },
+  )
+
+  server.delete(
+    '/scene-tasks/:id',
+    {
+      schema: { tags: ['场景任务'], summary: '移除场景任务记录', params: idParamsSchema },
+      preHandler: deps.requireAuth,
+    },
+    async (request, reply) => {
+      await archiveTask(deps.prisma, request.params.id, currentUser(request).id)
+      return reply.code(204).send()
     },
   )
 

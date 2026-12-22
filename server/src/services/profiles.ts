@@ -8,6 +8,7 @@ import {
 import { notFound } from '../utils/errors.js'
 import type { PageParams } from '../utils/pagination.js'
 import { addActivity, requireLearner, type Db } from './activities.js'
+import { lockLearnerProfile } from './profilePipeline.js'
 import {
   focusDimensions,
   fuseScores,
@@ -237,7 +238,6 @@ export async function updateProfile(
   input: ProfileUpdateInput,
   actorId: string,
 ) {
-  const existing = await profileSnapshot(prisma, id)
   const data: Prisma.AbilityProfileUpdateInput = {
     status: 'UNCONFIRMED',
     confirmedBy: { disconnect: true },
@@ -255,6 +255,9 @@ export async function updateProfile(
   }
 
   return prisma.$transaction(async (tx) => {
+    const { learnerId } = await profileSnapshot(tx, id)
+    await lockLearnerProfile(tx, learnerId)
+    const existing = await profileSnapshot(tx, id)
     await appendRevision(tx, id, 'updated', existing, actorId, '保存修改')
     const profile = await tx.abilityProfile.update({ where: { id }, data })
     const learner = await tx.learner.findUnique({ where: { id: profile.learnerId } })
@@ -274,9 +277,11 @@ export async function confirmProfile(
   id: string,
   actorId: string,
 ) {
-  const existing = await profileSnapshot(prisma, id)
-  if (existing.status === 'CONFIRMED') return existing
   return prisma.$transaction(async (tx) => {
+    const { learnerId } = await profileSnapshot(tx, id)
+    await lockLearnerProfile(tx, learnerId)
+    const existing = await profileSnapshot(tx, id)
+    if (existing.status === 'CONFIRMED') return existing
     await appendRevision(tx, id, 'confirmed', existing, actorId, '确认前快照')
     const profile = await tx.abilityProfile.update({
       where: { id },
@@ -291,6 +296,23 @@ export async function confirmProfile(
       actorId,
     })
     return profile
+  })
+}
+
+export async function deleteProfile(prisma: PrismaClient, id: string, actorId: string) {
+  await prisma.$transaction(async (tx) => {
+    const { learnerId } = await profileSnapshot(tx, id)
+    await lockLearnerProfile(tx, learnerId)
+    const deleted = await tx.abilityProfile.deleteMany({ where: { id } })
+    if (!deleted.count) throw notFound('未找到对应的能力画像')
+    const learner = await tx.learner.findUnique({ where: { id: learnerId }, select: { name: true } })
+    await addActivity(tx, {
+      type: 'PROFILE',
+      title: '能力画像已删除',
+      detail: learner?.name ?? '学员',
+      link: `/profiles/${learnerId}`,
+      actorId,
+    })
   })
 }
 

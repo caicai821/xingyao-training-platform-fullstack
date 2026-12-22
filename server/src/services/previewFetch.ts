@@ -38,12 +38,13 @@ export function isAllowedPreviewOrigin(allowlist: Set<string>, url: URL): boolea
 export async function fetchPreviewImage(
   allowlist: Set<string>,
   rawUrl: string,
-  options: { timeoutMs?: number; maxRedirects?: number } = {},
+  options: { timeoutMs?: number; maxRedirects?: number; accept?: string; signal?: AbortSignal } = {},
 ): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? 20_000
   const maxRedirects = options.maxRedirects ?? 3
   let current = new URL(rawUrl)
   const controller = new AbortController()
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
@@ -56,8 +57,8 @@ export async function fetchPreviewImage(
       }
       const response = await fetch(current, {
         redirect: 'manual',
-        signal: controller.signal,
-        headers: { accept: 'image/*' },
+        signal,
+        headers: { accept: options.accept ?? 'image/*' },
       })
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location')

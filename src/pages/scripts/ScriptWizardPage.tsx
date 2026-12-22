@@ -4,13 +4,14 @@ import { FileText, Sparkles } from 'lucide-react'
 import { currentMonthlyDescriptions } from '../../../server/src/config/monthlyDimensionInsights'
 import { TrainingGoalFields, newTrainingGoal } from '@/components/domain/TrainingGoalFields'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { GoalSourceContent, ProfileSourceContent } from '@/components/domain/ScriptSourceContent'
-import { Button, Field, SectionCard, Select } from '@/components/ui'
+import { GoalSourceContent } from '@/components/domain/ScriptSourceContent'
+import { Button, Field, Input, SectionCard, Select, Textarea } from '@/components/ui'
 import { Alert } from '@/components/ui/feedback'
 import { useAppData } from '@/context/AppDataContext'
 import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { latestProfileFor } from '@/lib/selectors'
-import type { TrainingGoal } from '@/types'
+import { recommendScene } from '@/lib/scriptSceneRecommendation'
+import type { ScriptSceneRecommendation, TrainingGoal } from '@/types'
 
 export default function ScriptWizardPage() {
   const navigate = useNavigate()
@@ -25,21 +26,36 @@ export default function ScriptWizardPage() {
   const [savedGoal, setSavedGoal] = useState<TrainingGoal>()
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(false)
+  const [recent, setRecent] = useState<{ learnerId: string; descriptions: { name: string; text: string }[] }>()
+  const [edited, setEdited] = useState<{ learnerId: string; value: ScriptSceneRecommendation }>()
 
   const goalOptions = goals.filter((goal) => goal.learnerId === learnerId && goal.status !== 'archived')
   if (savedGoal?.learnerId === learnerId && !goalOptions.some((goal) => goal.id === savedGoal.id)) goalOptions.unshift(savedGoal)
   const selectedGoal = goalOptions.find((goal) => goal.id === goalId)
   const profile = latestProfileFor(profiles.filter((item) => !item.isDemo), learnerId)
-  const descriptions = currentMonthlyDescriptions(profile?.monthlyDimensionInsights, new Date())
-  const profileReady = descriptions.length > 0
+  const descriptions = recent?.learnerId === learnerId
+    ? recent.descriptions : currentMonthlyDescriptions(profile?.monthlyDimensionInsights, new Date())
+  const saved = edited?.learnerId === learnerId ? edited.value : undefined
+  const recommendation = saved && descriptions.some(({ name, text }) => name === saved.dimension && text === saved.evidenceText)
+    ? saved : descriptions[0] && recommendScene(descriptions[0])
   const learnerReady = learners.some((learner) => learner.id === learnerId)
   const canGenerate = learnerReady && (source === 'profile'
-    ? Boolean(profile)
+    ? Boolean(recommendation?.goal.trim() && recommendation.layout.trim())
     : creatingGoal ? Boolean(goalForm.title.trim()) : Boolean(selectedGoal))
 
   function resetFeedback() {
     setError('')
     setRetry(false)
+  }
+
+  async function refreshObservations() {
+    resetFeedback()
+    try {
+      const { descriptions } = await run(() => services.scripts.profileEvidence(learnerId))
+      setRecent({ learnerId, descriptions })
+    } catch (cause) {
+      setError(errorMessage(cause))
+    }
   }
 
   async function generate(event: React.FormEvent<HTMLFormElement>) {
@@ -64,7 +80,7 @@ export default function ScriptWizardPage() {
         if (source === 'goal' && !goal) return
         const script = await services.scripts.generate(source === 'goal' && goal
           ? { source: 'goal', learnerId, goalId: goal.id }
-          : { source: 'profile', learnerId })
+          : { source: 'profile', learnerId, recommendation })
         await refreshAll(true)
         navigate(`/scripts/${script.id}`)
       } catch (cause) {
@@ -125,18 +141,39 @@ export default function ScriptWizardPage() {
           </SectionCard>
 
           <SectionCard
-            title={source === 'profile' ? '近一个月能力画像' : '训练目标'}
+            title={source === 'profile' ? '核对场景推荐' : '训练目标'}
             icon={source === 'profile' ? <Sparkles /> : <FileText />}
           >
             {!learnerReady && (
               <p className="text-body text-ink-500">选择学员后查看可用的{source === 'profile' ? '能力画像描述' : '训练目标'}。</p>
             )}
-            {source === 'profile' && learnerReady && (profileReady ? (
-              <ProfileSourceContent descriptions={descriptions} />
+            {source === 'profile' && learnerReady && (recommendation ? (
+              <div className="space-y-3">
+                <Field label="作为推荐依据的观察">
+                  <Select value={recommendation.dimension} onChange={(event) => {
+                    const observation = descriptions.find(({ name }) => name === event.target.value)
+                    if (observation) setEdited({ learnerId, value: recommendScene(observation) })
+                  }}>
+                    {descriptions.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+                  </Select>
+                </Field>
+                <p className="rounded-control bg-ink-50 p-3 text-label leading-6 text-ink-700">{recommendation.evidenceText}</p>
+                <Field label="建议训练目标">
+                  <Input value={recommendation.goal} maxLength={300} onChange={(event) =>
+                    setEdited({ learnerId, value: { ...recommendation, goal: event.target.value } })} />
+                </Field>
+                <Field label="建议场景布置">
+                  <Textarea value={recommendation.layout} maxLength={600} onChange={(event) =>
+                    setEdited({ learnerId, value: { ...recommendation, layout: event.target.value } })} />
+                </Field>
+              </div>
             ) : initialized ? (
-              <Alert title={profile ? '月度画像将在生成时核对' : '近一个月暂无可用的能力画像'}
-                description={profile ? '系统将核对近一个月的观察记录。' : '完成一次采集分析后可再试，也可以按训练目标生成。'} />
+              <Alert title={profile ? '需要核对近期观察' : '近一个月暂无可用的能力画像'}
+                description={profile ? '读取有效观察后，可以确认训练目标和场景布置。' : '完成一次采集分析后可再试，也可以按训练目标生成。'} />
             ) : null)}
+            {source === 'profile' && learnerReady && profile && (
+              <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => void refreshObservations()}>更新近期观察</Button>
+            )}
             {source === 'goal' && learnerReady && (
               creatingGoal ? (
                 <div className="space-y-4 rounded-xl border border-line p-4">
@@ -180,11 +217,11 @@ export default function ScriptWizardPage() {
             )}
           </SectionCard>
         </fieldset>
-        {error && <Alert tone="danger" title="生成失败" description={error} />}
+        {error && <Alert tone="danger" title="操作未完成" description={error} />}
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line pt-4">
           <Link to="/scripts" className="mr-auto text-sm text-ink-500 hover:text-brand-700">返回</Link>
           <Button type="submit" disabled={!canGenerate || pending} loading={pending}>
-            {pending ? '正在生成脚本' : creatingGoal && source === 'goal' ? '保存并生成脚本' : retry ? '重试生成' : '生成训练脚本'}
+            {pending ? '处理中…' : source === 'profile' ? '确认推荐并生成脚本' : creatingGoal ? '保存并生成脚本' : retry ? '重试生成' : '生成训练脚本'}
           </Button>
         </div>
       </form>

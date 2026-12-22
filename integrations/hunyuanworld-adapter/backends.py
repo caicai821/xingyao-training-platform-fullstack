@@ -1027,6 +1027,9 @@ def generate_with_backend(*, job, workdir: Path, public_base_url: str, route_pre
     }
     if out.get('scene_file'):
         result['scene_file_url'] = f'{files_base}/{Path(out["scene_file"]).name}'
+    panorama = Path(out['preview_file']).with_name('panorama.png')
+    if panorama.is_file():
+        result['panorama_url'] = f'{files_base}/{panorama.name}'
     if out.get('scene_page'):
         result['scene_url'] = f'{files_base}/{out["scene_page"]}'
     # 平台侧 schema 只接受「字段缺省」或「合法 http(s) 地址」，返回 null 会被判定为非法响应

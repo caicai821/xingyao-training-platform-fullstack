@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronDown, Save, Send, Sparkles } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
-import { errorMessage } from '@/hooks/useAsyncAction'
+import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Button,
@@ -113,6 +113,8 @@ export default function TextScenePage() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<'draft' | 'submit' | null>(null)
   const [adjustOpen, setAdjustOpen] = useState(false)
+  const [englishPrompt, setEnglishPrompt] = useState('')
+  const promptPreview = useAsyncAction()
 
   // 上下文与画像就绪后自动带入，主界面无需用户填写适配信息
   useEffect(() => {
@@ -138,13 +140,33 @@ export default function TextScenePage() {
   const validate = (forSubmit: boolean) => {
     const nextErrors: Record<string, string> = {}
     if (!form.sceneName.trim()) nextErrors.sceneName = '请填写场景名称'
-    if (forSubmit && !form.prompt.trim()) nextErrors.prompt = '请填写场景文字描述'
+    if (forSubmit && !form.prompt.trim() && !englishPrompt.trim()) nextErrors.prompt = '请填写场景描述或英文提示词'
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length) {
       toast({ tone: 'error', title: '请检查场景信息' })
       return false
     }
     return true
+  }
+
+  const sceneConfig: NonNullable<SceneGenerationInput['sceneConfig']> = {
+    theme: form.theme.trim() || undefined,
+    sceneType: form.sceneType,
+    complexity: form.complexity,
+    visualStyle: inVocab(form.visualStyle, 'visualStyle'),
+    sensoryPrefs: inVocab(form.sensoryPrefs, 'sensoryPrefs'),
+    keyElements: inVocab(form.keyElements, 'keyElements'),
+    avoidElements: inVocab(form.avoidElements, 'avoidElements'),
+    characters: form.characters,
+  }
+
+  const generateEnglishPrompt = async () => {
+    try {
+      const { prompt } = await promptPreview.run(() => services.tasks.previewPrompt(form.prompt.trim(), sceneConfig))
+      setEnglishPrompt(prompt)
+    } catch (cause) {
+      toast({ tone: 'error', title: '提示词整理失败', description: errorMessage(cause) })
+    }
   }
 
   const saveTask = async (submit: boolean) => {
@@ -155,20 +177,12 @@ export default function TextScenePage() {
         sourceType: 'text',
         sceneName: form.sceneName.trim(),
         scenePurpose: form.scenePurpose.trim(),
-        prompt: form.prompt.trim(),
+        prompt: englishPrompt.trim() || form.prompt.trim(),
+        promptMode: englishPrompt.trim() ? 'verbatim' : undefined,
         learnerId: learner?.id,
         trainingGoalId: goal?.id,
         scriptId: script?.id,
-        sceneConfig: {
-          theme: form.theme.trim() || undefined,
-          sceneType: form.sceneType,
-          complexity: form.complexity,
-          visualStyle: inVocab(form.visualStyle, 'visualStyle'),
-          sensoryPrefs: inVocab(form.sensoryPrefs, 'sensoryPrefs'),
-          keyElements: inVocab(form.keyElements, 'keyElements'),
-          avoidElements: inVocab(form.avoidElements, 'avoidElements'),
-          characters: form.characters,
-        },
+        sceneConfig,
       }
       const task = await services.tasks.create(payload, { submit })
       await refreshAll(true)
@@ -204,7 +218,7 @@ export default function TextScenePage() {
               icon={<Save />}
               onClick={() => saveTask(false)}
               loading={busy === 'draft'}
-              disabled={busy === 'submit'}
+              disabled={busy === 'submit' || promptPreview.pending}
             >
               保存草稿
             </Button>
@@ -212,7 +226,7 @@ export default function TextScenePage() {
               icon={<Send />}
               onClick={() => saveTask(true)}
               loading={busy === 'submit'}
-              disabled={busy === 'draft'}
+              disabled={busy === 'draft' || promptPreview.pending}
             >
               提交生成
             </Button>
@@ -262,6 +276,24 @@ export default function TextScenePage() {
                 className="min-h-[240px]"
               />
             </Field>
+            <Field label="英文提示词" hint="填写后，生成服务会直接使用这里的内容。">
+              <Textarea
+                rows={4}
+                maxLength={6000}
+                value={englishPrompt}
+                disabled={promptPreview.pending}
+                onChange={(event) => setEnglishPrompt(event.target.value)}
+              />
+            </Field>
+            <Button
+              variant="outline"
+              icon={<Sparkles />}
+              disabled={!form.prompt.trim() || Boolean(busy)}
+              loading={promptPreview.pending}
+              onClick={() => void generateEnglishPrompt()}
+            >
+              整理为英文提示词
+            </Button>
           </div>
 
           <div className="border-t border-line pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">

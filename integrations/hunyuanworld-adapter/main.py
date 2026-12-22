@@ -217,6 +217,7 @@ def _run(job_id: str) -> None:
         raw_result = {
             'modelUrl': result.get('model_url'),
             'previewUrl': result.get('preview_url'),
+            'panoramaUrl': result.get('panorama_url'),
             'sceneUrl': result.get('scene_url'),
             'sceneFileUrl': result.get('scene_file_url'),
             'resolution': result.get('resolution', '未提供'),

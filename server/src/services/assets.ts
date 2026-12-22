@@ -102,21 +102,20 @@ export async function archiveAsset(
   id: string,
   actorId: string,
 ) {
-  const existing = await getAsset(prisma, id)
-  if (existing.archivedAt) return existing
   return prisma.$transaction(async (tx) => {
-    const asset = await tx.sceneAsset.update({
-      where: { id },
+    const { count } = await tx.sceneAsset.updateMany({
+      where: { id, archivedAt: null },
       data: { archivedAt: new Date(), libraryStatus: 'WITHDRAWN' },
+    })
+    const asset = await tx.sceneAsset.findUnique({
+      where: { id },
       include: { previewFile: true },
     })
-    await addActivity(tx, {
-      type: 'ASSET',
-      title: '场景资产已归档',
-      detail: asset.name,
-      link: `/assets/${asset.id}`,
-      actorId,
-    })
+    if (!asset) throw notFound('未找到对应的场景资产')
+    if (count) {
+      await tx.activity.updateMany({ where: { link: `/assets/${id}` }, data: { link: null } })
+      await addActivity(tx, { type: 'ASSET', title: '场景资产已移除', detail: asset.name, actorId })
+    }
     return asset
   })
 }

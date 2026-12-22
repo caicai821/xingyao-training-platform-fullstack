@@ -144,6 +144,7 @@ export interface SceneJobSubmission {
 export interface SceneJobResult {
   previewSeed?: string
   previewUrl?: string
+  panoramaUrl?: string
   sceneFileUrl?: string
   sceneUrl?: string
   modelUrl?: string

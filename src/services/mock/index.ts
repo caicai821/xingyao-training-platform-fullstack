@@ -1062,6 +1062,14 @@ export const mockServices: TrainingServices = {
   },
 
   profiles: {
+    async delete(id) {
+      const db = loadDb()
+      const profile = db.profiles.find((item) => item.id === id)
+      if (!profile) throw new Error('未找到对应的能力画像')
+      db.profiles = db.profiles.filter((item) => item.id !== id)
+      db.profileRevisions = db.profileRevisions.filter((item) => item.profileId !== id)
+      writeDb(db)
+    },
     async listHistory(id) {
       await mockWait(0.2)
       return clone(
@@ -1181,6 +1189,14 @@ export const mockServices: TrainingServices = {
   },
 
   scripts: {
+    async profileEvidence() {
+      throw new Error('请连接后端服务核对近期观察')
+    },
+    async scenePrompt(id) {
+      const script = loadDb().scripts.find((item) => item.id === id)
+      if (!script || script.status !== 'confirmed') throw new Error('请选择已确认的训练脚本')
+      return { prompt: script.scenarioSummary }
+    },
     async delete(id) {
       await mockWait()
       const db = loadDb()
@@ -1376,18 +1392,25 @@ export const mockServices: TrainingServices = {
   },
 
   tasks: {
+    async previewPrompt() {
+      throw new Error('请连接后端服务生成英文提示词，或直接填写提示词')
+    },
+    async translatePrompt() {
+      throw new Error('请连接后端服务读取中文参考')
+    },
     async listByIds(ids) {
       await mockWait(0.25)
       const db = loadDb()
       syncTasks(db)
       const wanted = new Set(ids)
-      return db.tasks.filter((task) => wanted.has(task.id)).map(hydrateTask)
+      return db.tasks.filter((task) => !task.archivedAt && wanted.has(task.id)).map(hydrateTask)
     },
     async list() {
       await mockWait(0.25)
       const db = loadDb()
       syncTasks(db)
       return clone(db.tasks)
+        .filter((task) => !task.archivedAt)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
         .map(hydrateTask)
     },
@@ -1396,7 +1419,7 @@ export const mockServices: TrainingServices = {
       const db = loadDb()
       syncTasks(db)
       const task = db.tasks.find((item) => item.id === id)
-      return task ? hydrateTask(task) : null
+      return task && !task.archivedAt ? hydrateTask(task) : null
     },
     async create(input, options) {
       await mockWait(0.7)
@@ -1456,7 +1479,7 @@ export const mockServices: TrainingServices = {
       await mockWait(0.5)
       const db = loadDb()
       const task = db.tasks.find((item) => item.id === id)
-      if (!task) throw new Error('未找到对应的场景任务')
+      if (!task || task.archivedAt) throw new Error('未找到对应的场景任务')
       if (task.status !== 'draft') throw new Error('只能提交草稿任务')
       validateTaskSubmission(task)
       const willFail = getSettings().simulateFailure
@@ -1523,6 +1546,27 @@ export const mockServices: TrainingServices = {
       writeDb(db)
       return hydrateTask(task)
     },
+    async archive(id) {
+      const db = loadDb()
+      syncTasks(db)
+      const task = db.tasks.find((item) => item.id === id)
+      if (!task) throw new Error('未找到对应的场景任务')
+      if (task.archivedAt) return
+      if (['pending', 'queued', 'generating'].includes(task.status)) {
+        throw new Error('请等待任务结束后再移除记录')
+      }
+      if (db.assets.some((asset) => asset.taskId === id && !asset.archivedAt)) {
+        throw new Error('请先在资产库移除该任务生成的场景')
+      }
+      task.archivedAt = nowISO()
+      for (const activity of db.activities) {
+        if (activity.link === `/scenes/tasks/${id}` || activity.link === `/scenes/tasks/${id}/result`) {
+          activity.link = undefined
+        }
+      }
+      addActivity(db, { type: 'task', title: '场景任务记录已移除', detail: task.sceneName })
+      writeDb(db)
+    },
     async sync() {
       await mockWait(0.1)
       syncTasks(loadDb())
@@ -1530,6 +1574,17 @@ export const mockServices: TrainingServices = {
   },
 
   assets: {
+    async archive(id) {
+      const db = loadDb()
+      const asset = db.assets.find((item) => item.id === id)
+      if (!asset) throw new Error('未找到对应的场景资产')
+      if (!asset.archivedAt) {
+        asset.archivedAt = asset.updatedAt = nowISO()
+        addActivity(db, { type: 'asset', title: '场景资产已移除', detail: asset.name })
+        writeDb(db)
+      }
+      return clone(asset)
+    },
     async searchOptions() {
       return sceneSearchGroups(searchableMockAssets())
     },
@@ -1557,14 +1612,14 @@ export const mockServices: TrainingServices = {
     },
     async list() {
       await mockWait()
-      return clone(loadDb().assets).sort(
+      return clone(loadDb().assets.filter((asset) => !asset.archivedAt)).sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       )
     },
     async get(id) {
       await mockWait(0.2)
       const asset = loadDb().assets.find((item) => item.id === id)
-      return asset ? clone(asset) : null
+      return asset && !asset.archivedAt ? clone(asset) : null
     },
     async update(id, patch) {
       await mockWait()

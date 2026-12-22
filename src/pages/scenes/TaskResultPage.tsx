@@ -25,6 +25,7 @@ import {
 import { Badge, PageSkeleton } from '@/components/ui/feedback'
 import { SourceTypeBadge, TaskStatusBadge } from '@/components/domain/StatusBadges'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
+import { getProjectionSource } from '@/components/scenes/ProjectionView'
 import { ScenePreview } from '@/components/domain/ScenePreview'
 import { PhotorealStage } from '@/components/training/PhotorealStage'
 import { previewTextureUrl } from '@/services/http'
@@ -118,6 +119,11 @@ export default function TaskResultPage() {
                 返回任务详情
               </Button>
             </Link>
+            {getProjectionSource(asset, task) && (
+              <Link to={`/scenes/projection?task=${encodeURIComponent(task.id)}`}>
+                <Button variant="outline">打开三墙投影</Button>
+              </Link>
+            )}
             {task.assetId && (
               <Link to={`/assets/${task.assetId}`}>
                 <Button icon={<ImageIcon />}>查看场景资产</Button>
@@ -169,9 +175,9 @@ export default function TaskResultPage() {
                   拖动可查看四周
                 </span>
               </div>
-            ) : task.result.previewUrl ? (
+            ) : task.result.panoramaUrl || task.result.previewUrl ? (
               <PanoramaViewer
-                src={previewTextureUrl(task.result.previewUrl) ?? task.result.previewUrl}
+                src={previewTextureUrl(task.result.panoramaUrl ?? task.result.previewUrl) ?? ''}
                 alt={task.sceneName}
                 className="aspect-[2/1] w-full"
               />

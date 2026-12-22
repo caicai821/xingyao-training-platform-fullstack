@@ -15,7 +15,7 @@ import {
 import { useAppData } from '@/context/AppDataContext'
 import { useIsAdmin } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
-import { errorMessage } from '@/hooks/useAsyncAction'
+import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { DirectModelSettings } from '@/components/settings/DirectModelSettings'
 import { DesktopGatewaySettings } from '@/components/settings/DesktopGatewaySettings'
@@ -33,6 +33,7 @@ import {
   Toggle,
 } from '@/components/ui'
 import { DEFAULT_SETTINGS } from '@/services'
+import { apiRequest } from '@/services/http'
 import { cn } from '@/lib/utils'
 import type { AppSettings } from '@/types'
 
@@ -58,6 +59,15 @@ const TAB_ITEMS = [
   { key: 'gateway', label: 'AI 网关', icon: <Cloud className="size-3.5" /> },
 ]
 
+const sceneConnectionLabel = {
+  mock: '场景服务使用本地演示模式',
+  unconfigured: '后端尚未配置场景生成服务',
+  online: '场景生成服务连接正常',
+  offline: '无法连接场景生成服务',
+  unauthorized: '场景服务未接受当前凭据',
+  unverified: '场景服务已响应，但无法确认其状态',
+}
+
 export default function SettingsPage() {
   const { settings, updateSettings, resetDemoData } = useAppData()
   const { toast } = useToast()
@@ -74,6 +84,18 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
   const [resetting, setResetting] = useState(false)
+  const sceneProbe = useAsyncAction()
+  const [sceneConnection, setSceneConnection] = useState('')
+
+  async function checkSceneConnection() {
+    try {
+      const { status } = await sceneProbe.run(() =>
+        apiRequest<{ status: keyof typeof sceneConnectionLabel }>('/health/scene-provider?probe=1'))
+      setSceneConnection(sceneConnectionLabel[status] ?? sceneConnectionLabel.unverified)
+    } catch (cause) {
+      setSceneConnection(errorMessage(cause))
+    }
+  }
 
   useEffect(() => {
     setForm(settings)
@@ -164,6 +186,16 @@ export default function SettingsPage() {
       {activeTab === 'service' && (
         <>
           {isDesktop && <DesktopSceneSettings />}
+          {!isDesktop && settings.apiMode === 'live' && (
+            <SectionCard title="场景生成服务连接" icon={<Server />}>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button variant="outline" icon={<RefreshCw />} loading={sceneProbe.pending} onClick={() => void checkSceneConnection()}>
+                  检查连接
+                </Button>
+                {sceneConnection && <p role="status" className="text-label text-ink-600">{sceneConnection}</p>}
+              </div>
+            </SectionCard>
+          )}
 
           <SectionCard
             title="平台服务模式"

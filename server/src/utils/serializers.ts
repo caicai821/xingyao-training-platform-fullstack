@@ -229,7 +229,9 @@ export function serializeTask(
     error: task.status === 'FAILED' && task.errorCode
       ? { code: task.errorCode, message: task.errorMessage ?? '生成失败' }
       : undefined,
-    assetId: task.asset?.id,
+    assetId: task.asset?.archivedAt ? undefined : task.asset?.id,
+    assetArchived: task.asset?.archivedAt ? true : undefined,
+    archivedAt: iso(task.archivedAt),
     providerMode: task.providerMode,
     isDemo: task.isDemo,
   }

@@ -11,6 +11,7 @@ import { GoalTimeline } from '@/components/domain/GoalTimeline'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { AnimatedNumber, Badge, Card, EmptyState, SectionCard, Tabs } from '@/components/ui'
 import { TASK_STATUS_LABELS } from '@/lib/constants'
+import { profilesAwaitingConfirmation } from '@/lib/selectors'
 import { cn } from '@/lib/utils'
 
 export default function DashboardPage() {
@@ -55,12 +56,24 @@ export default function DashboardPage() {
       ['pending', 'queued', 'generating'].includes(task.status),
     )
     const pending = scripts.filter((script) => script.status === 'generated')
+    const unconfirmed = profilesAwaitingConfirmation(profiles)
     const groups = [
+      {
+        key: 'profile',
+        label: '待确认能力画像',
+        to: '/profiles',
+        items: unconfirmed.map((profile) => ({
+          id: profile.id,
+          title: learnerMap.get(profile.learnerId)?.name ?? '学员画像',
+          meta: '待确认',
+          to: `/profiles/${profile.learnerId}`,
+        })),
+      },
       {
         key: 'script',
         label: '待确认脚本',
         to: '/scripts',
-        items: pending.map((script) => ({ id: script.id, title: script.name, meta: '待确认' })),
+        items: pending.map((script) => ({ id: script.id, title: script.name, meta: '待确认', to: `/scripts/${script.id}` })),
       },
       {
         key: 'task',
@@ -70,6 +83,7 @@ export default function DashboardPage() {
           id: task.id,
           title: task.sceneName,
           meta: TASK_STATUS_LABELS[task.status],
+          to: `/scenes/tasks/${task.id}`,
         })),
       },
     ]
@@ -77,7 +91,7 @@ export default function DashboardPage() {
       activeTasks: active,
       generatingTasks: active.filter((task) => task.status === 'generating'),
       pendingScripts: pending,
-      unconfirmedProfiles: profiles.filter((profile) => profile.status !== 'confirmed').length,
+      unconfirmedProfiles: unconfirmed.length,
       counts: {
         learner: learners.length,
         profile: profiles.length,
@@ -89,7 +103,7 @@ export default function DashboardPage() {
       todoGroups: groups,
       todoTotal: groups.reduce((sum, group) => sum + group.items.length, 0),
     }
-  }, [assets, goals, learners, profiles, scripts, tasks])
+  }, [assets, goals, learners, learnerMap, profiles, scripts, tasks])
 
   const { recentTasks, recentScripts, recentLearners, recentActivities } = useMemo(() => {
     const byUpdated = <T extends { updatedAt: string }>(items: T[]) =>
@@ -139,7 +153,7 @@ export default function DashboardPage() {
                 compact
                 icon={<CheckCircle2 />}
                 title="暂无待办事项"
-                description="待确认的脚本与进行中的场景任务会显示在这里。"
+                description="待确认的画像、脚本与进行中的场景任务会显示在这里。"
               />
             ) : (
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -159,7 +173,7 @@ export default function DashboardPage() {
                             key={item.id}
                             className="flex flex-wrap items-center justify-between gap-2 text-caption"
                           >
-                            <span className="min-w-0 truncate text-ink-700">{item.title}</span>
+                            <Link to={item.to} className="min-w-0 truncate text-ink-700 hover:underline">{item.title}</Link>
                             <span className="shrink-0 text-ink-400">{item.meta}</span>
                           </li>
                         ))}

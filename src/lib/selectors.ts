@@ -30,6 +30,17 @@ export function latestProfileFor(
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]
 }
 
+export function profilesAwaitingConfirmation(profiles: AbilityProfile[]): AbilityProfile[] {
+  const latest = new Map<string, AbilityProfile>()
+  for (const profile of profiles) {
+    const previous = latest.get(profile.learnerId)
+    if (!previous || profile.createdAt > previous.createdAt ||
+        (profile.createdAt === previous.createdAt && profile.id > previous.id)) {
+      latest.set(profile.learnerId, profile)
+    }
+  }
+  return [...latest.values()].filter((profile) => profile.status === 'unconfirmed')
+}
 export function profileSummaryText(profile: AbilityProfile): string {
   const summary = profile.summary?.trim() ?? ''
   const count = summary.match(/^当前画像汇总了 (\d+) 个维度的评分记录。$/u)?.[1]

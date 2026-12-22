@@ -17,6 +17,7 @@ import { useAuth } from '@/context/AuthContext'
 import { roleLabel } from '@/services/auth'
 import { cn } from '@/lib/utils'
 import { NAV_SECTIONS, resolveActiveNav, type NavItem } from '@/lib/navigation'
+import { profilesAwaitingConfirmation } from '@/lib/selectors'
 
 export type SidebarTheme = 'light' | 'dark'
 
@@ -130,7 +131,7 @@ export function Sidebar({
   const activeTasks = tasks.filter((task) =>
     ['pending', 'queued', 'generating'].includes(task.status),
   ).length
-  const unconfirmedProfiles = profiles.filter((profile) => profile.status !== 'confirmed').length
+  const unconfirmedProfiles = profilesAwaitingConfirmation(profiles).length
   const counts: Record<string, number> = {
     profiles: unconfirmedProfiles,
     scripts: pendingScripts,

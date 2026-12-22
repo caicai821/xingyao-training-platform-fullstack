@@ -373,6 +373,7 @@ model SceneTask {
   submittedAt      DateTime?
   lastProgressAt   DateTime?
   completedAt      DateTime?
+  archivedAt       DateTime?
 
   learner   Learner?     @relation(fields: [learnerId], references: [id], onDelete: SetNull)
   goal      TrainingGoal? @relation(fields: [trainingGoalId], references: [id], onDelete: SetNull)
@@ -383,6 +384,7 @@ model SceneTask {
   assetSelections SceneAssetSelection[]
 
   @@index([status, updatedAt])
+  @@index([archivedAt])
   @@index([createdAt])
   @@index([learnerId])
   @@index([scriptId])

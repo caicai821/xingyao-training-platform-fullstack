@@ -64,6 +64,7 @@ export interface AssessmentService {
 }
 
 export interface AbilityProfileService {
+  delete(id: string): Promise<void>
   list(): Promise<AbilityProfile[]>
   listByLearner(learnerId: string): Promise<AbilityProfile[]>
   generate(input: AbilityProfileInput): Promise<AbilityProfile>
@@ -89,6 +90,8 @@ export interface TrainingGoalService {
 export interface TrainingScriptService {
   list(): Promise<TrainingScript[]>
   get(id: string): Promise<TrainingScript | null>
+  scenePrompt(id: string, signal?: AbortSignal): Promise<{ prompt: string }>
+  profileEvidence(learnerId: string): Promise<{ descriptions: { name: string; text: string }[] }>
   generate(input: ScriptGenerationInput | PromptScriptGenerationInput): Promise<TrainingScript>
   update(id: string, patch: Partial<TrainingScript>, versionNote?: string): Promise<TrainingScript>
   confirm(id: string): Promise<TrainingScript>
@@ -116,12 +119,16 @@ export interface SceneTaskService {
   submit(id: string): Promise<SceneTask>
   retry(id: string): Promise<SceneTask>
   cancel(id: string): Promise<SceneTask>
+  archive(id: string): Promise<void>
   sync(): Promise<void>
+  previewPrompt(description: string, sceneConfig: NonNullable<SceneGenerationInput['sceneConfig']>, signal?: AbortSignal): Promise<{ prompt: string }>
+  translatePrompt(prompt: string, signal?: AbortSignal): Promise<{ translation: string }>
 }
 
 export interface SceneAssetService {
   list(): Promise<SceneAsset[]>
   get(id: string): Promise<SceneAsset | null>
+  archive(id: string): Promise<SceneAsset>
   searchOptions(signal?: AbortSignal): Promise<SceneSearchGroup[]>
   search(input: SceneLibrarySearch, signal?: AbortSignal): Promise<SceneCandidate[]>
   getLibrary(id: string): Promise<SceneLibraryAdmin>

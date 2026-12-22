@@ -11,6 +11,7 @@ import {
 } from '../schemas/index.js'
 import {
   confirmProfile,
+  deleteProfile,
   generateProfile,
   getProfile,
   listProfileHistory,
@@ -29,6 +30,13 @@ interface LearnerParams {
 
 export async function profileRoutes(app: FastifyInstance, deps: RouteDeps) {
   const server = app.withTypeProvider<ZodTypeProvider>()
+  server.delete('/profiles/:id', {
+    schema: { tags: ['能力画像'], summary: '删除能力画像及其修订历史', params: idParamsSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    await deleteProfile(deps.prisma, request.params.id, currentUser(request).id)
+    return reply.code(204).send()
+  })
 
   const listAll = async (
     request: FastifyRequest<{ Querystring: z.infer<typeof profileListQuery> }>,

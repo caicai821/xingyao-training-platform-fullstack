@@ -211,6 +211,7 @@ export const apiServices: TrainingServices = {
       ),
   },
   profiles: {
+    delete: (id) => apiRequest<void>(`/profiles/${encode(id)}`, { method: 'DELETE' }),
     list: () => listAll<AbilityProfile>('/profiles'),
     listByLearner: (learnerId) =>
       listAll<AbilityProfile>(`/learners/${encode(learnerId)}/profiles`),
@@ -234,6 +235,8 @@ export const apiServices: TrainingServices = {
       apiRequest<TrainingGoal>(`/training-goals/${encode(id)}`, patch(input)),
   },
   scripts: {
+    scenePrompt: (id, signal) => apiRequest(`/training-scripts/${encode(id)}/scene-prompt`, { signal }),
+    profileEvidence: (learnerId) => apiRequest('/training-scripts/profile-evidence', post({ learnerId })),
     delete: (id) => apiRequest<void>(`/training-scripts/${encode(id)}`, { method: 'DELETE' }),
     list: () => listAll<TrainingScript>('/training-scripts'),
     get: (id) => apiRequestOrNull<TrainingScript>(`/training-scripts/${encode(id)}`),
@@ -279,12 +282,18 @@ export const apiServices: TrainingServices = {
       apiRequest<SceneTask>(`/scene-tasks/${encode(id)}/retry`, { method: 'POST' }),
     cancel: (id) =>
       apiRequest<SceneTask>(`/scene-tasks/${encode(id)}/cancel`, { method: 'POST' }),
+    archive: (id) => apiRequest<void>(`/scene-tasks/${encode(id)}`, { method: 'DELETE' }),
+    previewPrompt: (description, sceneConfig, signal) =>
+      apiRequest('/scene-tasks/prompt-preview', { ...post({ description, sceneConfig }), signal }),
+    translatePrompt: (prompt, signal) =>
+      apiRequest('/scene-tasks/prompt-translation', { ...post({ prompt }), signal }),
     // live 模式下任务状态由后端 Runner 推进，list() 已覆盖同步语义，无需额外请求。
     sync: async () => {},
   },
   assets: {
     list: () => listAll<SceneAsset>('/scene-assets'),
     get: (id) => apiRequestOrNull<SceneAsset>(`/scene-assets/${encode(id)}`),
+    archive: (id) => apiRequest<SceneAsset>(`/scene-assets/${encode(id)}/archive`, { method: 'POST' }),
     searchOptions: (signal) => apiRequest('/scene-assets/search-options', { signal }),
     search: (input, signal) => apiRequest('/scene-assets/search', { ...post(input), signal }),
     getLibrary: (id) => apiRequest(`/scene-assets/${encode(id)}/library`),

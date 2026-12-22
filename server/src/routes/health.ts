@@ -1,9 +1,32 @@
 import type { FastifyInstance } from 'fastify'
+import type { ZodTypeProvider } from 'fastify-type-provider-zod'
+import { z } from 'zod'
 import { isAnalyzerConfigured, isAsrConfigured, isProviderConfigured } from '../config/env.js'
 import { resolveProfileTextModel } from '../providers/monthlyDimensions.js'
+import { probeSceneConnection } from '../providers/sceneConnection.js'
+import { sendData } from './helpers.js'
 import type { RouteDeps } from './types.js'
 
 export async function healthRoutes(app: FastifyInstance, deps: RouteDeps) {
+  app.withTypeProvider<ZodTypeProvider>().get('/health/scene-provider', {
+    schema: {
+      tags: ['系统'],
+      summary: '只读检查场景生成服务',
+      querystring: z.object({ probe: z.literal('1').optional() }),
+    },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    const provider = deps.config.sceneProvider
+    reply.header('Cache-Control', 'no-store')
+    if (provider.mode === 'mock') return sendData(reply, { status: 'mock' })
+    if (!isProviderConfigured(provider) || !provider.url || !provider.token) {
+      return sendData(reply, { status: 'unconfigured' })
+    }
+    if (!request.query.probe) return sendData(reply, { status: 'configured' })
+    const result = await probeSceneConnection(provider.url, provider.token)
+    return sendData(reply, { ...result, checkedAt: new Date().toISOString() })
+  })
+
   app.get(
     '/health',
     {

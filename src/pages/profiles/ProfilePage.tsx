@@ -1,15 +1,18 @@
 import { isRecordedScore, PROFILE_BASIS } from '../../../server/src/config/profileBasis'
 import { MONTHLY_DIMENSION_INSIGHT_VERSION, monthlyObservationStart } from '../../../server/src/config/monthlyDimensionInsights'
 import { sampleEvidenceSections } from '../../../server/src/config/sampleEvidenceText'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ClipboardList, Sparkles, UserRound } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
+import { useToast } from '@/context/ToastContext'
+import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   SectionCard,
 } from '@/components/ui'
@@ -95,7 +98,10 @@ function ProfileDimensionDescriptions({ profile }: { profile?: AbilityProfile })
 
 export default function ProfilePage() {
   const { learnerId } = useParams()
-  const { learners, assessments, profiles } = useAppData()
+  const { learners, assessments, profiles, services, refreshAll } = useAppData()
+  const { toast } = useToast()
+  const [profileToDelete, setProfileToDelete] = useState<AbilityProfile>()
+  const deletion = useAsyncAction()
 
   const learner = learners.find((item) => item.id === learnerId)
   const latestAssessment = useMemo(
@@ -174,7 +180,27 @@ export default function ProfilePage() {
         title={`${learner.name} · 能力画像`}
         description={`最近更新于 ${formatDateTime(latestProfile.updatedAt)}`}
         breadcrumbs={[{ label: '画像总览', to: '/profiles' }, { label: learner.name }]}
-        actions={<Link to={`/scripts/new?learner=${learner.id}`}><Button>生成训练脚本</Button></Link>}
+        actions={<>
+          <Button variant="outline" onClick={() => setProfileToDelete(latestProfile)}>删除画像</Button>
+          <Link to={`/scripts/new?learner=${learner.id}`}><Button>生成训练脚本</Button></Link>
+        </>}
+      />
+      <ConfirmDialog
+        open={Boolean(profileToDelete)}
+        title="删除能力画像"
+        description={`将永久删除「${learner.name}」的本次画像和修订历史。学员档案、采集样本、评分和训练脚本会保留。`}
+        confirmLabel="删除画像"
+        tone="danger"
+        loading={deletion.pending}
+        onClose={() => { if (!deletion.pending) setProfileToDelete(undefined) }}
+        onConfirm={() => {
+          if (!profileToDelete || deletion.pending) return
+          void deletion.run(() => services.profiles.delete(profileToDelete.id)).then(async () => {
+            setProfileToDelete(undefined)
+            await refreshAll(true)
+            toast({ title: '能力画像已删除' })
+          }).catch((cause) => toast({ tone: 'error', title: '删除画像失败', description: errorMessage(cause) }))
+        }}
       />
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)] xl:items-start">

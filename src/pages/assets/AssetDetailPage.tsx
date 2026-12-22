@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   Box,
   Image as ImageIcon,
@@ -17,12 +17,14 @@ import {
 import { useAppData } from '@/context/AppDataContext'
 import { useAuth } from '@/context/AuthContext'
 import { SceneLibraryAdminPanel } from '@/components/scenes/SceneLibraryAdminPanel'
+import { getProjectionSource } from '@/components/scenes/ProjectionView'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Field,
   InfoGrid,
@@ -56,11 +58,14 @@ interface EditForm {
 
 export default function AssetDetailPage() {
   const { id } = useParams()
-  const { assets, tasks, learners, goals, scripts, profiles, services, refreshAll, loading, initialized, settings } =
+  const navigate = useNavigate()
+  const { assets, tasks, learners, goals, scripts, profiles, services, refreshAll, removeAsset, loading, initialized, settings } =
     useAppData()
   const { toast } = useToast()
   const { user } = useAuth()
   const [editOpen, setEditOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [archiving, setArchiving] = useState(false)
   const [editForm, setEditForm] = useState<EditForm | null>(null)
   const [saving, setSaving] = useState(false)
   const [calibratorOpen, setCalibratorOpen] = useState(false)
@@ -279,8 +284,33 @@ export default function AssetDetailPage() {
     ? <Badge tone="neutral">本地导入</Badge>
     : <SourceTypeBadge sourceType={asset.sourceType} />
 
+  async function archive() {
+    if (!asset || archiving) return
+    setArchiving(true)
+    try {
+      await services.assets.archive(asset.id)
+      removeAsset(asset.id)
+      toast({ title: '场景资产已移除' })
+      navigate('/assets', { replace: true })
+    } catch (cause) {
+      toast({ tone: 'error', title: '移除场景失败', description: errorMessage(cause) })
+    } finally {
+      setArchiving(false)
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
+      <ConfirmDialog
+        open={archiveOpen}
+        title="移除场景资产"
+        description={`「${asset.name}」将从资产库移除。模型文件和生成记录会保留。`}
+        confirmLabel="确认移除"
+        tone="danger"
+        loading={archiving}
+        onConfirm={() => void archive()}
+        onClose={() => { if (!archiving) setArchiveOpen(false) }}
+      />
       <PageHeader
         title={asset.name}
         description={`${asset.sceneType} · ${roamPreview ? '导入于' : '生成于'} ${relativeTime(asset.createdAt)}`}
@@ -299,6 +329,10 @@ export default function AssetDetailPage() {
             <Link to="/assets">
               <Button variant="outline">返回资产库</Button>
             </Link>
+            <Button variant="outline" onClick={() => setArchiveOpen(true)}>移除资产</Button>
+            {getProjectionSource(asset, task) && <Link to={`/scenes/projection?asset=${encodeURIComponent(asset.id)}`}>
+              <Button variant="outline">打开三墙投影</Button>
+            </Link>}
             {task && !roamPreview && (
               <Link to={`/scenes/tasks/${task.id}`}>
                 <Button variant="outline" icon={<Box />}>
@@ -478,9 +512,9 @@ export default function AssetDetailPage() {
                   </div>
                 )}
               </div>
-            ) : asset.previewUrl ? (
+            ) : task?.result?.panoramaUrl || asset.previewUrl ? (
               <PanoramaViewer
-                src={previewTextureUrl(asset.previewUrl) ?? asset.previewUrl}
+                src={previewTextureUrl(task?.result?.panoramaUrl ?? asset.previewUrl) ?? ''}
                 alt={asset.name}
                 className="aspect-[2/1] w-full"
               />
