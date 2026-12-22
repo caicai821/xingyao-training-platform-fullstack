@@ -12,17 +12,23 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import time
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import httpx
+
+from gpu_slots import GpuSlots, RECONSTRUCTION_FREE_MIB, SKY_FREE_MIB
 
 Report = Callable[[int, str], None]
 
@@ -33,17 +39,53 @@ class BackendError(Exception):
         self.code = code
 
 
+class JobCancelled(Exception):
+    pass
+
+
+def adaptive_gpu_enabled() -> bool:
+    return (
+        os.environ.get('HUNYUAN_BACKEND', 'mock').strip().lower() == 'world'
+        and os.environ.get('HUNYUANWORLD_ADAPTIVE_GPU', '0') == '1'
+        and os.environ.get('HUNYUANWORLD_FP8', '1') == '0'
+    )
+
+
+def allowed_reference_url(value: object) -> bool:
+    if not isinstance(value, str) or len(value) > 4096 or any(c.isspace() for c in value):
+        return False
+    try:
+        url = urlsplit(value)
+        if url.scheme not in ('http', 'https') or not url.hostname or url.username is not None or url.fragment:
+            return False
+        origins = {item.strip().rstrip('/') for item in os.getenv('REFERENCE_IMAGE_ORIGINS', '').split(',')}
+        if f'{url.scheme}://{url.netloc}' not in origins:
+            return False
+        return bool(
+            re.fullmatch(r'/v1/assets/refs/[\w-]+/[\da-f-]{36}\.(?:jpg|png|webp|gif)', url.path, re.ASCII)
+            or re.fullmatch(r'/api/v1/uploads/[\w-]+/content', url.path, re.ASCII)
+        )
+    except ValueError:
+        return False
+
+
 # ---------------------------------------------------------------- 公共工具
 
 
-def _download(url: str, dest: Path, timeout_s: int) -> Path:
+def _download(url: str, dest: Path, timeout_s: int, check_cancelled: Callable[[], None]) -> Path:
     """下载参考图。签名 URL 不需要 Cookie，直接 GET。"""
+    if not allowed_reference_url(url):
+        raise BackendError('参考图地址未获授权', 'ASSET_FETCH_FAILED')
     try:
-        with httpx.stream('GET', url, timeout=timeout_s, follow_redirects=True) as resp:
+        with httpx.stream('GET', url, timeout=timeout_s, follow_redirects=False) as resp:
             resp.raise_for_status()
+            content_type = resp.headers.get('content-type', '').split(';')[0].strip().lower()
+            if content_type not in ('image/jpeg', 'image/png', 'image/webp', 'image/gif'):
+                raise BackendError('参考图格式不受支持', 'ASSET_FETCH_FAILED')
             size = 0
             with dest.open('wb') as fh:
                 for chunk in resp.iter_bytes(1 << 16):
+                    check_cancelled()
                     size += len(chunk)
                     if size > 12 * 1024 * 1024:
                         raise BackendError('参考图片过大（>12MB）', 'ASSET_FETCH_FAILED')
@@ -96,6 +138,8 @@ def _placeholder_glb(path: Path) -> None:
 
 def _prompt_of(job: dict[str, Any]) -> str:
     payload = job['payload']
+    if job['sourceType'] in ('text', 'script') and payload.get('promptMode') == 'verbatim':
+        return payload.get('prompt', '')
     config = payload.get('sceneConfig') or {}
     parts = [
         payload.get('sceneName', ''),
@@ -109,6 +153,12 @@ def _prompt_of(job: dict[str, Any]) -> str:
     return '；'.join(p for p in parts if p and p.strip())
 
 
+def _preview_caption(job: dict[str, Any]) -> str:
+    if job['sourceType'] == 'script':
+        return str(job['payload'].get('sceneName') or '3D scene')
+    return _prompt_of(job)
+
+
 # ---------------------------------------------------------------- mock
 
 
@@ -118,7 +168,7 @@ def _backend_mock(job, workdir: Path, timeout_s: int, report: Report) -> dict[st
         report(progress)
 
     _placeholder_glb(workdir / 'model.glb')
-    _placeholder_preview(workdir / 'preview.png', _prompt_of(job))
+    _placeholder_preview(workdir / 'preview.png', _preview_caption(job))
     return {
         'model_file': workdir / 'model.glb',
         'preview_file': workdir / 'preview.png',
@@ -145,7 +195,8 @@ def _walk_urls(node: Any):
         yield node
 
 
-def _backend_http(job, workdir: Path, timeout_s: int, report: Report) -> dict[str, Any]:
+def _backend_http(job, workdir: Path, timeout_s: int, report: Report,
+                  check_cancelled: Callable[[], None]) -> dict[str, Any]:
     """
     适配你自建的 HTTP 服务（把 World 包成 API 时用）。环境变量：
 
@@ -164,11 +215,11 @@ def _backend_http(job, workdir: Path, timeout_s: int, report: Report) -> dict[st
         headers['Authorization'] = f'Bearer {os.environ["HUNYUAN_API_KEY"]}'
 
     prompt = _prompt_of(job)
-    image_paths: list[Path] = []
+    image_paths = [Path(item) for item in job['payload'].get('localImages', [])]
     for index, url in enumerate(job['payload'].get('imageUrls') or []):
         dest = workdir / f'input_{index}{Path(url.split("?")[0]).suffix or ".png"}'
         report(8 + index * 2)
-        image_paths.append(_download(url, dest, timeout_s))
+        image_paths.append(_download(url, dest, timeout_s, check_cancelled))
 
     report(20)
     files = []
@@ -180,36 +231,62 @@ def _backend_http(job, workdir: Path, timeout_s: int, report: Report) -> dict[st
     with httpx.Client(timeout=timeout_s, follow_redirects=True) as client:
         resp = client.post(api_url, data=data, files=files or None, headers=headers)
         if resp.status_code >= 400:
-            raise BackendError(f'混元服务返回 HTTP {resp.status_code}：{resp.text[:200]}')
+            raise BackendError(f'模型服务返回 HTTP {resp.status_code}', 'UPSTREAM_REJECTED')
         try:
             body = resp.json()
         except Exception as exc:  # noqa: BLE001
-            raise BackendError('混元服务未返回 JSON') from exc
+            raise BackendError('模型服务未返回 JSON', 'RESULT_MISSING') from exc
 
-        uid = body.get('uid') or body.get('job_id') or (body.get('data') or {}).get('uid')
+        if not isinstance(body, dict):
+            raise BackendError('模型服务返回了无效的提交结果', 'RESULT_MISSING')
+        nested = body.get('data')
+        uid = body.get('uid') or body.get('job_id') or (nested.get('uid') if isinstance(nested, dict) else None)
         status_url = os.environ.get('HUNYUAN_STATUS_URL', '').strip()
-        if uid and status_url and not any(_looks_like_model(u) for u in _walk_urls(body)):
-            deadline = time.time() + timeout_s
-            while time.time() < deadline:
+        if uid and not any(_looks_like_model(u) for u in _walk_urls(body)):
+            if not status_url:
+                raise BackendError('模型服务返回异步作业，但未配置查询接口', 'INTERNAL_ERROR')
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
                 time.sleep(2)
-                poll = client.get(status_url.format(uid=uid), headers=headers)
-                body = poll.json() if poll.content else {}
-                report(min(95, 25 + int((time.time() - (deadline - timeout_s)) * 2)))
+                check_cancelled()
+                remaining = max(0.1, deadline - time.monotonic())
+                poll = client.get(status_url.format(uid=uid), headers=headers, timeout=remaining)
+                if poll.status_code >= 400:
+                    raise BackendError(f'模型服务查询返回 HTTP {poll.status_code}', 'UPSTREAM_REJECTED')
+                try:
+                    body = poll.json() if poll.content else {}
+                except ValueError as exc:
+                    raise BackendError('模型服务返回了无效的作业状态', 'RESULT_MISSING') from exc
+                if not isinstance(body, dict):
+                    raise BackendError('模型服务返回了无效的作业状态', 'RESULT_MISSING')
                 if any(_looks_like_model(u) for u in _walk_urls(body)):
                     break
-                if str(body.get('status', '')).lower() in ('failed', 'error'):
-                    raise BackendError(json.dumps(body, ensure_ascii=False)[:300])
+                status = str(body.get('status', '')).lower()
+                if status in ('failed', 'error', 'cancelled', 'canceled'):
+                    raise BackendError('模型服务报告作业失败或取消', 'UPSTREAM_FAILED')
+                if status in ('succeeded', 'success', 'completed'):
+                    raise BackendError('模型服务已完成但未提供模型文件', 'RESULT_MISSING')
+                progress = body.get('progress')
+                if isinstance(progress, (int, float)) and 0 <= progress <= 100:
+                    report(25 + int(progress * 0.64))
+            else:
+                raise BackendError('等待模型服务返回结果超时', 'TIMEOUT')
 
     report(90)
     model_url = next((u for u in _walk_urls(body) if _looks_like_model(u)), None)
     if not model_url:
-        raise BackendError(f'混元服务响应中未找到模型地址：{json.dumps(body, ensure_ascii=False)[:200]}')
+        raise BackendError('模型服务未返回模型地址', 'RESULT_MISSING')
 
     model_file = workdir / 'model.glb'
-    with httpx.Client(timeout=timeout_s, follow_redirects=True) as client:
-        with client.stream('GET', model_url) as resp:
-            resp.raise_for_status()
-            model_file.write_bytes(resp.read())
+    try:
+        with httpx.Client(timeout=timeout_s, follow_redirects=True) as client:
+            with client.stream('GET', model_url) as resp, model_file.open('wb') as out:
+                resp.raise_for_status()
+                for chunk in resp.iter_bytes(1 << 16):
+                    check_cancelled()
+                    out.write(chunk)
+    except (httpx.HTTPError, OSError) as exc:
+        raise BackendError('模型文件下载或写入失败', 'RESULT_DOWNLOAD_FAILED') from exc
 
     preview_file = workdir / 'preview.png'
     preview_url = next(
@@ -225,7 +302,7 @@ def _backend_http(job, workdir: Path, timeout_s: int, report: Report) -> dict[st
         except Exception:  # noqa: BLE001
             got_preview = False
     if not got_preview:
-        _placeholder_preview(preview_file, _prompt_of(job))
+        _placeholder_preview(preview_file, _preview_caption(job))
 
     return {
         'model_file': model_file,
@@ -513,29 +590,25 @@ def _scene_type_en(config: dict[str, Any], head: str) -> str:
 
 
 def _panorama_prompt(job: dict[str, Any], scene_class: str) -> str:
-    """World 1.0 的 panogen 是文生全景：把平台的结构化配置拼成一句可直接出图的全景描述。
+    """拼装给 World 1.0 的全景描述。
 
-    两条实测经验：
-    1. FLUX 是「描述驱动」而非「指令驱动」，"需要出现：xxx"、"风格：xxx" 这类措辞基本不执行。
-    2. 剧本句子里常含人物动作（"老师站在门边微笑等待"），直接拿来生成全景会和
-       "只要环境"的目标打架。默认改为只用场景字段（主题/类型/关键元素/色调）拼装，
-       并显式要求"空无一人"。
-
-    FLUX 的 CLIP 编码器上限 77 token（中文约 30 字），超长会触发截断警告；
-    T5 分支可吃 512 token，所以保留完整描述，但做限长避免无限膨胀。
+    文生场景的文字描述放在开头，结构化选项补充环境元素和风格。
+    脚本的结构化模式优先使用场景类型，减少脚本中的人物动作进入画面。
     """
-    config = job['payload'].get('sceneConfig') or {}
-    head = str(job['payload'].get('prompt') or job['payload'].get('sceneName') or '').strip()
+    payload = job['payload']
+    config = payload.get('sceneConfig') or {}
+    if job['sourceType'] in ('text', 'script') and payload.get('promptMode') == 'verbatim':
+        return _prompt_of(job)
+    description = str(payload.get('prompt') or '').strip()
+    use_description = job['sourceType'] == 'text' and bool(description)
     allow_people = _people_allowed()
 
     parts: list[str] = []
-
-    # 1) 主体空间：结构化字段翻英文优先，字段缺失才退回原始中文
-    base_en = _scene_type_en(config, head)
-    if base_en:
-        parts.append(base_en)
-    elif head:
-        parts.append(head[:120])
+    if not use_description:
+        head = description or str(payload.get('sceneName') or '').strip()
+        subject = _scene_type_en(config, head) or head[:120]
+        if subject:
+            parts.append(subject)
 
     # 2) 关键环境元素（默认剔除人物类元素）
     raw_elements = [str(x).strip() for x in (config.get('keyElements') or []) if str(x).strip()]
@@ -553,10 +626,11 @@ def _panorama_prompt(job: dict[str, Any], scene_class: str) -> str:
     if sensory_en:
         parts.append(', '.join(sensory_en))
 
-    # 4) 固定收尾
-    parts.append('soft daylight, clean and tidy, no people'
-                 if not allow_people
-                 else 'soft daylight, clean and tidy')
+    # 默认光照和布置仅用于结构化提示，避免与文字描述冲突。
+    if not use_description:
+        parts.append('soft daylight, clean and tidy')
+    if not allow_people:
+        parts.append('no people')
 
     parts.append('360 degree equirectangular panorama, seamless left-right edges, photorealistic')
     text = ', '.join(p for p in parts if p)
@@ -569,10 +643,8 @@ def _panorama_prompt(job: dict[str, Any], scene_class: str) -> str:
             continue
         seen.add(key)
         deduped.append(chunk.strip())
-    text = ', '.join(deduped)
-    if len(text) > 400:
-        text = text[:400]
-    return text
+    structured_prompt = ', '.join(deduped)[:400]
+    return f'{description}, {structured_prompt}' if use_description else structured_prompt
 
 
 def _negative_prompt(job: dict[str, Any]) -> str:
@@ -593,21 +665,61 @@ def _negative_prompt(job: dict[str, Any]) -> str:
     return ', '.join(p for p in parts if p)
 
 
-def _run_stage(cmd: list[str], cwd: Path, log_file: Path, timeout_s: int, stage: str) -> None:
+def _run_stage(cmd: list[str], cwd: Path, log_file: Path, timeout_s: int, stage: str,
+               check_cancelled: Callable[[], None], gpu_device: str | None = None) -> None:
     env = dict(os.environ)
+    if gpu_device is not None:
+        env.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
+        env['CUDA_VISIBLE_DEVICES'] = gpu_device
     env.setdefault('PYTHONUNBUFFERED', '1')
+    code = 'PANORAMA' if stage == 'panogen' else 'SCENE_RECONSTRUCTION'
+    check_cancelled()
     with log_file.open('ab') as log:
         log.write(f'\n=== {stage} ===\n'.encode())
-        log.write((' '.join(cmd) + '\n').encode())
         log.flush()
         try:
-            proc = subprocess.run(cmd, cwd=str(cwd), env=env, stdout=log, stderr=subprocess.STDOUT,
-                                  timeout=timeout_s)
-        except subprocess.TimeoutExpired as exc:
-            raise BackendError(f'{stage} 超时（{timeout_s}s），详见作业日志', 'TIMEOUT') from exc
+            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=os.name != 'nt')
+        except OSError as exc:
+            raise BackendError('无法启动模型，请检查 Python 环境和模型依赖', 'MODEL_CONFIG_ERROR') from exc
+
+        deadline = time.monotonic() + timeout_s
+        try:
+            while proc.poll() is None:
+                check_cancelled()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BackendError(f'{stage} 超时（{timeout_s}s）', f'{code}_TIMEOUT')
+                try:
+                    proc.wait(timeout=min(1, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+        except (JobCancelled, BackendError):
+            if proc.poll() is None:
+                if os.name == 'nt':
+                    try:
+                        subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
+                                       capture_output=True, timeout=5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    if proc.poll() is None:
+                        proc.kill()
+                else:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                proc.wait()
+            raise
     if proc.returncode != 0:
-        tail = log_file.read_text('utf-8', errors='ignore')[-600:]
-        raise BackendError(f'{stage} 失败（exit {proc.returncode}）：{tail}', 'GENERATION_FAILED')
+        with log_file.open('rb') as log:
+            log.seek(max(0, log_file.stat().st_size - 16384))
+            tail = log.read().decode('utf-8', errors='ignore').lower()
+        if 'out of memory' in tail:
+            raise BackendError('模型运行时内存不足', 'MODEL_MEMORY_EXHAUSTED')
+        if any(hint in tail for hint in ('modulenotfounderror', 'no module named', 'no such file or directory')):
+            raise BackendError('模型依赖或文件缺失', 'MODEL_CONFIG_ERROR')
+        raise BackendError(f'{stage} 失败（exit {proc.returncode}），详见作业日志', f'{code}_FAILED')
 
 
 def _merge_to_glb(ply_files: list[Path], out_glb: Path) -> str | None:
@@ -686,7 +798,58 @@ addEventListener('resize', () => {
 """
 
 
-def _backend_world(job, workdir: Path, timeout_s: int, report: Report) -> dict[str, Any]:
+_RECONSTRUCTION_RETRY_CODES = {
+    'SCENE_RECONSTRUCTION_FAILED', 'MODEL_MEMORY_EXHAUSTED', 'MODEL_CONFIG_ERROR',
+}
+RunReconstruction = Callable[[str, Path, str, str | None, list[str]], None]
+
+
+def _log_reconstruction_fallback(log_file: Path, stage: str, error: BackendError) -> None:
+    with log_file.open('a', encoding='utf-8') as log:
+        log.write(f'\n{stage} 回退到单卡流程 ({error.code})\n')
+
+
+def _run_adaptive_reconstruction(
+    panorama: Path, seed: str, scene_class: str, has_foreground: bool, scene_options: list[str],
+    primary: str, gpu_slots: GpuSlots, run: RunReconstruction, log_file: Path,
+) -> None:
+    adapter_dir = Path(__file__).resolve().parent
+    with TemporaryDirectory(dir=panorama.parent, prefix='.rebuild-') as staging:
+        output = Path(staging)
+        direct = scene_class == 'indoor' and not has_foreground
+        if not direct:
+            shard_sky = scene_class == 'outdoor' and '--cache' not in scene_options
+            layer_args = ['--image_path', str(panorama), *scene_options]
+            with gpu_slots.borrow(int(shard_sky), SKY_FREE_MIB, primary=primary) as helpers:
+                if helpers:
+                    layer_args.append('--shard-sky')
+                run(str(adapter_dir / 'world_layers.py'), output, 'scenegen_layers',
+                    ','.join((primary, *helpers)), layer_args)
+
+        compose = str(adapter_dir / 'parallel_reconstruct.py')
+        compose_args = ['--seed', seed]
+        if direct:
+            compose_args += ['--image_path', str(panorama)]
+        retry = None
+        with gpu_slots.borrow(5, RECONSTRUCTION_FREE_MIB, primary=primary) as helpers:
+            try:
+                run(compose, output, 'scenegen_reconstruct', ','.join((primary, *helpers)), compose_args)
+            except BackendError as exc:
+                if not helpers or exc.code not in _RECONSTRUCTION_RETRY_CODES:
+                    raise
+                retry = exc
+        if retry is not None:
+            _log_reconstruction_fallback(log_file, '多卡重建', retry)
+            run(compose, output, 'scenegen_reconstruct_single_gpu', primary, compose_args)
+        if not next(output.glob('mesh_layer*.ply'), None):
+            raise BackendError('重建没有生成场景网格', 'SCENE_RECONSTRUCTION_FAILED')
+        for artifact in output.iterdir():
+            artifact.replace(panorama.parent / artifact.name)
+
+
+def _backend_world(job, workdir: Path, timeout_s: int, report: Report,
+                   check_cancelled: Callable[[], None], gpu_device: str | None = None,
+                   gpu_slots: GpuSlots | None = None) -> dict[str, Any]:
     """
     HunyuanWorld-1.0：两步 CLI。
       1) demo_panogen.py  文/图 → 全景图 panorama.png
@@ -729,7 +892,7 @@ def _backend_world(job, workdir: Path, timeout_s: int, report: Report) -> dict[s
         pano_cmd += ['--image_path', str(local_images[0]),
                      '--prompt', _prompt_of(job) or _panorama_prompt(job, scene_class)]
     elif image_urls:
-        input_image = _download(image_urls[0], workdir / 'input.png', timeout_s)
+        input_image = _download(image_urls[0], workdir / 'input.png', timeout_s, check_cancelled)
         pano_cmd += ['--image_path', str(input_image), '--prompt', _prompt_of(job)]
     else:
         pano_cmd += ['--prompt', _panorama_prompt(job, scene_class)]
@@ -738,28 +901,51 @@ def _backend_world(job, workdir: Path, timeout_s: int, report: Report) -> dict[s
         pano_cmd += ['--negative_prompt', neg]
 
     pano_timeout = int(os.environ.get('HUNYUANWORLD_PANO_TIMEOUT_S', str(timeout_s)))
-    _run_stage(pano_cmd, repo_path, log_file, pano_timeout, 'panogen')
+    _run_stage(pano_cmd, repo_path, log_file, pano_timeout, 'panogen', check_cancelled, gpu_device)
 
     panorama = gen_dir / 'panorama.png'
     if not panorama.exists():
-        raise BackendError('panogen 结束但未找到 panorama.png，请查看作业日志', 'GENERATION_FAILED')
+        raise BackendError('panogen 结束但未找到 panorama.png，请查看作业日志', 'PANORAMA_FAILED')
     report(55)
 
     # ---- 2. 场景重建
-    scene_cmd = [python, 'demo_scenegen.py', '--image_path', str(panorama),
-                 '--output_path', str(gen_dir), '--classes', scene_class, '--seed', seed, *accel]
+    scene_options = ['--classes', scene_class, *accel]
     if fg1:
-        scene_cmd += ['--labels_fg1', *fg1]
+        scene_options += ['--labels_fg1', *fg1]
     if fg2:
-        scene_cmd += ['--labels_fg2', *fg2]
+        scene_options += ['--labels_fg2', *fg2]
 
     scene_timeout = int(os.environ.get('HUNYUANWORLD_SCENE_TIMEOUT_S', str(timeout_s)))
-    _run_stage(scene_cmd, repo_path, log_file, scene_timeout, 'scenegen')
+    scene_deadline = time.monotonic() + scene_timeout
+
+    def reconstruct(script: str, output: Path, stage: str, devices: str | None, options: list[str]) -> None:
+        remaining = math.ceil(scene_deadline - time.monotonic())
+        if remaining <= 0:
+            raise BackendError('场景重建超时', 'SCENE_RECONSTRUCTION_TIMEOUT')
+        cmd = [python, script, '--output_path', str(output), *options]
+        _run_stage(cmd, repo_path, log_file, remaining, stage, check_cancelled, devices)
+        check_cancelled()
+
+    used_adaptive = False
+    if gpu_device is not None and gpu_slots is not None and adaptive_gpu_enabled():
+        try:
+            _run_adaptive_reconstruction(
+                panorama, seed, scene_class, bool(fg1 or fg2), scene_options, gpu_device,
+                gpu_slots, reconstruct, log_file,
+            )
+            used_adaptive = True
+        except BackendError as exc:
+            if exc.code not in _RECONSTRUCTION_RETRY_CODES:
+                raise
+            _log_reconstruction_fallback(log_file, '按需分层重建', exc)
+    if not used_adaptive:
+        reconstruct('demo_scenegen.py', gen_dir, 'scenegen', gpu_device,
+                    ['--image_path', str(panorama), '--seed', seed, *scene_options])
     report(85)
 
     layers = sorted(gen_dir.glob('mesh_layer*.ply'), key=lambda p: int(re.search(r'(\d+)', p.stem).group(1)))
     if not layers:
-        raise BackendError('scenegen 结束但未找到 mesh_layer*.ply，请查看作业日志', 'GENERATION_FAILED')
+        raise BackendError('scenegen 结束但未找到 mesh_layer*.ply，请查看作业日志', 'SCENE_RECONSTRUCTION_FAILED')
 
     # ---- 3. 结果整理
     model_file = workdir / 'model.glb'
@@ -777,6 +963,7 @@ def _backend_world(job, workdir: Path, timeout_s: int, report: Report) -> dict[s
     with zipfile.ZipFile(bundle, 'w', zipfile.ZIP_DEFLATED) as zf:
         zf.write(panorama, 'panorama.png')
         for layer in layers:
+            check_cancelled()
             zf.write(layer, layer.name)
         if model_file.exists():
             zf.write(model_file, 'model.glb')
@@ -812,16 +999,22 @@ def _make_thumbnail(panorama: Path, dest: Path) -> None:
 
 
 def generate_with_backend(*, job, workdir: Path, public_base_url: str, route_prefix: str,
-                          report: Report, timeout_s: int) -> dict[str, Any]:
+                          report: Report, timeout_s: int, check_cancelled: Callable[[], None],
+                          gpu_device: str | None = None, gpu_slots: GpuSlots | None = None) -> dict[str, Any]:
     backend = os.environ.get('HUNYUAN_BACKEND', 'mock').strip().lower()
     workdir.mkdir(parents=True, exist_ok=True)
 
     if backend == 'mock':
         out = _backend_mock(job, workdir, timeout_s, report)
     elif backend == 'http':
-        out = _backend_http(job, workdir, timeout_s, report)
+        try:
+            out = _backend_http(job, workdir, timeout_s, report, check_cancelled)
+        except httpx.TimeoutException as exc:
+            raise BackendError('模型服务请求超时', 'TIMEOUT') from exc
+        except httpx.RequestError as exc:
+            raise BackendError('无法连接模型服务', 'UPSTREAM_UNREACHABLE') from exc
     elif backend == 'world':
-        out = _backend_world(job, workdir, timeout_s, report)
+        out = _backend_world(job, workdir, timeout_s, report, check_cancelled, gpu_device, gpu_slots)
     else:
         raise BackendError(f'未知 HUNYUAN_BACKEND：{backend}', 'INTERNAL_ERROR')
 

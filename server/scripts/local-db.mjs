@@ -33,14 +33,14 @@ function maskedUrl() {
   return `postgresql://${user}:****@127.0.0.1:${port}/${database}`
 }
 
-async function connectWith(candidatePassword) {
+async function connectWith(candidatePassword, databaseName = database) {
   const { default: pg } = await import('pg')
   const client = new pg.Client({
     host: '127.0.0.1',
     port,
     user,
     password: candidatePassword,
-    database,
+    database: databaseName,
     connectionTimeoutMillis: 1000,
   })
   await client.connect()
@@ -50,13 +50,14 @@ async function connectWith(candidatePassword) {
 /** 把角色密码轮换为目标密码（幂等；旧集群首次启动时自愈）。 */
 async function ensurePassword() {
   try {
-    const client = await connectWith(password)
+    // 新集群的业务库还未创建，先通过系统维护库校验角色密码。
+    const client = await connectWith(password, 'postgres')
     await client.end()
     return
   } catch {
     // 目标密码连不上：可能是旧密码集群，尝试轮换
   }
-  const client = await connectWith(LEGACY_PASSWORD)
+  const client = await connectWith(LEGACY_PASSWORD, 'postgres')
   try {
     // ALTER ROLE 是工具语句，不支持绑定参数；密码来自本机 .env，转义单引号后内联
     const escaped = password.replace(/'/g, "''")

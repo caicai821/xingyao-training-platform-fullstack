@@ -14,6 +14,7 @@ const statusDots: Record<SceneTaskStatus, string> = {
   generating: 'bg-brand-500',
   succeeded: 'bg-success-500',
   failed: 'bg-danger-500',
+  cancelled: 'bg-ink-300',
 }
 
 export function RecentTasksCard({
@@ -29,7 +30,7 @@ export function RecentTasksCard({
     <Card className="flex h-full flex-col overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
         <div className="flex min-w-0 items-start gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-control bg-brand-50 text-brand-600 ring-1 ring-brand-100/60">
+          <span className="ui-section-icon flex size-9 shrink-0 items-center justify-center rounded-control">
             <FileText className="size-4" strokeWidth={1.8} />
           </span>
           <div className="min-w-0">

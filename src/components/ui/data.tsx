@@ -22,7 +22,7 @@ export function Card({
   return (
     <div
       className={cn(
-        'rounded-card border border-line bg-surface shadow-card',
+        'ui-card border',
         hoverable && 'card-tactile cursor-pointer',
         className,
       )}
@@ -60,14 +60,16 @@ export function SectionCard({
   return (
     <Card className={className}>
       <div className={cn('flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3 sm:px-5', headerClassName)}>
-        <div className="flex min-w-0 items-start gap-2">
+        <div className="flex min-w-0 items-start gap-2.5">
           {icon && (
-            <span className="mt-[3px] shrink-0 text-ink-400 [&>svg]:size-4">{icon}</span>
+            <span className="ui-section-icon flex size-8 shrink-0 items-center justify-center rounded-control [&>svg]:size-4">
+              {icon}
+            </span>
           )}
           <div className="min-w-0">
             <h2 className="text-title font-semibold text-ink-900">{title}</h2>
             {description && (
-              <p className="mt-0.5 text-caption leading-[18px] text-ink-400">{description}</p>
+              <p className="mt-0.5 text-caption leading-[18px] text-ink-500">{description}</p>
             )}
           </div>
         </div>
@@ -103,14 +105,14 @@ export function AnimatedNumber({
   const isDecimal = numRaw.includes('.')
   const decimalPlaces = isDecimal ? numRaw.split('.')[1].length : 0
 
-  const [current, setCurrent] = useState<number>(() => (isNaN(targetNumber) ? 0 : 0))
+  const [current, setCurrent] = useState(0)
   const currentRef = useRef<number>(0)
   const isFirstMount = useRef(true)
 
   useEffect(() => {
     if (isNaN(targetNumber)) return
 
-    if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (duration <= 0 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setCurrent(targetNumber)
       currentRef.current = targetNumber
       return
@@ -123,9 +125,8 @@ export function AnimatedNumber({
 
     const tick = (now: number) => {
       const elapsed = now - startTime
-      const progress = Math.min(1, elapsed / duration)
-      // Ease out cubic
-      const ease = 1 - Math.pow(1 - progress, 3)
+      const progress = Math.max(0, Math.min(1, elapsed / duration))
+      const ease = 1 - (1 - progress) ** 3
       const nextVal = startVal + (targetNumber - startVal) * ease
       currentRef.current = nextVal
       setCurrent(nextVal)
@@ -319,7 +320,7 @@ export function Tabs({
       >
         {indicatorStyle && (
           <span
-            className="pointer-events-none absolute rounded-[4px] border border-line bg-white shadow-xs transition-all duration-200 ease-out"
+            className="ui-tab-indicator pointer-events-none absolute rounded-[10px] border border-line bg-surface transition-all duration-200 ease-out"
             style={{
               left: `${indicatorStyle.left}px`,
               top: `${indicatorStyle.top}px`,

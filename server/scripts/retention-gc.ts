@@ -41,15 +41,26 @@ export async function purgeExpiredEvidence(
   for (;;) {
     const samples = await prisma.observationSample.findMany({
       where: { retentionUntil: { lt: now }, status: { not: 'EXPIRED' } },
-      select: { id: true, fileId: true },
+      select: { id: true, fileId: true, assets: true },
       orderBy: { id: 'asc' },
       take: GC_BATCH_SIZE,
     })
     if (samples.length === 0) break
     const sampleIds = samples.map((sample) => sample.id)
-    const fileIds = samples
-      .map((sample) => sample.fileId)
-      .filter((id): id is string => Boolean(id))
+    const fileIds = [
+      ...new Set(
+        samples.flatMap((sample) => {
+          const ids = sample.fileId ? [sample.fileId] : []
+          const assets = Array.isArray(sample.assets) ? sample.assets : []
+          for (const asset of assets) {
+            if (!asset || typeof asset !== 'object') continue
+            const fileId = (asset as { fileId?: unknown }).fileId
+            if (typeof fileId === 'string' && fileId) ids.push(fileId)
+          }
+          return ids
+        }),
+      ),
+    ]
 
     const revoked = await prisma.$transaction(async (tx) => {
       const result = await tx.abilityEvidence.updateMany({

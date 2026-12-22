@@ -2,8 +2,10 @@ import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type { PrismaClient } from '@prisma/client'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfig } from '../src/config/env.js'
+import { currentMonthlyDescriptions, MONTHLY_DIMENSION_INSIGHT_VERSION, monthlyObservationStart } from '../src/config/monthlyDimensionInsights.js'
+import { createSceneScriptGenerator } from '../src/providers/sceneScript.js'
 import { createProviders, type Providers } from '../src/providers/index.js'
 import { runTaskTick } from '../src/services/taskRunner.js'
 import { createSignedContentUrl } from '../src/services/uploads.js'
@@ -106,6 +108,210 @@ describe('core training workflow', () => {
     } catch {
       // 清理测试产物失败不影响断言结果
     }
+  })
+
+  it('generates private scene scripts from saved goals and current monthly profile text', async () => {
+    const learner = await createLearner()
+    const headers = authHeaders(cookie)
+    const now = new Date()
+    const hidden = 'A quiet studio with a unique violet cube and a sunlit reading corner'
+    const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ scenePrompt: hidden }) } }],
+    })))
+    const generate = vi.spyOn(providers, 'sceneScript').mockImplementation(createSceneScriptGenerator(testConfig({
+      LLM_BASE_URL: 'https://profile-test.invalid/v1',
+      LLM_API_KEY: 'test-key',
+      LLM_MODEL: 'profile-test-model',
+    })))
+    const submit = vi.spyOn(providers.scene, 'submit').mockResolvedValue({ jobId: 'a-job' })
+    const poll = vi.spyOn(providers.scene, 'poll')
+    const monthly = vi.spyOn(providers, 'monthlyDimensions').mockImplementation(async () => ({
+      attention: `${learner.name}在安静环境中能持续关注任务`,
+    }))
+
+    function createScript(payload: object) {
+      return app.inject({ method: 'POST', url: '/api/v1/training-scripts/generate', headers, payload })
+    }
+
+    try {
+      const noProfile = await createScript({ source: 'profile', learnerId: learner.id })
+      expect(noProfile.statusCode).toBe(409)
+      expect(noProfile.json().error.code).toBe('PROFILE_MONTHLY_DATA_REQUIRED')
+      expect(generate).not.toHaveBeenCalled()
+
+      const createdGoal = await app.inject({
+        method: 'POST',
+        url: '/api/v1/training-goals',
+        headers,
+        payload: {
+          learnerId: learner.id,
+          title: '主动表达需求',
+          category: '沟通表达',
+          relatedDimensions: ['communication'],
+          sceneOptions: { venue: 'supermarket', layout: 'shared-table', visualCue: 'illustrations', stimulation: 'low' },
+        },
+      })
+      expect(createdGoal.statusCode).toBe(201)
+      const goalId = createdGoal.json().data.id
+      const changed = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/training-goals/${goalId}`,
+        headers,
+        payload: { description: '在活动区尝试用短句请求材料' },
+      })
+      expect(changed.statusCode).toBe(200)
+      expect(generate).not.toHaveBeenCalled()
+      const goal = await prisma.trainingGoal.findUniqueOrThrow({ where: { id: goalId } })
+      expect(goal.generationBrief).toContain('在活动区尝试用短句请求材料')
+      expect(goal.generationBrief).toContain('练习场所：布置有低层货架、购物篮和服务台的小型超市')
+      expect(goal.generationBrief).toContain('视觉线索：用无文字图示卡标出练习物件或区域')
+      const invalidOption = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/training-goals/${goalId}`,
+        headers,
+        payload: { sceneOptions: { visualCue: 'unknown' } },
+      })
+      expect(invalidOption.statusCode).toBe(400)
+
+      const goalScript = await createScript({ source: 'goal', learnerId: learner.id, goalId })
+      expect(goalScript.statusCode).toBe(201)
+      expect(goalScript.json().data).toMatchObject({ source: 'goal', status: 'confirmed', goalId, steps: [] })
+      expect(goalScript.body).not.toContain(hidden)
+      const goalScriptId = goalScript.json().data.id
+      const updatedGoal = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/training-goals/${goalId}`,
+        headers,
+        payload: { description: '生成后的新备注', sceneOptions: { venue: 'classroom' } },
+      })
+      expect(updatedGoal.statusCode).toBe(200)
+      const goalDetail = await app.inject({ url: `/api/v1/training-scripts/${goalScriptId}`, headers })
+      expect(goalDetail.json().data.sourceDetails).toMatchObject({
+        kind: 'goal',
+        title: '主动表达需求',
+        category: '沟通表达',
+        relatedDimensions: ['communication'],
+        description: '在活动区尝试用短句请求材料',
+        sceneOptions: { venue: 'supermarket', layout: 'shared-table', visualCue: 'illustrations', stimulation: 'low' },
+      })
+      expect(goalDetail.body).not.toContain(hidden)
+      expect(goalDetail.body).not.toContain('生成后的新备注')
+      expect(generate).toHaveBeenLastCalledWith(goal.generationBrief)
+      expect(upstream.mock.calls[0][0]).toBe('https://profile-test.invalid/v1/chat/completions')
+      expect(JSON.parse(String(upstream.mock.calls[0][1]?.body)).model).toBe('profile-test-model')
+
+      const monthlyDimensionInsights = {
+        version: MONTHLY_DIMENSION_INSIGHT_VERSION,
+        generatedAt: now.toISOString(),
+        dimensions: {
+          communication: { text: '旧观察', oldestObservationAt: new Date(monthlyObservationStart(now).getTime() - 1).toISOString() },
+        },
+      }
+      const profile = await prisma.abilityProfile.create({
+        data: { learnerId: learner.id, isDemo: false, dimensionInsights: {}, monthlyDimensionInsights },
+      })
+      const stale = await createScript({ source: 'profile', learnerId: learner.id })
+      expect(stale.statusCode).toBe(409)
+      expect(generate).toHaveBeenCalledTimes(1)
+
+      const recent = '在安静环境中持续注意游戏提示。'
+      await prisma.abilityEvidence.create({ data: {
+        learnerId: learner.id, source: 'interaction', dimensionKey: 'attention', score: 3, confidence: 0.8,
+        generatedBy: 'device', features: { profileBasisVersion: 'research-v1' }, summary: recent,
+      } })
+      await prisma.abilityProfile.update({
+        where: { id: profile.id }, data: { monthlyDimensionInsights },
+      })
+      upstream.mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ scenePrompt: hidden }) } }],
+      })))
+      const outcome = await createScript({ source: 'profile', learnerId: learner.id })
+      expect(outcome.statusCode).toBe(201)
+      expect(monthly).toHaveBeenCalledWith(expect.objectContaining({
+        history: [expect.objectContaining({ dimension: 'attention', summary: recent })],
+      }))
+      const script = outcome.json().data
+      expect(script).toMatchObject({ source: 'profile', status: 'confirmed', steps: [] })
+      expect(script).not.toHaveProperty('goalId')
+      expect(script.profileWindowStart).toBeTruthy()
+      expect(script.profileWindowEnd).toBeTruthy()
+      expect(generate).toHaveBeenLastCalledWith(expect.stringContaining('学员在安静环境中能持续关注任务'))
+      expect(generate.mock.lastCall?.[0]).not.toMatch(/旧观察|流程测试学员/)
+      expect(await prisma.trainingScript.findUnique({ where: { id: script.id } })).toMatchObject({ scenePrompt: hidden, goalId: null })
+
+      for (const suffix of ['', `/${script.id}`, `/${script.id}/versions`]) {
+        const read = await app.inject({ url: `/api/v1/training-scripts${suffix}`, headers })
+        expect(read.statusCode).toBe(200)
+        expect(read.body).not.toContain(hidden)
+        if (suffix === `/${script.id}`) {
+          expect(read.json().data.sourceDetails).toMatchObject({
+            kind: 'profile',
+            descriptions: [{ text: '学员在安静环境中能持续关注任务' }],
+          })
+        } else {
+          expect(JSON.stringify(read.json().data)).not.toContain('sourceDetails')
+        }
+      }
+
+      const task = await app.inject({
+        method: 'POST',
+        url: '/api/v1/scene-tasks',
+        headers,
+        payload: { sourceType: 'script', scriptId: script.id, sceneName: '练习场景', prompt: '客户端覆盖内容', submit: true },
+      })
+      expect(task.statusCode).toBe(201)
+      expect(task.json().data).not.toHaveProperty('prompt')
+      const taskId = task.json().data.id
+      poll.mockResolvedValue({ status: 'failed', progress: 15, error: { code: 'PROVIDER_FAILED', message: hidden } })
+      await runTaskTick(prisma, config, providers, silentLogger)
+      await runTaskTick(prisma, config, providers, silentLogger)
+      expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: hidden, promptMode: 'verbatim', learner: undefined, script: undefined }))
+      const failed = await app.inject({ url: `/api/v1/scene-tasks/${taskId}`, headers })
+      expect(failed.json().data.status).toBe('failed')
+      expect(failed.body).not.toContain(hidden)
+
+      const retried = await app.inject({ method: 'POST', url: `/api/v1/scene-tasks/${taskId}/retry`, headers })
+      expect(retried.statusCode).toBe(200)
+      poll.mockResolvedValue({ status: 'succeeded', progress: 100, result: { notes: hidden } })
+      await runTaskTick(prisma, config, providers, silentLogger)
+      await runTaskTick(prisma, config, providers, silentLogger)
+      expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: hidden, attempt: 2 }))
+      const result = await app.inject({ url: `/api/v1/scene-tasks/${taskId}`, headers })
+      expect(result.json().data.status).toBe('succeeded')
+      expect(result.body).not.toContain(hidden)
+      const asset = await app.inject({ url: `/api/v1/scene-tasks/${taskId}/asset`, headers })
+      expect(asset.json().data.description).toBe('练习场景')
+      const search = await app.inject({ url: '/api/v1/scene-tasks?q=unique%20violet%20cube', headers })
+      expect(search.json().data).toEqual([])
+
+      upstream.mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ unsupported: 'value' }) } }],
+      })))
+      const invalid = await createScript({ source: 'goal', learnerId: learner.id, goalId })
+      expect(invalid.statusCode).toBe(502)
+      expect(await prisma.trainingScript.count({ where: { learnerId: learner.id } })).toBe(2)
+    } finally {
+      upstream.mockRestore()
+      generate.mockRestore()
+      submit.mockRestore()
+      poll.mockRestore()
+      monthly.mockRestore()
+    }
+  })
+
+  it('uses a rolling month and includes observations exactly on the cutoff', () => {
+    const asOf = new Date('2026-03-31T10:00:00Z')
+    const cutoff = monthlyObservationStart(asOf)
+    expect(cutoff.toISOString()).toBe('2026-02-28T10:00:00.000Z')
+    const descriptions = currentMonthlyDescriptions({
+      version: MONTHLY_DIMENSION_INSIGHT_VERSION,
+      generatedAt: asOf.toISOString(),
+      dimensions: {
+        communication: { text: '窗口内', oldestObservationAt: cutoff.toISOString() },
+        attention: { text: '窗口外', oldestObservationAt: '2026-02-28T09:59:59Z' },
+      },
+    }, asOf)
+    expect(descriptions.map(({ text }) => text)).toEqual(['窗口内'])
   })
 
   it('runs learner → profile → goal → script → scene task → asset and survives a restart', async () => {
@@ -257,7 +463,6 @@ describe('core training workflow', () => {
         sourceType: 'script',
         sceneName: '课堂请求帮助场景',
         scenePurpose: '练习请求帮助',
-        prompt: '在小学课堂中练习主动请求帮助',
         scriptId,
         sceneConfig: { sceneType: '小学课堂', complexity: '适中' },
         submit: true,
@@ -267,6 +472,7 @@ describe('core training workflow', () => {
     const taskId = task.json().data.id
     expect(task.json().data.status).toBe('pending')
     expect(task.json().data.providerMode).toBe('mock')
+    expect(task.json().data).not.toHaveProperty('prompt')
 
     await runTaskTick(prisma, config, providers, silentLogger)
     await runTaskTick(prisma, config, providers, silentLogger)
@@ -346,6 +552,19 @@ describe('core training workflow', () => {
     })
     expect(activities.statusCode).toBe(200)
     expect(activities.json().data.length).toBeGreaterThan(5)
+
+    const deleted = await app.inject({
+      method: 'DELETE', url: `/api/v1/training-scripts/${scriptId}`, headers: authHeaders(newCookie),
+    })
+    expect(deleted.statusCode).toBe(204)
+    expect(await prisma.trainingScript.findUnique({ where: { id: scriptId } })).toBeNull()
+    expect(await prisma.scriptVersion.count({ where: { scriptId } })).toBe(0)
+    expect(await prisma.sceneTask.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({
+      scriptId: null, status: 'SUCCEEDED',
+    })
+    expect(await prisma.sceneAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+      scriptId: null, taskId,
+    })
   })
 
   it('marks tasks failed when the provider mode changes, then allows retry', async () => {

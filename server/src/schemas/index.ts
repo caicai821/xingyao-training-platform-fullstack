@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { GOAL_SCENE_FIELDS, type GoalSceneField } from '../config/goalSceneOptions.js'
 
 export const abilityDimensionKeys = [
   'communication',
@@ -37,6 +38,7 @@ export const sceneTaskStatusSchema = z.enum([
   'generating',
   'succeeded',
   'failed',
+  'cancelled',
 ])
 export const sceneComplexitySchema = z.enum(['简洁', '适中', '丰富'])
 
@@ -165,6 +167,18 @@ export const profileListQuery = z.object({
 
 const targetDateSchema = z.string().trim().max(40).optional()
 
+const sceneOption = (key: GoalSceneField) => {
+  const field = GOAL_SCENE_FIELDS.find((entry) => entry.key === key)!
+  return z.enum(field.options.map((option) => option.value), { error: `请选择有效的${field.label}` }).optional()
+}
+
+const goalSceneOptionsSchema = z.strictObject({
+  venue: sceneOption('venue'),
+  layout: sceneOption('layout'),
+  visualCue: sceneOption('visualCue'),
+  stimulation: sceneOption('stimulation'),
+})
+
 const goalFields = {
   learnerId: z.string().min(1, '请选择关联学员'),
   profileId: z.string().min(1).max(64).optional(),
@@ -173,6 +187,7 @@ const goalFields = {
   description: z.string().trim().max(4000),
   successCriteria: z.string().trim().max(2000),
   relatedDimensions: z.array(dimensionKeySchema).max(12),
+  sceneOptions: goalSceneOptionsSchema.optional(),
   priority: goalPrioritySchema,
   status: goalStatusSchema,
   targetDate: targetDateSchema,
@@ -224,7 +239,8 @@ export const scriptSceneConfigSchema = z.object({
   avoidElements: z.array(z.string().trim().min(1).max(120)).max(20),
 })
 
-export const scriptGenerateSchema = z.object({
+const legacyScriptGenerateSchema = z.object({
+  source: z.never().optional(),
   learnerId: z.string().min(1, '请选择学员'),
   goalId: z.string().min(1, '请选择训练目标'),
   goalTitle: z.string().trim().max(160).default(''),
@@ -234,6 +250,20 @@ export const scriptGenerateSchema = z.object({
   observationPoints: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
   extraNotes: z.string().trim().max(4000).optional(),
 })
+
+export const promptScriptGenerateSchema = z.discriminatedUnion('source', [
+  z.object({
+    source: z.literal('goal'),
+    learnerId: z.string().min(1, '请选择学员').max(64),
+    goalId: z.string().min(1, '请选择训练目标').max(64),
+  }).strict(),
+  z.object({
+    source: z.literal('profile'),
+    learnerId: z.string().min(1, '请选择学员').max(64),
+  }).strict(),
+])
+
+export const scriptGenerateSchema = z.union([promptScriptGenerateSchema, legacyScriptGenerateSchema])
 
 export const scriptCreateSchema = z.object({
   learnerId: z.string().min(1),
@@ -319,12 +349,18 @@ export const sceneTaskCreateSchema = z.object({
   trainingGoalId: z.string().min(1).max(64).optional(),
   scriptId: z.string().min(1).max(64).optional(),
   imageReferences: z.array(imageReferenceSchema).max(5).default([]),
-  sceneConfig: sceneConfigSchema,
+  sceneConfig: sceneConfigSchema.optional(),
   submit: z.boolean().default(false),
+}).superRefine((value, ctx) => {
+  if (value.sourceType !== 'script' && !value.sceneConfig) {
+    ctx.addIssue({ code: 'custom', path: ['sceneConfig'], message: '请填写场景配置' })
+  }
 })
 
 export const sceneTaskListQuery = z.object({
   ...paginationQuery,
+  ids: z.string().max(3250).transform((text) => text.split(','))
+    .pipe(z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).min(1).max(50)).optional(),
   q: z.string().trim().max(120).optional(),
   status: sceneTaskStatusSchema.optional(),
   learnerId: z.string().min(1).max(64).optional(),
@@ -365,7 +401,8 @@ export type AssessmentCreateInput = z.infer<typeof assessmentCreateSchema>
 export type ProfileUpdateInput = z.infer<typeof profileUpdateSchema>
 export type GoalCreateInput = z.infer<typeof goalCreateSchema>
 export type GoalUpdateInput = z.infer<typeof goalUpdateSchema>
-export type ScriptGenerateInput = z.infer<typeof scriptGenerateSchema>
+export type ScriptGenerateInput = z.infer<typeof legacyScriptGenerateSchema>
+export type PromptScriptGenerateInput = z.infer<typeof promptScriptGenerateSchema>
 export type ScriptCreateInput = z.infer<typeof scriptCreateSchema>
 export type ScriptUpdateInput = z.infer<typeof scriptUpdateSchema>
 export type SceneTaskCreateInput = z.infer<typeof sceneTaskCreateSchema>
@@ -389,9 +426,68 @@ export const evidenceSourceSchema = z.enum([
   'speech',
   'motion',
   'interaction',
+  'multimodal',
 ])
 
-export const analyzerKindSchema = z.enum(['handwriting', 'speech', 'motion', 'interaction'])
+export const analyzerKindSchema = z.enum([
+  'handwriting',
+  'speech',
+  'motion',
+  'interaction',
+  'multimodal',
+])
+
+export const multimodalAssetKindSchema = z.enum([
+  'handwriting_image',
+  'speech_audio',
+  'motion_video',
+])
+
+/** 多模态联合样本：先逐个上传证据文件，再用 fileId 创建 2–3 个资产的联合样本。 */
+export const multimodalSampleCreateSchema = z
+  .object({
+    learnerId: z.string().min(1).max(64),
+    assessmentId: z.string().max(64).optional(),
+    guardianConsent: z.boolean().default(false),
+    assets: z
+      .array(
+        z.object({
+          fileId: z.string().min(1).max(64),
+          kind: multimodalAssetKindSchema,
+        }),
+      )
+      .min(2)
+      .max(3),
+  })
+  .superRefine((value, ctx) => {
+    const kinds = new Set<string>()
+    const fileIds = new Set<string>()
+    value.assets.forEach((asset, index) => {
+      if (kinds.has(asset.kind)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['assets', index, 'kind'],
+          message: '每种模态最多上传一个文件',
+        })
+      }
+      kinds.add(asset.kind)
+      if (fileIds.has(asset.fileId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['assets', index, 'fileId'],
+          message: '同一文件不能重复提交',
+        })
+      }
+      fileIds.add(asset.fileId)
+    })
+  })
+
+export type MultimodalSampleCreateInput = z.infer<typeof multimodalSampleCreateSchema>
+
+export const handwritingContextSchema = z.object({
+  task: z.string().trim().min(1).max(300),
+  support: z.enum(['notCompleted', 'partial', 'prompted', 'briefPrompt', 'independent']).optional(),
+})
 
 export const observationScoreSchema = z.object({
   key: z.string().trim().min(1).max(120),
@@ -401,13 +497,24 @@ export const observationScoreSchema = z.object({
   evidenceText: z.string().max(1000).default(''),
 })
 
+/** 保留模型输出的原分。仅校验可展示的一位小数精度。 */
+export const analyzerScoreSchema = z.number().min(1).max(5).multipleOf(0.1, '样本评分最多保留一位小数')
+
+export const sampleRatingBasisSchema = z.object({
+  method: z.enum(['observedOutcome', 'recordedSupport']),
+  task: z.string().trim().min(4).max(180),
+  rationale: z.string().trim().min(8).max(360),
+  attainment: z.enum(['essentialGap', 'minorDeviation', 'complete']).optional(),
+})
+
 /** 外部 Analyzer 服务返回结构（real Provider 用此严格校验） */
 export const analyzerDimensionResultSchema = z.object({
   key: dimensionKeySchema,
-  score: z.number().min(1).max(5),
+  score: analyzerScoreSchema,
   confidence: z.number().min(0).max(1),
   indicators: z.record(z.string(), z.union([z.number(), z.boolean(), z.string()])).default({}),
-  evidenceText: z.string().max(1000).default(''),
+  evidenceText: z.string().trim().min(8).max(360),
+  ratingBasis: sampleRatingBasisSchema,
 })
 
 export const analyzerResultSchema = z.object({
@@ -417,13 +524,22 @@ export const analyzerResultSchema = z.object({
   status: z.enum(['succeeded', 'failed']),
   dimensions: z.array(analyzerDimensionResultSchema).max(20).default([]),
   warnings: z.array(z.string().max(300)).max(20).default([]),
+  unableToScore: z.string().trim().min(8).max(400).optional(),
+  sampleObservation: z.string().trim().min(1).max(500).optional(),
   error: z.object({ code: z.string().max(80), message: z.string().max(500) }).optional(),
 })
 
 /** 单次证据写入（mock-inject / Analyzer 结果落库） */
 export const evidenceCreateSchema = z.object({
   learnerId: z.string().min(1).max(64),
-  source: z.enum(['questionnaire', 'handwriting', 'speech', 'motion', 'interaction']),
+  source: z.enum([
+    'questionnaire',
+    'handwriting',
+    'speech',
+    'motion',
+    'interaction',
+    'multimodal',
+  ]),
   dimensionKey: dimensionKeySchema,
   score: z.number().min(1).max(5),
   confidence: z.number().min(0).max(1).default(0.5),
@@ -480,7 +596,7 @@ export const fusionOverrideSchema = z.object({
   fusionId: z.string().min(1).max(64),
   dimensionKey: dimensionKeySchema,
   score: z.number().min(1).max(5),
-  reason: z.string().max(1000).default(''),
+  reason: z.string().trim().min(1).max(1000),
 })
 
 export const evidenceListQuery = z.object({

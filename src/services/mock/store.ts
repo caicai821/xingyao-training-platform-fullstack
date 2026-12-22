@@ -1,5 +1,6 @@
 import type { MockDatabase } from '@/types'
-import { seedDatabase } from './seed'
+import { FUSION_ALGORITHM_VERSION } from '@/lib/constants'
+import { seedDatabase, seededAssessmentIds, seededProfileIds } from './seed'
 
 const DB_KEY = 'qicheng_demo_db_v1'
 
@@ -14,8 +15,20 @@ function normalizeDb(raw: unknown): MockDatabase {
     raw && typeof raw === 'object' ? (raw as Partial<MockDatabase>) : {}
   return {
     learners: source.learners ?? [],
-    assessments: source.assessments ?? [],
-    profiles: source.profiles ?? [],
+    assessments: (source.assessments ?? []).map((item) => seededAssessmentIds.has(item.id)
+      ? { ...item, isDemo: true }
+      : item),
+    profiles: (source.profiles ?? []).map((item) =>
+      seededProfileIds.has(item.id) && item.isDemo && item.fusionSnapshot?.algorithmVersion !== FUSION_ALGORITHM_VERSION ? {
+        ...item,
+        summary: '',
+        dimensionInsights: {},
+        strengths: [],
+        developmentAreas: [],
+        recommendations: [],
+        observationSnapshot: '',
+      } : item,
+    ),
     goals: source.goals ?? [],
     scripts: source.scripts ?? [],
     tasks: source.tasks ?? [],

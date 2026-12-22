@@ -21,10 +21,12 @@ import {
 } from '@/components/ui'
 import { Badge } from '@/components/ui/feedback'
 import { SourceTypeBadge } from '@/components/domain/StatusBadges'
-import { ScenePreview } from '@/components/domain/ScenePreview'
+import { SceneAssetPreview } from '@/components/scenes/SceneAssetPreview'
 import { SOURCE_TYPE_LABELS, TASK_STATUS_LABELS } from '@/lib/constants'
 import { cn, formatDate, relativeTime } from '@/lib/utils'
 import type { SceneSourceType, SceneTaskStatus } from '@/types'
+
+type AssetSourceFilter = 'all' | 'import' | SceneSourceType
 
 export default function AssetsPage() {
   const navigate = useNavigate()
@@ -32,7 +34,7 @@ export default function AssetsPage() {
   const [query, setQuery] = useState('')
   const [learnerFilter, setLearnerFilter] = useState('all')
   const [goalFilter, setGoalFilter] = useState('all')
-  const [sourceFilter, setSourceFilter] = useState<'all' | SceneSourceType>('all')
+  const [sourceFilter, setSourceFilter] = useState<AssetSourceFilter>('all')
   const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | SceneTaskStatus>('all')
   const [dateFilter, setDateFilter] = useState('all')
   const [view, setView] = useState<'grid' | 'table'>('grid')
@@ -40,6 +42,7 @@ export default function AssetsPage() {
 
   const learnerMap = useLearnerMap()
   const goalMap = useGoalMap()
+  const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
   const pageSize = view === 'grid' ? 9 : 10
 
   const rows = useMemo(() => {
@@ -49,11 +52,13 @@ export default function AssetsPage() {
     return assets
       .filter((asset) => (learnerFilter === 'all' ? true : asset.learnerId === learnerFilter))
       .filter((asset) => (goalFilter === 'all' ? true : asset.trainingGoalId === goalFilter))
-      .filter((asset) => (sourceFilter === 'all' ? true : asset.sourceType === sourceFilter))
+      .filter((asset) => {
+        const source = tasksById.get(asset.taskId)?.result?.roamPreview ? 'import' : asset.sourceType
+        return sourceFilter === 'all' || source === sourceFilter
+      })
       .filter((asset) => {
         if (taskStatusFilter === 'all') return true
-        const task = tasks.find((item) => item.id === asset.taskId)
-        return task?.status === taskStatusFilter
+        return tasksById.get(asset.taskId)?.status === taskStatusFilter
       })
       .filter((asset) => (limit ? Date.now() - new Date(asset.createdAt).getTime() <= limit : true))
       .filter((asset) => {
@@ -65,7 +70,7 @@ export default function AssetsPage() {
         )
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-  }, [assets, dateFilter, goalFilter, learnerFilter, query, sourceFilter, taskStatusFilter, tasks])
+  }, [assets, dateFilter, goalFilter, learnerFilter, query, sourceFilter, taskStatusFilter, tasksById])
 
   const paged = rows.slice((page - 1) * pageSize, page * pageSize)
 
@@ -79,7 +84,7 @@ export default function AssetsPage() {
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
       <PageHeader
         title="场景资产库"
-        description="统一管理已生成的 3D 场景，可查看关联脚本、原始输入与生成任务，并继续发起新的生成请求。"
+        description="管理导入和生成的 3D 场景，打开资产查看场景预览和来源。"
         actions={
           <>
             <Link to="/scenes/tasks">
@@ -94,7 +99,7 @@ export default function AssetsPage() {
 
       <StatStrip
         items={[
-          { label: '场景资产', value: assets.length, hint: '已完成生成' },
+          { label: '场景资产', value: assets.length, hint: '可查看场景' },
           { label: '脚本关联资产', value: scriptAssets, hint: '由脚本生成' },
           { label: '近 30 天新增', value: recentAssets, hint: '最近归档' },
         ]}
@@ -148,13 +153,14 @@ export default function AssetsPage() {
               <Select
                 value={sourceFilter}
                 onChange={(event) => {
-                  setSourceFilter(event.target.value as 'all' | SceneSourceType)
+                  setSourceFilter(event.target.value as AssetSourceFilter)
                   resetPage()
                 }}
                 className="w-28"
                 aria-label="按来源筛选"
               >
                 <option value="all">全部来源</option>
+                <option value="import">本地导入</option>
                 {Object.entries(SOURCE_TYPE_LABELS).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -264,7 +270,8 @@ export default function AssetsPage() {
               {paged.map((asset) => {
                 const learner = asset.learnerId ? learnerMap.get(asset.learnerId) : undefined
                 const goal = asset.trainingGoalId ? goalMap.get(asset.trainingGoalId) : undefined
-                const task = tasks.find((item) => item.id === asset.taskId)
+                const task = tasksById.get(asset.taskId)
+                const imported = Boolean(task?.result?.roamPreview)
                 return (
                   <Link
                     key={asset.id}
@@ -272,11 +279,9 @@ export default function AssetsPage() {
                     className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-white transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card card-tactile"
                   >
                     <div className="relative">
-                      <ScenePreview
-                        seed={asset.previewSeed}
-                        sceneType={asset.sceneType}
-                        colorKey={asset.taskId}
-                        showWatermark={false}
+                      <SceneAssetPreview
+                        asset={asset}
+                        task={task}
                         className="aspect-[16/10] w-full"
                       />
                       {asset.representation === '3dgs' && (
@@ -308,13 +313,13 @@ export default function AssetsPage() {
                       <div className="mt-auto pt-3">
                         <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5 text-caption text-ink-400">
                           <span className="truncate">
-                            {learner ? learner.name : '未关联学员'}
+                            {imported ? '自由漫游' : learner?.name ?? '未关联学员'}
                             {goal ? ` · ${goal.category}` : ''}
                           </span>
                           <span className="shrink-0">{relativeTime(asset.createdAt)}</span>
                         </div>
                       </div>
-                      {task && (
+                      {task && !imported && (
                         <p className="mt-1 text-caption text-ink-300">
                           来源任务 {task.code} · {SOURCE_TYPE_LABELS[asset.sourceType]}
                         </p>
@@ -335,22 +340,21 @@ export default function AssetsPage() {
                 <TH>关联学员</TH>
                 <TH>训练目标</TH>
                 <TH>输入来源</TH>
-                <TH>生成时间</TH>
+                <TH>创建时间</TH>
                 <TH className="text-right">操作</TH>
               </THead>
               <TBody>
                 {paged.map((asset) => {
                   const learner = asset.learnerId ? learnerMap.get(asset.learnerId) : undefined
                   const goal = asset.trainingGoalId ? goalMap.get(asset.trainingGoalId) : undefined
+                  const task = tasksById.get(asset.taskId)
                   return (
                     <TR key={asset.id} onClick={() => navigate(`/assets/${asset.id}`)}>
                       <TD>
                         <div className="flex items-center gap-2.5">
-                          <ScenePreview
-                            seed={asset.previewSeed}
-                            sceneType={asset.sceneType}
-                            colorKey={asset.taskId}
-                            showWatermark={false}
+                          <SceneAssetPreview
+                            asset={asset}
+                            task={task}
                             className="size-10 shrink-0 rounded-md"
                           />
                           <div className="min-w-0">
@@ -369,7 +373,9 @@ export default function AssetsPage() {
                         </p>
                       </TD>
                       <TD>
-                        <SourceTypeBadge sourceType={asset.sourceType} />
+                        {task?.result?.roamPreview
+                          ? <Badge tone="neutral">本地导入</Badge>
+                          : <SourceTypeBadge sourceType={asset.sourceType} />}
                       </TD>
                       <TD>{formatDate(asset.createdAt)}</TD>
                       <TD>

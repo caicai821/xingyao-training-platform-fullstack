@@ -20,6 +20,7 @@ import { Button, ConfirmDialog } from '@/components/ui'
 import { PhotorealStage } from '@/components/training/PhotorealStage'
 import { TrainingHUD } from '@/components/training/TrainingHUD'
 import { TherapistBar } from '@/components/training/TherapistBar'
+import { isSceneOnlyScript } from '@/lib/selectors'
 import { compileTrainingPlan } from '@/training/compilePlan'
 import { compileClassroomRequestHelpPlan } from '@/training/plans/classroom-request-help'
 import { createDemoScript, DEMO_LEARNER_NAME, DEMO_PANORAMA_URL } from '@/training/demo'
@@ -109,6 +110,9 @@ export default function TrainingPlayerPage() {
         return { errorTitle: '未找到场景资产', title: '训练', representation: 'panorama', sourceLabel: '—' }
       }
       const script = asset.scriptId ? scripts.find((item) => item.id === asset.scriptId) : undefined
+      if (isSceneOnlyScript(script)) {
+        return { errorTitle: '该场景可在资产库预览', title: asset.name, representation: 'panorama', sourceLabel: '3D 场景' }
+      }
       const learnerId = asset.learnerId ?? script?.learnerId
       const learner = learnerId ? learners.find((item) => item.id === learnerId) : undefined
       const representation = asset.representation ?? 'panorama'
@@ -138,7 +142,7 @@ export default function TrainingPlayerPage() {
           representation,
           environmentUrl,
           taskId: asset.taskId,
-          sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+          sourceLabel: representation === '3dgs' ? '3DGS 场景' : 'AI 生成场景',
         }
       }
       if (!script) {
@@ -150,7 +154,7 @@ export default function TrainingPlayerPage() {
           representation,
           environmentUrl,
           taskId: asset.taskId,
-          sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+          sourceLabel: representation === '3dgs' ? '3DGS 场景' : 'AI 生成场景',
         }
       }
       if (!learner) {
@@ -163,7 +167,7 @@ export default function TrainingPlayerPage() {
           representation,
           environmentUrl,
           taskId: asset.taskId,
-          sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+          sourceLabel: representation === '3dgs' ? '3DGS 场景' : 'AI 生成场景',
         }
       }
       return {
@@ -176,7 +180,7 @@ export default function TrainingPlayerPage() {
         representation,
         environmentUrl,
         taskId: asset.taskId,
-        sourceLabel: representation === '3dgs' ? '实景重建' : 'AI 生成场景',
+        sourceLabel: representation === '3dgs' ? '3DGS 场景' : 'AI 生成场景',
         isDemo: asset.isDemo,
       }
     }
@@ -184,19 +188,22 @@ export default function TrainingPlayerPage() {
     if (packageId) {
       const pkg = getLocalPackage(packageId)
       if (!pkg) {
-        return { errorTitle: '未找到本地场景包', title: '训练', representation: '3dgs', sourceLabel: '实景重建' }
+        return { errorTitle: '未找到本地场景包', title: '训练', representation: '3dgs', sourceLabel: '3DGS 场景' }
       }
       const script = pkg.scriptId ? scripts.find((item) => item.id === pkg.scriptId) : undefined
+      if (isSceneOnlyScript(script)) {
+        return { errorTitle: '该场景包需要关联含训练步骤的脚本', title: pkg.name, representation: '3dgs', sourceLabel: '3D 场景' }
+      }
       const learnerId = pkg.learnerId ?? script?.learnerId
       const learner = learnerId ? learners.find((item) => item.id === learnerId) : undefined
       if (!script) {
         return {
           errorTitle: '该场景包还没有关联训练脚本',
-          errorDetail: '请回到实景重建页关联一个已确认脚本。',
+          errorDetail: '当前本地场景包缺少已确认脚本，请打开一个已关联脚本的场景。',
           title: pkg.name,
           representation: '3dgs',
           environmentUrl: localPackageUrl(pkg, pkg.splatFile),
-          sourceLabel: '实景重建',
+          sourceLabel: '3DGS 场景',
         }
       }
       if (!learner) {
@@ -207,7 +214,7 @@ export default function TrainingPlayerPage() {
           script,
           representation: '3dgs',
           environmentUrl: localPackageUrl(pkg, pkg.splatFile),
-          sourceLabel: '实景重建',
+          sourceLabel: '3DGS 场景',
         }
       }
       const compiledPlan = compileTrainingPlan({
@@ -233,7 +240,7 @@ export default function TrainingPlayerPage() {
         representation: '3dgs',
         environmentUrl: localPackageUrl(pkg, pkg.splatFile),
         actorUrl: pkg.actorFile ? localPackageUrl(pkg, pkg.actorFile) : undefined,
-        sourceLabel: '实景重建',
+        sourceLabel: '3DGS 场景',
       }
     }
 
@@ -253,7 +260,7 @@ export default function TrainingPlayerPage() {
   const [sessionSummary, setSessionSummary] = useState<TrainingSessionSummary | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
-  const [submitted, setSubmitted] = useState(false)
+  const [submitStatus, setSubmitStatus] = useState('')
   const [confirmEndOpen, setConfirmEndOpen] = useState(false)
 
   // 纯观察场景不播放语音，也不展示对话提示。
@@ -303,7 +310,7 @@ export default function TrainingPlayerPage() {
       if (resolved.isDemo) {
         setSubmitting(false)
         setSubmitError('')
-        setSubmitted(true)
+        setSubmitStatus('已结束演示')
         toast({
           title: '演示会话已结束',
           description: 'AI 全景演示不写入画像；真实训练会话才会产生画像反馈。',
@@ -313,18 +320,19 @@ export default function TrainingPlayerPage() {
       setSubmitting(true)
       setSubmitError('')
       try {
-        await services.evidence.submitInteraction(
+        const evidence = await services.evidence.submitInteraction(
           buildInteractionInput(summary, resolved.plan, resolved.taskId),
         )
-        setSubmitted(true)
+        const title = evidence.profileFeedbackId ? '训练观察已计入画像' : '训练记录已保存'
+        setSubmitStatus(title)
         await refreshAll(true)
         toast({
-          title: '训练记录已写入画像',
-          description: '已完成提示等级、独立完成率和观察点的汇总。',
+          title,
+          description: evidence.profileFeedbackId ? undefined : '这次训练没有可用于画像评分的观察。',
         })
       } catch (cause) {
         setSubmitError(errorMessage(cause))
-        setSubmitted(false)
+        setSubmitStatus('')
       } finally {
         setSubmitting(false)
       }
@@ -375,7 +383,7 @@ export default function TrainingPlayerPage() {
     setNote('')
     setSessionSummary(null)
     setSubmitError('')
-    setSubmitted(false)
+    setSubmitStatus('')
     setPhase('running')
   }, [])
 
@@ -651,13 +659,13 @@ export default function TrainingPlayerPage() {
               {submitting && (
                 <span className="inline-flex items-center gap-1.5 text-white/50">
                   <Loader2 className="size-3.5 animate-spin" />
-                  正在写入画像…
+                  正在保存训练记录…
                 </span>
               )}
-              {submitted && (
+              {submitStatus && (
                 <span className="inline-flex items-center gap-1.5 text-success-300">
                   <CheckCircle2 className="size-3.5" />
-                  {resolved.isDemo ? '演示完成 · 未写入画像' : '已写入画像反馈'}
+                  {submitStatus}
                 </span>
               )}
               {submitError && (
@@ -683,7 +691,7 @@ export default function TrainingPlayerPage() {
                 </Link>
               ) : (
                 <Link to={resolved.learnerId ? `/profiles/${resolved.learnerId}` : '/profiles'}>
-                  <Button className="bg-brand-600 text-white hover:bg-brand-700">查看画像更新</Button>
+                  <Button className="bg-brand-600 text-white hover:bg-brand-700">查看能力画像</Button>
                 </Link>
               )}
               <Button
@@ -694,15 +702,7 @@ export default function TrainingPlayerPage() {
               >
                 再练一次
               </Button>
-              {resolved.isDemo ? (
-                <Button
-                  variant="ghost"
-                  className="text-white/55 hover:bg-white/10 hover:text-white"
-                  onClick={() => navigate('/scenes/capture')}
-                >
-                  去实景重建
-                </Button>
-              ) : (
+              {!resolved.isDemo && (
                 <Link to={resolved.script ? `/scripts/${resolved.script.id}` : '/scripts'}>
                   <Button variant="ghost" className="text-white/55 hover:bg-white/10 hover:text-white">
                     返回脚本

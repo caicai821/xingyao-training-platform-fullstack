@@ -35,7 +35,7 @@ import {
 } from '@/components/domain/StatusBadges'
 import { RadarChart, TrendChart } from '@/components/charts'
 import { ABILITY_DIMENSIONS, GOAL_PRIORITY_LABELS } from '@/lib/constants'
-import { fusionRadarData } from '@/lib/fusion'
+import { currentProfileFusion, fusionRadarData } from '@/lib/fusion'
 import {
   assessmentAverage,
   assessmentTrend,
@@ -81,6 +81,7 @@ export default function LearnerDetailPage() {
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
   const latestAssessment = latestAssessmentFor(assessments, learner.id)
   const latestProfile = latestProfileFor(profiles, learner.id)
+  const fusion = currentProfileFusion(latestProfile)
   const learnerGoals = goals
     .filter((goal) => goal.learnerId === learner.id)
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
@@ -208,13 +209,13 @@ export default function LearnerDetailPage() {
                       </div>
                       <p className="text-label leading-7 text-ink-600">{latestProfile.summary}</p>
 
-                      {(latestProfile.fusionSnapshot || latestAssessment) && (
+                      {(fusion || latestAssessment) && (
                         <div className="rounded-xl border border-line bg-ink-50/30 p-4">
                           <p className="mb-1 text-xs font-medium text-ink-700">能力维度概览</p>
                           <RadarChart
                             data={
-                              latestProfile.fusionSnapshot
-                                ? fusionRadarData(latestProfile.fusionSnapshot)
+                              fusion
+                                ? fusionRadarData(fusion)
                                 : latestAssessment
                                   ? radarData(latestAssessment.scores)
                                   : []
@@ -352,7 +353,7 @@ export default function LearnerDetailPage() {
                               <ScriptStatusBadge status={script.status} />
                             </span>
                             <span className="mt-0.5 block text-caption text-ink-400">
-                              {script.code} · v{script.version} · {script.steps.length} 个步骤 ·
+                              {script.code} · {script.source === 'profile' ? '按能力画像生成' : script.source === 'goal' ? '按训练目标生成' : `v${script.version} · ${script.steps.length} 个步骤`} ·
                               更新于 {relativeTime(script.updatedAt)}
                             </span>
                           </span>

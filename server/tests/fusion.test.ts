@@ -1,3 +1,5 @@
+import { isCurrentProfileEvidence } from '../src/config/profileBasis.js'
+import { describeProfileScoreChanges } from '../src/config/sampleEvidenceText.js'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +14,7 @@ import {
 import {
   FUSION_ALGORITHM_VERSION,
   FUSION_DIMENSION_KEYS,
+  DIMENSION_SOURCE_WEIGHTS,
   LEGACY_DIMENSION_KEYS,
   SCENE_ELEMENT_VOCAB,
   type FusionDimensionKey,
@@ -82,6 +85,21 @@ function dimension(result: ReturnType<typeof fuseScores>, key: FusionDimensionKe
   return found
 }
 
+describe('画像更新文案', () => {
+  it('说清分数调整、新增和暂缺，首次有分或分数相同也给出对应说明', () => {
+    const before = fuseScores({ communication: 3.2, attention: 4 }, [], options).dimensions
+    const after = fuseScores({ communication: 3.6, learning: 4 }, [], options).dimensions
+
+    expect(describeProfileScoreChanges(before, after)).toBe([
+      '分数变化 语言沟通 3.2 → 3.6',
+      '新增评分 学习参与 4.0',
+      '暂缺评分 注意力',
+    ].join('\n'))
+    expect(describeProfileScoreChanges(before, before)).toBe('各维度的分数和上次相同。')
+    expect(describeProfileScoreChanges(undefined, after)).toBe('这版画像有 2 个维度的评分。')
+  })
+})
+
 describe('fuseScores（确定性融合评分）', () => {
   it('同一固定输入多次运行得到完全一致的结果', () => {
     const first = fuseScores(manual, rows, options)
@@ -99,7 +117,7 @@ describe('fuseScores（确定性融合评分）', () => {
     expect(fuseScores(manual, rows, { now, tauDays: 30 }).configHash).not.toBe(first.configHash)
   })
 
-  it('完全缺证据的维度 insufficient=true、confidence=0 且退回中性分', () => {
+  it('完全缺证据的维度与综合分不返回数值', () => {
     const result = fuseScores({}, [], { now })
 
     expect(result.evidenceCount).toBe(0)
@@ -111,8 +129,33 @@ describe('fuseScores（确定性融合评分）', () => {
       expect(item.coverage).toBe(0)
       expect(item.evidenceRefs).toEqual([])
     }
-    expect(result.dimensions.every((item) => item.score === 3)).toBe(true)
-    expect(result.overallScore).toBe(3)
+    expect(result.dimensions.every((item) => item.score === null && item.baseScore === null)).toBe(true)
+    expect(result.overallScore).toBeNull()
+    expect(result.legacyOverallScore).toBeNull()
+  })
+
+  it('无归属维度、零置信度、无依据校正都不产生评分', () => {
+    const result = fuseScores({}, [
+      { source: 'interaction', score: 4, confidence: 0.8 },
+      { source: 'speech', dimensionKey: 'communication', score: 4, confidence: 0 },
+      { source: 'handwriting', dimensionKey: 'attention', score: 4, confidence: 0.8 },
+    ], { now, overrides: { learning: 5 } })
+    expect(result.dimensions.every((item) => item.score === null)).toBe(true)
+    expect(result.overallScore).toBeNull()
+  })
+
+  it('排除种子问卷及缺少样本来源的自动评分', () => {
+    const item = {
+      source: 'questionnaire', score: 4, confidence: 0.7, generatedBy: 'mock',
+      features: { resultId: 'psych-1', mode: 'quick', percent: 25 },
+    }
+    expect(isCurrentProfileEvidence(item)).toBe(true)
+    expect(isCurrentProfileEvidence({ ...item, generatedBy: 'provider' })).toBe(false)
+    expect(isCurrentProfileEvidence({ ...item, score: 5 })).toBe(false)
+    expect(isCurrentProfileEvidence({
+      ...item, source: 'speech', generatedBy: 'api', summary: '观察内容',
+      features: { profileBasisVersion: 'research-v1' },
+    })).toBe(false)
   })
 
   it('多源高置信度冲突时标记 conflict，并向人工分收缩', () => {
@@ -125,7 +168,7 @@ describe('fuseScores（确定性融合评分）', () => {
         evidenceId: 'low',
       },
       {
-        source: 'interaction',
+        source: 'motion',
         dimensionKey: 'communication',
         score: 5,
         confidence: 0.9,
@@ -145,6 +188,29 @@ describe('fuseScores（确定性融合评分）', () => {
     expect(raw.score).not.toBe(3)
   })
 
+  it('联合样本沿用实际参与的模态权重，屏蔽纯转写的同伴游戏分', () => {
+    const result = fuseScores({}, [
+      {
+        source: 'speech', dimensionKey: 'peerPlay', score: 5, confidence: 0.8,
+        evidenceId: 'unobserved',
+      },
+      {
+        source: 'multimodal', dimensionKey: 'cognition', score: 1, confidence: 0.8,
+        features: { handwritingScore: 5, handwritingConfidence: 0.8, speechScore: 1, speechConfidence: 0.8 },
+        evidenceId: 'joint',
+      },
+      {
+        source: 'questionnaire', dimensionKey: 'cognition', score: 1, confidence: 0.8,
+        evidenceId: 'questionnaire',
+      },
+    ], { now })
+    expect(DIMENSION_SOURCE_WEIGHTS.cognition.handwriting).toBe(1)
+    expect(DIMENSION_SOURCE_WEIGHTS.cognition.speech).toBe(0.6)
+    expect(DIMENSION_SOURCE_WEIGHTS.cognition.questionnaire).toBe(0.3)
+    expect(dimension(result, 'peerPlay').score).toBeNull()
+    expect(dimension(result, 'cognition').score).toBe(2.9)
+  })
+
   it('override 生效：只改最终 score，保留 baseScore 与其它维度', () => {
     const base = fuseScores(manual, rows, options)
     const overridden = fuseScores(manual, rows, {
@@ -162,15 +228,13 @@ describe('fuseScores（确定性融合评分）', () => {
     for (const key of FUSION_DIMENSION_KEYS.filter((item) => item !== 'communication')) {
       expect(dimension(overridden, key).score).toBe(dimension(base, key).score)
     }
+    const observed = overridden.dimensions.filter((item) => !item.insufficient)
     expect(overridden.overallScore).toBe(
-      round1(
-        overridden.dimensions.reduce((sum, item) => sum + item.score, 0) /
-          overridden.dimensions.length,
-      ),
+      round1(observed.reduce((sum, item) => sum + item.score, 0) / observed.length),
     )
   })
 
-  it('legacyOverallScore 与旧 8 维均值口径一致，overallScore 为 12 维均值', () => {
+  it('综合分只统计有证据的维度', () => {
     const legacyManual: Partial<Record<FusionDimensionKey, number>> = {
       communication: 1,
       social: 2,
@@ -201,9 +265,7 @@ describe('fuseScores（确定性融合评分）', () => {
     expect(result.legacyOverallScore).toBe(
       round1(legacyScores.reduce((sum, value) => sum + value, 0) / legacyScores.length),
     )
-    expect(result.overallScore).toBe(
-      round1(result.dimensions.reduce((sum, item) => sum + item.score, 0) / 12),
-    )
+    expect(result.overallScore).toBe(result.legacyOverallScore)
     // 新增 4 维缺证据时标记 insufficient，但不进入旧 8 维口径
     const extra = result.dimensions.filter((item) => !LEGACY_DIMENSION_KEYS.includes(item.key))
     expect(extra).toHaveLength(4)

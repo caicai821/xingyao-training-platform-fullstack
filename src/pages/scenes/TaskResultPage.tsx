@@ -11,6 +11,7 @@ import {
   Target,
   UserRound,
 } from 'lucide-react'
+import { isSceneOnlyScript } from '@/lib/selectors'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -78,6 +79,7 @@ export default function TaskResultPage() {
   const learner = task.learnerId ? learners.find((item) => item.id === task.learnerId) : undefined
   const goal = task.trainingGoalId ? goals.find((item) => item.id === task.trainingGoalId) : undefined
   const script = task.scriptId ? scripts.find((item) => item.id === task.scriptId) : undefined
+  const sceneOnly = isSceneOnlyScript(script)
   const asset = task.assetId ? assets.find((item) => item.id === task.assetId) : undefined
 
   const previewReference =
@@ -121,17 +123,17 @@ export default function TaskResultPage() {
                 <Button icon={<ImageIcon />}>查看场景资产</Button>
               </Link>
             )}
-            {asset?.planJson && script ? (
+            {!sceneOnly && asset && (asset.planJson && script ? (
               <Link to={`/training/asset/${asset.id}`}>
                 <Button icon={<Play />}>开始训练</Button>
               </Link>
-            ) : asset ? (
+            ) : (
               <Link to={`/assets/${asset.id}`}>
                 <Button variant="outline" icon={<ListChecks />}>
                   编排为训练场景
                 </Button>
               </Link>
-            ) : null}
+            ))}
           </>
         }
       />
@@ -199,12 +201,14 @@ export default function TaskResultPage() {
           </Card>
 
           <SectionCard title="输入内容摘要" description="生成该场景时提交的主要描述与配置。">
-            <div>
-              <p className="text-caption text-ink-400">场景描述</p>
-              <p className="mt-1 whitespace-pre-wrap rounded-lg bg-ink-50/70 p-3 text-label leading-6 text-ink-600">
-                {task.prompt}
-              </p>
-            </div>
+            {task.sourceType !== 'script' && (
+              <div>
+                <p className="text-caption text-ink-400">场景描述</p>
+                <p className="mt-1 whitespace-pre-wrap rounded-lg bg-ink-50/70 p-3 text-label leading-6 text-ink-600">
+                  {task.prompt}
+                </p>
+              </div>
+            )}
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
               {[
                 ['场景类型', task.sceneConfig.sceneType],

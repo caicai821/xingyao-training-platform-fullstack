@@ -1,4 +1,7 @@
+import type { GoalSceneOptions } from '../../server/src/config/goalSceneOptions'
 import type { SceneRepresentation, SceneTrainingPlan } from './training'
+import type { MonthlyDimensionInsights } from '../../server/src/config/monthlyDimensionInsights'
+import type { SceneRoamPreview } from '../../server/src/schemas/sceneLibrary'
 
 export type AbilityDimensionKey =
   | 'communication'
@@ -51,6 +54,7 @@ export interface AbilityAssessment {
   learnerId: string
   createdAt: string
   author: string
+  isDemo?: boolean
   scores: AbilityScores
   generalNotes: string
 }
@@ -68,7 +72,8 @@ export interface AbilityProfile {
   strengths: string[]
   developmentAreas: string[]
   recommendations: string[]
-  dimensionInsights: Record<AbilityDimensionKey, string>
+  dimensionInsights: Partial<Record<FusionDimensionKey, string>>
+  monthlyDimensionInsights?: MonthlyDimensionInsights
   observationSnapshot: string
   generatedBy: 'mock' | 'api'
   isDemo: boolean
@@ -97,6 +102,7 @@ export interface TrainingGoal {
   description: string
   successCriteria: string
   relatedDimensions: FusionDimensionKey[]
+  sceneOptions?: GoalSceneOptions
   priority: GoalPriority
   status: GoalStatus
   targetDate?: string
@@ -142,11 +148,19 @@ export interface ScriptVersion {
   note: string
 }
 
+export type ScriptSourceDetails =
+  | (Pick<TrainingGoal, 'title' | 'category' | 'description' | 'successCriteria' | 'relatedDimensions' | 'sceneOptions'> & { kind: 'goal' })
+  | { kind: 'profile'; descriptions: { name: string; text: string }[] }
+
 export interface TrainingScript {
   id: string
   code: string
   learnerId: string
-  goalId: string
+  goalId?: string
+  source?: 'legacy' | 'goal' | 'profile'
+  sourceDetails?: ScriptSourceDetails
+  profileWindowStart?: string
+  profileWindowEnd?: string
   name: string
   objective: string
   scenarioSummary: string
@@ -168,7 +182,12 @@ export interface TrainingScript {
   profileFusionId?: string
 }
 
+export type PromptScriptGenerationInput =
+  | { source: 'goal'; learnerId: string; goalId: string }
+  | { source: 'profile'; learnerId: string }
+
 export interface ScriptGenerationInput {
+  source?: undefined
   learnerId: string
   goalId: string
   goalTitle: string
@@ -187,6 +206,7 @@ export type SceneTaskStatus =
   | 'generating'
   | 'succeeded'
   | 'failed'
+  | 'cancelled'
 
 export interface ImageReference {
   id: string
@@ -210,13 +230,13 @@ export interface SceneConfig {
 export interface SceneGenerationInput {
   sourceType: SceneSourceType
   sceneName: string
-  scenePurpose: string
-  prompt: string
+  scenePurpose?: string
+  prompt?: string
   learnerId?: string
   trainingGoalId?: string
   scriptId?: string
   imageReferences?: ImageReference[]
-  sceneConfig: SceneConfig
+  sceneConfig?: SceneConfig
 }
 
 export interface SceneTaskResult {
@@ -226,6 +246,7 @@ export interface SceneTaskResult {
   sceneFileUrl?: string
   modelUrl?: string
   sceneUrl?: string
+  roamPreview?: SceneRoamPreview
   notes: string
   isDemo: boolean
 }
@@ -236,7 +257,7 @@ export interface SceneTask {
   sourceType: SceneSourceType
   sceneName: string
   scenePurpose: string
-  prompt: string
+  prompt?: string
   learnerId?: string
   trainingGoalId?: string
   scriptId?: string
@@ -250,6 +271,7 @@ export interface SceneTask {
   completedAt?: string
   result?: SceneTaskResult
   error?: { code: string; message: string }
+  notice?: { code: string; message: string }
   assetId?: string
   providerMode?: 'mock' | 'real'
   isDemo: boolean
@@ -354,13 +376,26 @@ export type EvidenceSource =
   | 'speech'
   | 'motion'
   | 'interaction'
+  | 'multimodal'
 
-export type AnalyzerKind = 'handwriting' | 'speech' | 'motion' | 'interaction'
+export type AnalyzerKind = 'handwriting' | 'speech' | 'motion' | 'interaction' | 'multimodal'
 export type ObservationKind =
   | 'handwriting_image'
   | 'speech_audio'
   | 'motion_video'
   | 'interaction_log'
+  | 'multimodal_sample'
+
+/** 联合样本可携带的媒体模态（不含交互记录）。 */
+export type MultimodalAssetKind = 'handwriting_image' | 'speech_audio' | 'motion_video'
+
+export interface SampleAsset {
+  fileId: string
+  kind: MultimodalAssetKind
+  fileName?: string
+  mimeType?: string
+  size?: number
+}
 
 export interface ObservationScore {
   key: string
@@ -376,8 +411,9 @@ export interface ObservationSample {
   assessmentId?: string
   fileId?: string
   fileName?: string
+  assets?: SampleAsset[]
   kind: ObservationKind
-  status: 'pending' | 'analyzing' | 'succeeded' | 'failed'
+  status: 'pending' | 'analyzing' | 'succeeded' | 'failed' | 'expired'
   analyzerMode: 'mock' | 'real' | 'http' | 'llm'
   analyzerId: string
   analyzerVersion: string
@@ -403,15 +439,15 @@ export interface AbilityEvidence {
   weight: number
   features: Record<string, unknown>
   summary: string
-  generatedBy: 'mock' | 'api'
+  generatedBy: 'mock' | 'api' | 'device' | 'provider'
   status: 'active' | 'superseded' | 'void'
   createdAt: string
 }
 
 export interface FusionDimensionScore {
   key: FusionDimensionKey
-  score: number
-  baseScore: number
+  score: number | null
+  baseScore: number | null
   confidence: number
   coverage: number
   insufficient: boolean
@@ -425,8 +461,8 @@ export interface AssessmentFusion {
   learnerId: string
   assessmentId?: string
   dimensions: FusionDimensionScore[]
-  overallScore: number
-  legacyOverallScore: number
+  overallScore: number | null
+  legacyOverallScore: number | null
   algorithmVersion: string
   configHash: string
   trigger: string

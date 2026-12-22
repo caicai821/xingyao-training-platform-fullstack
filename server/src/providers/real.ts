@@ -7,6 +7,7 @@ import {
   providerInvalidResponse,
   providerNotConfigured,
   providerTimeout,
+  type ErrorCode,
 } from '../utils/errors.js'
 import type {
   GeneratedProfileContent,
@@ -59,7 +60,7 @@ const httpUrlSchema = z
   .refine((value) => /^https?:\/\//i.test(value), '必须为 http(s) 地址')
 
 const scenePollSchema = z.object({
-  status: z.enum(['pending', 'queued', 'generating', 'succeeded', 'failed']),
+  status: z.enum(['pending', 'queued', 'generating', 'succeeded', 'failed', 'cancelled']),
   progress: z.number().min(0).max(100).optional(),
   result: z
     .object({
@@ -80,6 +81,7 @@ async function callProvider(
   serviceName: string,
   path: string,
   init: RequestInit,
+  sceneRequest = false,
 ): Promise<unknown> {
   if (provider.mode !== 'real') {
     throw providerNotConfigured(serviceName)
@@ -91,6 +93,10 @@ async function callProvider(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), provider.timeoutMs)
   const base = provider.url.replace(/\/$/, '')
+  if (sceneRequest && (!/^https?:\/\//i.test(base) || !URL.canParse(base))) {
+    clearTimeout(timer)
+    throw new AppError(502, 'SCENE_ENDPOINT_INVALID', '场景生成服务地址配置无效，请检查服务地址')
+  }
   try {
     const response = await fetch(`${base}${path}`, {
       ...init,
@@ -102,6 +108,29 @@ async function callProvider(
       signal: controller.signal,
     })
     if (!response.ok) {
+      if (sceneRequest) {
+        const status = response.status
+        const problem = (code: ErrorCode, message: string) => new AppError(502, code, message)
+        if (status === 401 || status === 403) {
+          throw problem('SCENE_AUTH_FAILED', '场景生成服务拒绝访问，请检查服务令牌和权限')
+        }
+        if (status === 402) {
+          throw problem('SCENE_QUOTA_EXHAUSTED', '场景生成服务配额不足，请检查账户额度')
+        }
+        if (status === 429) {
+          throw problem('SCENE_RATE_LIMITED', '场景生成服务请求过于频繁，已触发限流')
+        }
+        if (status === 408 || status === 504) throw providerTimeout(serviceName)
+        if ([404, 405, 501].includes(status)) {
+          throw problem('SCENE_ENDPOINT_UNAVAILABLE', init.method === 'GET' && status === 404
+            ? '生成服务找不到该作业，请检查服务地址或重新生成'
+            : `场景生成接口不可用（HTTP ${status}），请检查服务地址和接口版本`)
+        }
+        if (status >= 500) {
+          throw problem('SCENE_SERVICE_UNAVAILABLE', `场景生成服务暂时不可用（HTTP ${status}）`)
+        }
+        throw problem('SCENE_INPUT_REJECTED', `场景生成请求被拒绝（HTTP ${status}），请检查场景描述和参考图`)
+      }
       let detail = `服务返回 HTTP ${response.status}`
       try {
         const body = (await response.json()) as {
@@ -115,12 +144,21 @@ async function callProvider(
       }
       throw providerError(serviceName, detail)
     }
-    return (await response.json()) as unknown
+    if (response.status === 204) return undefined
+    try {
+      return (await response.json()) as unknown
+    } catch (error) {
+      if (sceneRequest && !controller.signal.aborted) throw providerInvalidResponse(serviceName)
+      throw error
+    }
   } catch (error) {
     if (error instanceof AppError) throw error
     if (error instanceof Error && error.name === 'AbortError') {
       // 与 analyzers 一致归类为 504，Runner 退避分类才准确
       throw providerTimeout(serviceName)
+    }
+    if (sceneRequest) {
+      throw new AppError(502, 'SCENE_NETWORK_ERROR', '无法连接场景生成服务，请检查网络与服务运行状态')
     }
     throw providerError(serviceName, error instanceof Error ? error.message : '网络请求失败')
   } finally {
@@ -176,8 +214,18 @@ class RealSceneProvider implements SceneProvider {
       method: 'POST',
       headers: { 'Idempotency-Key': `${request.taskId}:${request.attempt}` },
       body: JSON.stringify(request),
-    })
+    }, true)
     const parsed = sceneSubmitSchema.safeParse(raw)
+    if (!parsed.success) throw providerInvalidResponse('3D 场景生成服务')
+    return parsed.data
+  }
+
+  async cancel(input: { taskId: string; attempt: number }): Promise<{ stopped: boolean }> {
+    const raw = await callProvider(this.config, '3D 场景生成服务', '/jobs', {
+      method: 'DELETE',
+      headers: { 'Idempotency-Key': `${input.taskId}:${input.attempt}` },
+    }, true)
+    const parsed = z.object({ stopped: z.boolean() }).safeParse(raw)
     if (!parsed.success) throw providerInvalidResponse('3D 场景生成服务')
     return parsed.data
   }
@@ -188,12 +236,17 @@ class RealSceneProvider implements SceneProvider {
       '3D 场景生成服务',
       `/jobs/${encodeURIComponent(input.jobId)}`,
       { method: 'GET' },
+      true,
     )
     const parsed = scenePollSchema.safeParse(raw)
     if (!parsed.success) throw providerInvalidResponse('3D 场景生成服务')
 
     const status = parsed.data.status === 'pending' ? 'queued' : parsed.data.status
     const progress = parsed.data.progress ?? (status === 'succeeded' ? 100 : 0)
+
+    if (status === 'cancelled') {
+      return { status: 'failed', progress, error: { code: 'PROVIDER_JOB_CANCELLED', message: '生成服务取消了此作业' } }
+    }
 
     if (status === 'succeeded') {
       const result = parsed.data.result

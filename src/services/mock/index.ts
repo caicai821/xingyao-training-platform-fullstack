@@ -1,3 +1,7 @@
+import { deriveInteractionProfileEvidence } from '../../../server/src/config/interactionProfileEvidence'
+import { matchSceneAssets, sceneConfigSearchDetails, sceneSearchGroups } from '../../../server/src/services/sceneMatching'
+import { isCurrentProfileEvidence, isRecordedScore, PROFILE_BASIS_VERSION, questionnaireRating } from '../../../server/src/config/profileBasis'
+import { describeProfileFusion, describeProfileScoreChanges } from '../../../server/src/config/sampleEvidenceText'
 import type {
   AbilityAssessment,
   AbilityEvidence,
@@ -7,7 +11,6 @@ import type {
   AnalyzerResult,
   AppSettings,
   AssessmentFusion,
-  EvidenceSource,
   FusionDimensionKey,
   FusionDimensionScore,
   FusionOverride,
@@ -19,6 +22,7 @@ import type {
   ObservationKind,
   ObservationSample,
   ProfileFeedback,
+  SampleAsset,
   SceneAsset,
   SceneTask,
   ScriptGenerationInput,
@@ -27,17 +31,22 @@ import type {
   TrainingScript,
 } from '@/types'
 import {
-  ABILITY_DIMENSIONS,
   DIMENSION_SOURCE_WEIGHTS,
+  FUSION_ALGORITHM_VERSION,
   FUSION_DIMENSIONS,
   LEGACY_DIMENSION_KEYS,
-  OBSERVATION_TO_DIMENSION,
   SOURCE_TYPE_LABELS,
 } from '@/lib/constants'
-import { fuseScores, round1 } from '@/lib/fusion'
+import { currentProfileFusion, fuseScores, round1 } from '@/lib/fusion'
 import type { FusionInputRow } from '@/lib/fusion'
 import { clamp, delay, hashString, truncate, uid } from '@/lib/utils'
-import type { EvidenceService, MediaUploadOptions, TrainingServices } from '../contracts'
+import type {
+  EvidenceService,
+  MediaUploadOptions,
+  MultimodalSampleAssetInput,
+  MultimodalSampleInput,
+  TrainingServices,
+} from '../contracts'
 import { getSettings, resetSettings, saveSettings } from '../settingsStore'
 import { loadDb, resetDb, writeDb } from './store'
 
@@ -84,116 +93,6 @@ function findGoal(db: MockDatabase, id: string): TrainingGoal | null {
   return db.goals.find((item) => item.id === id) ?? null
 }
 
-const dimensionRecommendations: Record<string, string> = {
-  communication: '从 3–5 秒等待与简短句式提示开始，鼓励在熟悉情境中主动表达。',
-  social: '先安排两人一组的结构化互动，再逐步增加同伴数量与轮次。',
-  attention: '减少桌面与背景干扰，将任务拆分为 5–8 分钟的小段。',
-  emotion: '在情绪出现后使用表情卡帮助命名，避免对情绪作对错评价。',
-  adaptation: '活动变化前提前预告，并保留固定的过渡信号与缓冲时间。',
-  dailyLiving: '使用视觉流程卡呈现步骤，并在完成后一起检查结果。',
-  cognition: '将多步指令拆分为单步或两步，并配合具体图示说明。',
-  learning: '优先使用视觉材料与动手活动，并与学员现有兴趣建立联系。',
-}
-
-function scoreSentence(score: number) {
-  if (score >= 5) return '该维度当前表现稳定且主动，可作为训练中的优势资源。'
-  if (score >= 4) return '该维度在多数情境中表现良好，可在此基础上逐步增加难度。'
-  if (score >= 3) return '该维度在提示与结构化支持下基本可以完成。'
-  if (score >= 2) return '该维度目前需要较多提示与支持。'
-  return '该维度目前需要持续支持，建议拆分目标逐步练习。'
-}
-
-function buildProfile(
-  learner: Learner,
-  assessment: AbilityAssessment,
-  extraNotes?: string,
-): AbilityProfile {
-  const entries = ABILITY_DIMENSIONS.map((dimension) => ({
-    ...dimension,
-    entry: assessment.scores[dimension.key],
-  }))
-  const strongest = [...entries].sort((a, b) => b.entry.score - a.entry.score).slice(0, 2)
-  const focus = [...entries].sort((a, b) => a.entry.score - b.entry.score).slice(0, 2)
-
-  const summary = `从本次能力信息与补充观察看，${learner.name}在${strongest[0].name}、${strongest[1].name}方面表现相对稳定，${focus[0].name}、${focus[1].name}仍有进一步练习空间。${
-    learner.traits.length ? `结合“${learner.traits.slice(0, 2).join('、')}”等个人特点，` : ''
-  }建议先从结构清晰、干扰较少的情境开始练习。`
-
-  const strengths = Array.from(
-    new Set([
-      ...strongest.map((item) => item.entry.strengths).filter(Boolean),
-      learner.interests.length ? `对${learner.interests.slice(0, 2).join('、')}等活动有兴趣，可作为练习切入点` : '',
-    ]),
-  )
-    .filter(Boolean)
-    .slice(0, 4)
-
-  const developmentAreas = Array.from(
-    new Set(focus.map((item) => item.entry.concerns).filter(Boolean)),
-  ).slice(0, 4)
-
-  const recommendations = Array.from(
-    new Set([
-      ...focus.map((item) => dimensionRecommendations[item.key]),
-      learner.promptPreference ? `提示方式建议：${learner.promptPreference}` : '',
-      '记录每次练习中的提示次数与回应方式，按周回顾变化。',
-    ]),
-  )
-    .filter(Boolean)
-    .slice(0, 5)
-
-  const dimensionInsights = {} as AbilityProfile['dimensionInsights']
-  for (const item of entries) {
-    dimensionInsights[item.key] = `${scoreSentence(item.entry.score)}${item.entry.description}`
-  }
-
-  return {
-    id: uid('profile'),
-    learnerId: learner.id,
-    assessmentId: assessment.id,
-    createdAt: nowISO(),
-    updatedAt: nowISO(),
-    status: 'unconfirmed',
-    summary,
-    strengths,
-    developmentAreas,
-    recommendations,
-    dimensionInsights,
-    observationSnapshot:
-      extraNotes?.trim() ||
-      assessment.generalNotes ||
-      '本次分析基于能力信息录入记录生成，可作为进一步观察的参考。',
-    generatedBy: 'mock',
-    isDemo: true,
-  }
-}
-
-/** 以融合结果构造叙述输入，确保画像文字与十二维分数同源。 */
-function assessmentFromFusion(
-  learnerId: string,
-  fusion: AssessmentFusion,
-): AbilityAssessment {
-  const scores = {} as AbilityAssessment['scores']
-  for (const dimension of ABILITY_DIMENSIONS) {
-    const fused = fusion.dimensions.find((item) => item.key === dimension.key)
-    scores[dimension.key] = {
-      score: Math.min(5, Math.max(1, Math.round(fused?.score ?? 3))),
-      description: '',
-      strengths: '',
-      concerns: '',
-      observation: '',
-    }
-  }
-  return {
-    id: uid('assessment'),
-    learnerId,
-    createdAt: fusion.createdAt,
-    author: '证据融合',
-    scores,
-    generalNotes: '根据多模态证据自动生成',
-  }
-}
-
 /** 自动画像：优先更新该学员最新一条画像，没有则创建；状态自动确认。 */
 function upsertAutoProfile(
   db: MockDatabase,
@@ -202,8 +101,16 @@ function upsertAutoProfile(
   extraNotes?: string,
 ): { profile: AbilityProfile; created: boolean } {
   const learner = findLearner(db, learnerId)
-  const assessment = assessmentFromFusion(learnerId, fusion)
-  const built = buildProfile(learner, assessment, extraNotes)
+  const described = describeProfileFusion(fusion.dimensions, db.abilityEvidences)
+  const built = {
+    ...described,
+    id: uid('profile'),
+    learnerId: learner.id,
+    createdAt: nowISO(),
+    observationSnapshot: extraNotes?.trim() ?? '',
+    isDemo: true,
+    generatedBy: 'mock' as const,
+  }
   const existing = db.profiles
     .filter((item) => item.learnerId === learnerId)
     .sort(byCreatedDesc)[0]
@@ -370,11 +277,21 @@ function prepareImageRefs(refs: ImageReference[] = []): ImageReference[] {
 
 function hydrateTask(task: SceneTask): SceneTask {
   const hydrated = clone(task)
+  if (hydrated.sourceType === 'script') delete hydrated.prompt
   hydrated.imageReferences = hydrated.imageReferences.map((ref) => ({
     ...ref,
     previewUrl: ref.previewUrl || imagePreviewCache.get(ref.id),
   }))
   return hydrated
+}
+
+function validateTaskSubmission(task: SceneTask) {
+  if (task.sourceType === 'image' && task.imageReferences.length === 0) {
+    throw new Error('提交图像场景任务前请先上传参考图片')
+  }
+  if (task.sourceType === 'text' && !task.prompt?.trim()) {
+    throw new Error('提交场景任务前请填写场景描述')
+  }
 }
 
 function createAssetForTask(db: MockDatabase, task: SceneTask): SceneAsset {
@@ -389,7 +306,7 @@ function createAssetForTask(db: MockDatabase, task: SceneTask): SceneAsset {
     taskId: task.id,
     name: task.sceneName,
     sceneType: task.sceneConfig.sceneType,
-    description: task.scenePurpose || truncate(task.prompt, 90),
+    description: task.scenePurpose || (task.sourceType === 'script' ? task.sceneName : truncate(task.prompt ?? '', 90)),
     learnerId: task.learnerId,
     trainingGoalId: task.trainingGoalId,
     scriptId: task.scriptId,
@@ -397,7 +314,7 @@ function createAssetForTask(db: MockDatabase, task: SceneTask): SceneAsset {
     createdAt: nowISO(),
     updatedAt: nowISO(),
     tags: [task.sceneConfig.sceneType, SOURCE_TYPE_LABELS[task.sourceType], '演示场景'],
-    previewSeed: `${task.id}:${task.sceneName}:${hashString(task.prompt)}`,
+    previewSeed: `${task.id}:${task.sceneName}:${hashString((task.sourceType === 'script' ? task.sceneName : task.prompt) ?? '')}`,
     representation: 'panorama',
     isDemo: true,
     note: '场景资产已生成，关联到对应的场景任务。',
@@ -427,7 +344,7 @@ function syncTasks(db: MockDatabase) {
 
     if (elapsed < 1400) {
       status = 'pending'
-      progress = 2
+      progress = 0
     } else if (elapsed < 3600) {
       status = 'queued'
       progress = 8
@@ -454,7 +371,7 @@ function syncTasks(db: MockDatabase) {
       progress = 100
       task.completedAt = nowISO()
       task.result = {
-        previewSeed: `${task.id}:${task.sceneName}:${hashString(task.prompt)}`,
+        previewSeed: `${task.id}:${task.sceneName}:${hashString((task.sourceType === 'script' ? task.sceneName : task.prompt) ?? '')}`,
         resolution: '2048 × 1280',
         notes: '场景生成结果，用于展示任务完成后的结果区域。',
         isDemo: true,
@@ -495,6 +412,8 @@ const OBSERVATION_ACCEPT: Record<ObservationKind, string[]> = {
   speech_audio: ['audio/'],
   motion_video: ['video/'],
   interaction_log: ['application/json', 'text/'],
+  // 联合样本逐资产校验；单文件入口不应传入该 kind
+  multimodal_sample: [],
 }
 
 const OBSERVATION_ANALYZER: Record<ObservationKind, AnalyzerKind> = {
@@ -502,86 +421,28 @@ const OBSERVATION_ANALYZER: Record<ObservationKind, AnalyzerKind> = {
   speech_audio: 'speech',
   motion_video: 'motion',
   interaction_log: 'interaction',
-}
-
-interface AnalyzerRule {
-  source: Exclude<EvidenceSource, 'manual'>
-  dimensions: FusionDimensionKey[]
-  analyzerId: string
-}
-
-/** 4 类确定性识别规则（内置 Provider，可替换为外部分析服务）。 */
-const ANALYZER_RULES: Record<AnalyzerKind, AnalyzerRule> = {
-  handwriting: {
-    source: 'handwriting',
-    dimensions: ['motorCoordination', 'cognition', 'attention'],
-    analyzerId: 'handwriting-heuristic',
-  },
-  speech: {
-    source: 'speech',
-    dimensions: ['communication', 'social', 'emotion'],
-    analyzerId: 'speech-heuristic',
-  },
-  motion: {
-    source: 'motion',
-    dimensions: ['motorCoordination', 'sensoryPerception', 'attention'],
-    analyzerId: 'motion-heuristic',
-  },
-  interaction: {
-    source: 'interaction',
-    dimensions: ['executiveFunction', 'peerPlay', 'adaptation'],
-    analyzerId: 'interaction-heuristic',
-  },
+  multimodal_sample: 'multimodal',
 }
 
 function byCreatedDesc<T extends { createdAt: string }>(a: T, b: T): number {
   return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 }
 
-function deterministicUnit(seed: string, salt: number): number {
-  return (Math.abs(hashString(`${seed}:${salt}`)) % 1000) / 1000
-}
-
-function analyzeByKind(kind: ObservationKind, sampleId: string): AnalyzerResult {
-  const rule = ANALYZER_RULES[OBSERVATION_ANALYZER[kind]]
-  const dimensions = rule.dimensions.map((key, index) => {
-    const score = round1(2.4 + deterministicUnit(sampleId, index) * 1.9)
-    const confidence = round1(0.55 + deterministicUnit(sampleId, index + 7) * 0.3)
-    return {
-      key,
-      score,
-      confidence,
-      indicators: { sampleId, deterministic: true },
-      evidenceText: `识别结果：${key} 维度得分 ${score}（置信度 ${confidence}）。`,
-    }
-  })
-  return {
-    jobId: uid('job'),
-    analyzerId: rule.analyzerId,
-    analyzerVersion: '1.0.0',
-    status: 'succeeded',
-    dimensions,
-    warnings: [],
-  }
-}
-
 function scoreMapFromDimensions(dimensions: FusionDimensionScore[]): Record<string, number> {
-  return Object.fromEntries(
-    FUSION_DIMENSIONS.map((dimension) => [
-      dimension.key,
-      dimensions.find((item) => item.key === dimension.key)?.score ?? 3,
-    ]),
-  )
+  return Object.fromEntries(dimensions
+    .filter((item): item is FusionDimensionScore & { score: number } => !item.insufficient && isRecordedScore(item.score))
+    .map((item) => [item.key, item.score]))
 }
 
 function collectFusionRows(db: MockDatabase, learnerId: string): FusionInputRow[] {
   return db.abilityEvidences
-    .filter((item) => item.learnerId === learnerId && item.status === 'active')
+    .filter((item) => item.learnerId === learnerId && item.status === 'active' &&
+      isCurrentProfileEvidence(item))
     .map((item) => ({
       source: item.source,
       score: item.score,
       confidence: item.confidence,
-      weight: item.weight,
+      features: item.features,
       evidenceId: item.id,
       createdAt: item.createdAt,
       status: item.status,
@@ -591,7 +452,7 @@ function collectFusionRows(db: MockDatabase, learnerId: string): FusionInputRow[
 
 function latestAssessmentForDb(db: MockDatabase, learnerId: string): AbilityAssessment | undefined {
   return db.assessments
-    .filter((item) => item.learnerId === learnerId)
+    .filter((item) => item.learnerId === learnerId && !item.isDemo)
     .sort(byCreatedDesc)[0]
 }
 
@@ -601,7 +462,7 @@ function manualScoresFor(db: MockDatabase, learnerId: string): Partial<Record<Fu
   const manual: Partial<Record<FusionDimensionKey, number>> = {}
   for (const key of LEGACY_DIMENSION_KEYS) {
     const score = assessment.scores[key]?.score
-    if (score && score >= 1) manual[key] = score
+    if (isRecordedScore(score)) manual[key] = score
   }
   return manual
 }
@@ -622,7 +483,7 @@ function recomputeFusion(
   const fusion: AssessmentFusion = {
     id: uid('fusion'),
     learnerId,
-    assessmentId: latestAssessmentForDb(db, learnerId)?.id ?? '',
+    assessmentId: includeManual ? latestAssessmentForDb(db, learnerId)?.id : undefined,
     dimensions: result.dimensions,
     overallScore: result.overallScore,
     legacyOverallScore: result.legacyOverallScore,
@@ -702,7 +563,6 @@ const evidenceService: EvidenceService = {
     await mockWait(0.8)
     onProgress?.(70)
     const db = loadDb()
-    const rule = ANALYZER_RULES[OBSERVATION_ANALYZER[input.kind]]
     const sample: ObservationSample = {
       id: uid('sample'),
       learnerId: input.learnerId,
@@ -711,11 +571,68 @@ const evidenceService: EvidenceService = {
       kind: input.kind,
       status: 'pending',
       analyzerMode: 'mock',
-      analyzerId: rule.analyzerId,
+      analyzerId: `mock-${OBSERVATION_ANALYZER[input.kind]}`,
       analyzerVersion: '1.0.0',
       guardianConsent: true,
       warnings: [],
       summary: '样本已上传，等待分析。',
+      isDemo: true,
+      createdAt: nowISO(),
+    }
+    db.observationSamples.unshift(sample)
+    writeDb(db)
+    onProgress?.(100)
+    return clone(sample)
+  },
+  async uploadMultimodalSample(
+    assets: MultimodalSampleAssetInput[],
+    input: MultimodalSampleInput,
+    onProgress,
+  ) {
+    if (!input.guardianConsent) {
+      throw new Error('请先获得监护人授权后再上传样本')
+    }
+    if (assets.length < 2) throw new Error('多模态样本至少需要两种模态')
+    const kinds = new Set<string>()
+    for (const asset of assets) {
+      if (kinds.has(asset.kind)) throw new Error('每种模态只能上传一个文件')
+      kinds.add(asset.kind)
+      if (!asset.file.name.trim()) throw new Error('文件名无效，请重新选择文件')
+      if (asset.file.size > MEDIA_MAX_SIZE) throw new Error('样本文件不能超过 20 MB')
+      const accepted = OBSERVATION_ACCEPT[asset.kind]
+      if (
+        accepted &&
+        asset.file.type &&
+        !accepted.some((prefix) => asset.file.type.startsWith(prefix))
+      ) {
+        throw new Error('文件类型与所选样本类型不匹配')
+      }
+    }
+    onProgress?.(20)
+    await mockWait(0.8)
+    onProgress?.(70)
+    const db = loadDb()
+    const sampleAssets: SampleAsset[] = assets.map(({ kind, file }) => ({
+      fileId: uid('file'),
+      kind,
+      fileName: file.name,
+      mimeType: file.type || undefined,
+      size: file.size,
+    }))
+    const sample: ObservationSample = {
+      id: uid('sample'),
+      learnerId: input.learnerId,
+      assessmentId: input.assessmentId,
+      fileName: assets[0].file.name,
+      assets: sampleAssets,
+      kind: 'multimodal_sample',
+      status: 'pending',
+      analyzerMode: 'mock',
+      analyzerId: 'multimodal-heuristic',
+      analyzerVersion: '1.0.0',
+      guardianConsent: true,
+      warnings: [],
+      summary: '多模态样本已上传，等待联合分析。',
       isDemo: true,
       createdAt: nowISO(),
     }
@@ -729,32 +646,21 @@ const evidenceService: EvidenceService = {
     const db = loadDb()
     const sample = db.observationSamples.find((item) => item.id === sampleId)
     if (!sample) throw new Error('未找到对应的观察样本')
-    const rule = ANALYZER_RULES[OBSERVATION_ANALYZER[sample.kind]]
-    const result = analyzeByKind(sample.kind, sampleId)
-    // 重复分析时作废旧证据，保证幂等
-    for (const evidence of db.abilityEvidences) {
-      if (evidence.sampleId === sampleId) evidence.status = 'superseded'
+    if (sample.kind === 'multimodal_sample' && (sample.assets ?? []).length < 2) {
+      throw new Error('多模态样本缺少资产记录，请重新采集')
     }
-    const createdAt = nowISO()
-    for (const dimension of result.dimensions) {
-      db.abilityEvidences.push({
-        id: uid('evidence'),
-        learnerId: sample.learnerId,
-        sampleId: sample.id,
-        source: rule.source,
-        dimensionKey: dimension.key,
-        score: dimension.score,
-        confidence: dimension.confidence,
-        weight: DIMENSION_SOURCE_WEIGHTS[dimension.key]?.[rule.source] ?? 0.5,
-        features: dimension.indicators,
-        summary: dimension.evidenceText,
-        generatedBy: 'mock',
-        status: 'active',
-        createdAt,
-      })
+    const result: AnalyzerResult = {
+      jobId: uid('job'),
+      analyzerId: `mock-${OBSERVATION_ANALYZER[sample.kind]}`,
+      analyzerVersion: PROFILE_BASIS_VERSION,
+      status: 'failed',
+      dimensions: [],
+      warnings: [],
+      error: { code: 'PROVIDER_NOT_CONFIGURED', message: '请连接外接分析模型后重新分析样本。' },
+      mode: 'mock',
     }
-    sample.status = 'succeeded'
-    sample.summary = `已识别 ${result.dimensions.length} 个维度（${rule.analyzerId}）。`
+    sample.status = 'failed'
+    sample.summary = result.error!.message
     sample.warnings = result.warnings
     writeDb(db)
     return clone(result)
@@ -783,6 +689,10 @@ const evidenceService: EvidenceService = {
   },
   async submitQuestionnaire(input) {
     await mockWait(0.8)
+    if (new Set(input.dimensions.map((item) => item.key)).size !== input.dimensions.length ||
+        input.dimensions.some((item) => item.rating !== questionnaireRating(item.percent))) {
+      throw new Error('问卷维度或换算评分无效，请重新提交作答结果')
+    }
     const db = loadDb()
     const learner = findLearner(db, input.learnerId)
     const rows = db.abilityEvidences.filter(
@@ -820,7 +730,7 @@ const evidenceService: EvidenceService = {
       const label =
         FUSION_DIMENSIONS.find((item) => item.key === dimension.key)?.shortName ??
         dimension.key
-      const summary = `测试题参考评分（${modeLabel}）· ${label}关注指数 ${dimension.percent}/100，换算评分 ${dimension.rating}/5。`
+      const summary = `${modeLabel} · ${label}关注指数 ${dimension.percent}/100，对应参考分 ${dimension.rating}/5。`
       const weight = DIMENSION_SOURCE_WEIGHTS[dimension.key]?.questionnaire ?? 0.8
       const features = {
         resultId: input.resultId,
@@ -863,6 +773,7 @@ const evidenceService: EvidenceService = {
       : {}
     const fusion = recomputeFusion(db, input.learnerId, 'questionnaire', false)
     const afterScores = scoreMapFromDimensions(fusion.dimensions)
+    const changes = describeProfileScoreChanges(currentProfileFusion(previousProfile)?.dimensions, fusion.dimensions)
     const { profile } = upsertAutoProfile(db, input.learnerId, fusion)
     const revision =
       db.profileRevisions.filter((item) => item.profileId === profile.id).length + 1
@@ -872,12 +783,12 @@ const evidenceService: EvidenceService = {
       revision,
       action: 'questionnaire',
       snapshot: { before: beforeScores, after: afterScores },
-      note: `测试题参考评分（${modeLabel}）已计入十二维融合：关注指数 ${input.totalPercent}/100，更新 ${created.length} 个维度。`,
+      note: `${modeLabel}答题结果已计入画像，关注指数 ${input.totalPercent}/100。\n${changes}`,
       createdAt: fusion.createdAt,
     })
     addActivity(db, {
       type: 'profile',
-      title: '测试题参考评分已计入，画像已自动更新',
+      title: '测试题参考评分已计入画像',
       detail: `${learner.name} · 关注指数 ${input.totalPercent}/100`,
       link: `/profiles/${input.learnerId}`,
     })
@@ -931,37 +842,21 @@ const evidenceService: EvidenceService = {
     }
     db.interactionEvidences.push(evidence)
 
-    // 观察要点 → 融合维度 → 写入证据行
-    for (const observation of evidence.observationScores) {
-      for (const dimensionKey of OBSERVATION_TO_DIMENSION[observation.key] ?? []) {
-        db.abilityEvidences.push({
-          id: uid('evidence'),
-          learnerId: input.learnerId,
-          source: 'interaction',
-          dimensionKey,
-          score: observation.score,
-          confidence: observation.confidence,
-          weight: DIMENSION_SOURCE_WEIGHTS[dimensionKey]?.interaction ?? 0.5,
-          features: { observationKey: observation.key, eventType: input.eventType },
-          summary: observation.evidenceText || `交互评分：${observation.key}`,
-          generatedBy: 'mock',
-          status: 'active',
-          createdAt: evidence.createdAt,
-        })
-      }
+    const observations = deriveInteractionProfileEvidence(evidence.observationScores)
+    if (!observations.length) {
+      writeDb(db)
+      return clone(evidence)
     }
-    if (evidence.observationScores.length === 0) {
+    for (const row of observations) {
       db.abilityEvidences.push({
+        ...row,
         id: uid('evidence'),
         learnerId: input.learnerId,
         source: 'interaction',
-        dimensionKey: 'executiveFunction',
-        score,
-        confidence,
-        weight: DIMENSION_SOURCE_WEIGHTS.executiveFunction?.interaction ?? 0.9,
-        features: { eventType: input.eventType },
-        summary: '场景交互评分（无观察要点明细）。',
-        generatedBy: 'mock',
+        score: round1(row.score),
+        confidence: round1(row.confidence),
+        weight: DIMENSION_SOURCE_WEIGHTS[row.dimensionKey].interaction ?? 0,
+        generatedBy: 'device',
         status: 'active',
         createdAt: evidence.createdAt,
       })
@@ -976,6 +871,11 @@ const evidenceService: EvidenceService = {
 
     const fusion = recomputeFusion(db, input.learnerId, 'feedback', false)
     const afterScores = scoreMapFromDimensions(fusion.dimensions)
+    const changes = describeProfileScoreChanges(currentProfileFusion(previous)?.dimensions, fusion.dimensions)
+    const observed = observations.map(({ dimensionKey }) =>
+      FUSION_DIMENSIONS.find((item) => item.key === dimensionKey)?.shortName ?? dimensionKey,
+    ).join('、')
+    const feedbackLine = `这次训练补充了${observed}的观察。`
     const { profile, created } = upsertAutoProfile(db, input.learnerId, fusion)
     profile.feedbackCount = created ? 1 : (profile.feedbackCount ?? 0) + 1
     profile.lastFeedbackAt = fusion.createdAt
@@ -990,7 +890,7 @@ const evidenceService: EvidenceService = {
       beforeSnapshot: beforeScores,
       afterScores,
       status: 'applied',
-      note: '场景交互评分触发画像自动更新。',
+      note: feedbackLine,
       createdAt: fusion.createdAt,
     }
     db.profileFeedbacks.push(feedback)
@@ -1003,15 +903,13 @@ const evidenceService: EvidenceService = {
       revision,
       action: created ? 'auto_generated' : 'feedback',
       snapshot: { before: beforeScores, after: afterScores },
-      note: created
-        ? '场景交互自动生成画像。'
-        : '交互评分反馈：按融合算法重算十二维，画像自动确认。',
+      note: `${feedbackLine}\n${changes}`,
       createdAt: fusion.createdAt,
     })
     addActivity(db, {
       type: 'profile',
-      title: '交互评分已应用，画像已自动更新',
-      detail: '画像已自动确认',
+      title: '训练观察已计入画像',
+      detail: `${findLearner(db, input.learnerId).name} · ${observed}`,
       link: `/profiles/${input.learnerId}`,
     })
     writeDb(db)
@@ -1022,6 +920,11 @@ const evidenceService: EvidenceService = {
     const db = loadDb()
     const fusion = db.fusions.find((item) => item.id === input.fusionId)
     if (!fusion) throw new Error('未找到对应的融合快照')
+    const dimension = fusion.dimensions.find((item) => item.key === input.dimensionKey)
+    if (!dimension || dimension.insufficient || !isRecordedScore(dimension.score) ||
+        fusion.algorithmVersion !== FUSION_ALGORITHM_VERSION || !input.reason.trim()) {
+      throw new Error('校正评分须有原始评分依据，并填写校正原因')
+    }
     const override: FusionOverride = {
       id: uid('override'),
       fusionId: fusion.id,
@@ -1031,20 +934,18 @@ const evidenceService: EvidenceService = {
       createdAt: nowISO(),
     }
     db.fusionOverrides.push(override)
-    const dimension = fusion.dimensions.find((item) => item.key === input.dimensionKey)
-    if (dimension) {
-      dimension.score = round1(input.score)
-      dimension.override = round1(input.score)
-    }
-    fusion.overallScore = round1(
-      fusion.dimensions.reduce((sum, item) => sum + item.score, 0) / fusion.dimensions.length,
+    dimension.score = round1(input.score)
+    dimension.override = dimension.score
+    const observed = fusion.dimensions.filter((item): item is FusionDimensionScore & { score: number } =>
+      !item.insufficient && isRecordedScore(item.score),
     )
-    const legacy = fusion.dimensions.filter((item) =>
+    fusion.overallScore = round1(observed.reduce((sum, item) => sum + item.score, 0) / observed.length)
+    const legacy = observed.filter((item) =>
       LEGACY_DIMENSION_KEYS.includes(item.key as (typeof LEGACY_DIMENSION_KEYS)[number]),
     )
-    fusion.legacyOverallScore = round1(
-      legacy.reduce((sum, item) => sum + item.score, 0) / legacy.length,
-    )
+    fusion.legacyOverallScore = legacy.length
+      ? round1(legacy.reduce((sum, item) => sum + item.score, 0) / legacy.length)
+      : null
     fusion.trigger = 'manual_override'
     const profile = db.profiles.find((item) => item.fusionId === fusion.id)
     if (profile) {
@@ -1055,6 +956,15 @@ const evidenceService: EvidenceService = {
     writeDb(db)
     return clone(override)
   },
+}
+
+function searchableMockAssets() {
+  const { assets, tasks } = loadDb()
+  const configs = new Map(tasks.map((task) => [task.id, task.sceneConfig]))
+  return assets.filter((asset) => !asset.archivedAt).map((asset) => ({
+    ...asset,
+    searchableDetails: sceneConfigSearchDetails(configs.get(asset.taskId)),
+  }))
 }
 
 export const mockServices: TrainingServices = {
@@ -1113,7 +1023,7 @@ export const mockServices: TrainingServices = {
   assessments: {
     async list() {
       await mockWait()
-      return clone(loadDb().assessments).sort(
+      return clone(loadDb().assessments.filter((item) => !item.isDemo)).sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       )
     },
@@ -1121,7 +1031,7 @@ export const mockServices: TrainingServices = {
       await mockWait(0.25)
       return clone(
         loadDb()
-          .assessments.filter((item) => item.learnerId === learnerId)
+          .assessments.filter((item) => item.learnerId === learnerId && !item.isDemo)
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
       )
     },
@@ -1271,6 +1181,21 @@ export const mockServices: TrainingServices = {
   },
 
   scripts: {
+    async delete(id) {
+      await mockWait()
+      const db = loadDb()
+      const script = db.scripts.find((item) => item.id === id)
+      if (!script) throw new Error('未找到对应的训练脚本')
+      db.scripts = db.scripts.filter((item) => item.id !== id)
+      for (const item of [...db.tasks, ...db.assets]) {
+        if (item.scriptId === id) item.scriptId = undefined
+      }
+      for (const activity of db.activities) {
+        if (activity.link === `/scripts/${id}`) activity.link = undefined
+      }
+      addActivity(db, { type: 'script', title: '训练脚本已删除', detail: script.name })
+      writeDb(db)
+    },
     async list() {
       await mockWait()
       return clone(loadDb().scripts).sort(
@@ -1286,6 +1211,7 @@ export const mockServices: TrainingServices = {
       await mockWait(2.2)
       const db = loadDb()
       const learner = findLearner(db, input.learnerId)
+      if (input.source) throw new Error('请连接后端服务后生成训练脚本')
       const content = buildScriptContent(input, learner, input.sceneConfig)
       const timestamp = nowISO()
       const script: TrainingScript = {
@@ -1372,6 +1298,7 @@ export const mockServices: TrainingServices = {
       const script = db.scripts.find((item) => item.id === id)
       if (!script) throw new Error('未找到对应的训练脚本')
       const learner = findLearner(db, script.learnerId)
+      if (!script.goalId) throw new Error('未找到关联的训练目标')
       const goal = findGoal(db, script.goalId)
       const mergedConfig = { ...script.sceneConfig, ...overrides }
       const input: ScriptGenerationInput = {
@@ -1449,6 +1376,13 @@ export const mockServices: TrainingServices = {
   },
 
   tasks: {
+    async listByIds(ids) {
+      await mockWait(0.25)
+      const db = loadDb()
+      syncTasks(db)
+      const wanted = new Set(ids)
+      return db.tasks.filter((task) => wanted.has(task.id)).map(hydrateTask)
+    },
     async list() {
       await mockWait(0.25)
       const db = loadDb()
@@ -1471,7 +1405,19 @@ export const mockServices: TrainingServices = {
       const submitted = options.submit
       const settings = getSettings()
       const willFail = submitted && settings.simulateFailure
-      const sceneConfig = { ...input.sceneConfig }
+      const script = input.scriptId ? db.scripts.find((item) => item.id === input.scriptId) : undefined
+      if (input.sourceType === 'script' && script?.status !== 'confirmed') {
+        throw new Error('请选择已确认的训练脚本')
+      }
+      const sceneConfig = input.sceneConfig ?? {
+        sceneType: script?.sceneConfig.sceneType ?? '其他自定义',
+        complexity: '适中',
+        visualStyle: [],
+        sensoryPrefs: [],
+        keyElements: [],
+        avoidElements: [],
+        characters: '',
+      } satisfies SceneTask['sceneConfig']
       const task: SceneTask = {
         id: uid('task'),
         code: nextCode(
@@ -1480,21 +1426,22 @@ export const mockServices: TrainingServices = {
         ),
         sourceType: input.sourceType,
         sceneName: input.sceneName,
-        scenePurpose: input.scenePurpose,
-        prompt: input.prompt,
-        learnerId: input.learnerId,
-        trainingGoalId: input.trainingGoalId,
+        scenePurpose: input.scenePurpose ?? '',
+        prompt: input.sourceType === 'script' ? undefined : input.prompt,
+        learnerId: script?.learnerId ?? input.learnerId,
+        trainingGoalId: script?.goalId ?? input.trainingGoalId,
         scriptId: input.scriptId,
         imageReferences: prepareImageRefs(input.imageReferences),
         sceneConfig,
         status: submitted ? 'pending' : 'draft',
-        progress: submitted ? 2 : 0,
+        progress: 0,
         createdAt: timestamp,
         updatedAt: timestamp,
         submittedAt: submitted ? timestamp : undefined,
         isDemo: true,
         willFail,
       }
+      if (submitted) validateTaskSubmission(task)
       db.tasks.unshift(task)
       addActivity(db, {
         type: 'task',
@@ -1510,10 +1457,12 @@ export const mockServices: TrainingServices = {
       const db = loadDb()
       const task = db.tasks.find((item) => item.id === id)
       if (!task) throw new Error('未找到对应的场景任务')
+      if (task.status !== 'draft') throw new Error('只能提交草稿任务')
+      validateTaskSubmission(task)
       const willFail = getSettings().simulateFailure
       const timestamp = nowISO()
       task.status = 'pending'
-      task.progress = 2
+      task.progress = 0
       task.submittedAt = timestamp
       task.updatedAt = timestamp
       task.error = undefined
@@ -1533,9 +1482,11 @@ export const mockServices: TrainingServices = {
       const db = loadDb()
       const task = db.tasks.find((item) => item.id === id)
       if (!task) throw new Error('未找到对应的场景任务')
+      if (task.status !== 'failed' && task.status !== 'cancelled') throw new Error('只能重试失败或已取消的任务')
+      validateTaskSubmission(task)
       const timestamp = nowISO()
       task.status = 'pending'
-      task.progress = 2
+      task.progress = 0
       task.submittedAt = timestamp
       task.updatedAt = timestamp
       task.completedAt = undefined
@@ -1552,6 +1503,26 @@ export const mockServices: TrainingServices = {
       writeDb(db)
       return hydrateTask(task)
     },
+    async cancel(id) {
+      await mockWait(0.25)
+      const db = loadDb()
+      syncTasks(db)
+      const task = db.tasks.find((item) => item.id === id)
+      if (!task) throw new Error('未找到对应的场景任务')
+      if (task.status === 'cancelled') return hydrateTask(task)
+      if (!['pending', 'queued', 'generating'].includes(task.status)) {
+        throw new Error('任务已结束或状态已变化，请刷新后查看')
+      }
+      task.status = 'cancelled'
+      task.completedAt = task.updatedAt = nowISO()
+      task.error = undefined
+      task.willFail = false
+      addActivity(db, {
+        type: 'task', title: '场景任务已取消', detail: task.sceneName, link: `/scenes/tasks/${id}`,
+      })
+      writeDb(db)
+      return hydrateTask(task)
+    },
     async sync() {
       await mockWait(0.1)
       syncTasks(loadDb())
@@ -1559,6 +1530,31 @@ export const mockServices: TrainingServices = {
   },
 
   assets: {
+    async searchOptions() {
+      return sceneSearchGroups(searchableMockAssets())
+    },
+    async search({ keywords = [], query }) {
+      await mockWait(0.3)
+      return matchSceneAssets(searchableMockAssets(), keywords, query)
+        .map(({ asset: { id, name, sceneType, description }, matchedKeywords }) => ({
+          id, name, sceneType, description, matchedKeywords,
+        }))
+    },
+    async getLibrary() {
+      throw new Error('场景上架需要连接服务')
+    },
+    async updateLibrary() {
+      throw new Error('场景上架需要连接服务')
+    },
+    async select() {
+      throw new Error('场景资源不可用')
+    },
+    async getSelection() {
+      throw new Error('未找到该场景选用记录')
+    },
+    async listTaskSelections() {
+      return []
+    },
     async list() {
       await mockWait()
       return clone(loadDb().assets).sort(

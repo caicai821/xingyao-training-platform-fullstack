@@ -1,6 +1,13 @@
+import { ArrowRight, BookOpen, Check, Crosshair, House, Sun, UserRound } from 'lucide-react'
 import './scene-method-visuals.css'
 
-type MethodVisualKind = 'text' | 'image' | 'script' | 'capture'
+type MethodVisualKind = 'text' | 'image' | 'script' | 'match'
+
+const MATCH_PREFERENCES = [
+  { label: '物品识别', Icon: Crosshair },
+  { label: '柔和光照', Icon: Sun },
+  { label: '绘本', Icon: BookOpen },
+]
 
 const FEATURE_POINTS = [
   { x: '16%', y: '24%' },
@@ -398,6 +405,60 @@ function ScriptVisual() {
   )
 }
 
+function MatchVisual() {
+  return (
+    <div className="absolute inset-[clamp(8px,4cqw,16px)] grid grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)] items-center gap-[clamp(8px,5cqw,22px)] font-sans text-[clamp(8px,3.1cqw,12px)]">
+      <div className="relative rounded-[10px] border border-white bg-white/65 p-[clamp(5px,3cqw,12px)] shadow-sm">
+        <div className="flex items-center gap-1.5 border-b border-sky-200/70 pb-2 font-semibold">
+          <UserRound className="size-[1.2em] shrink-0 text-sky-700/75" />
+          学员偏好
+        </div>
+        <div className="mt-2 grid gap-[clamp(4px,2.2cqw,9px)]">
+          {MATCH_PREFERENCES.map(({ label, Icon }) => (
+            <div key={label} className="flex items-center gap-[0.38em] rounded-[4px] border border-sky-200/60 bg-sky-50/70 px-[0.42em] py-[0.38em] font-medium whitespace-nowrap">
+              <Icon className="size-[1em] shrink-0 text-sky-700/75" />
+              {label}
+              <Check className="ml-auto size-[1em] shrink-0 text-emerald-700/75" />
+            </div>
+          ))}
+        </div>
+        <span className="absolute top-1/2 left-full z-10 flex w-[clamp(8px,5cqw,22px)] -translate-y-1/2 justify-center text-sky-700/75">
+          <ArrowRight className="size-[1.3em]" />
+        </span>
+      </div>
+      <div className="flex h-full min-w-0 flex-col justify-center gap-[clamp(5px,2.5cqw,10px)] rounded-[10px] border border-white bg-white/35 p-[clamp(5px,3cqw,12px)]">
+        <div className="flex items-center gap-1.5 font-semibold"><span className="smv-led" />匹配结果</div>
+        <div className="overflow-hidden rounded-[6px] border border-sky-300/70 bg-white/75 shadow-sm">
+          <div className="relative grid h-[clamp(52px,23cqw,110px)] place-items-center overflow-hidden border-b border-sky-200/80 bg-linear-to-br from-sky-100/80 via-sky-50/65 to-amber-50">
+            <div className="absolute inset-0 opacity-70">
+              <div className="smv-grid" />
+            </div>
+            <div className="relative h-[68%] w-[76%] rounded-[2px] border border-sky-600/35">
+              <div className="absolute inset-y-0 left-[19%] w-px bg-sky-600/25" />
+              <div className="absolute inset-x-0 top-[72%] h-px bg-sky-600/25" />
+              <div className="absolute top-[17%] left-[30%] grid h-[45%] w-[23%] grid-cols-2 grid-rows-2 gap-px border border-sky-600/45 bg-sky-600/30">
+                <i className="bg-sky-50/90" /><i className="bg-sky-50/90" /><i className="bg-sky-50/90" /><i className="bg-sky-50/90" />
+              </div>
+              <div className="absolute right-[12%] bottom-[12%] flex h-[60%] w-[23%] flex-col justify-evenly border border-sky-600/50 bg-amber-50/55">
+                <i className="border-t border-sky-600/40" /><i className="border-t border-sky-600/40" />
+              </div>
+              <div className="absolute bottom-[8%] left-[31%] h-[12%] w-[25%] -skew-x-12 rounded-full border border-sky-600/35 bg-sky-100/70" />
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-1 px-2 py-1.5 font-semibold">
+            <span>窗边阅读区</span>
+            <Check className="size-[1.1em] shrink-0 text-emerald-700/75" />
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 rounded-[6px] border border-white bg-white/55 px-2 py-1.5 font-medium">
+          <House className="size-[1.1em] shrink-0 text-sky-700/65" />
+          安静休息区
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function SceneMethodVisual({ kind }: { kind: MethodVisualKind }) {
   return (
     <div className={`smv smv--${kind}`} aria-hidden="true">
@@ -408,11 +469,10 @@ export function SceneMethodVisual({ kind }: { kind: MethodVisualKind }) {
         <TextVisual />
       ) : kind === 'script' ? (
         <ScriptVisual />
+      ) : kind === 'match' ? (
+        <MatchVisual />
       ) : (
         <ImageVisual />
-      )}
-      {kind === 'capture' && (
-        <span className="smv-capture-badge">3DGS · 实景采集</span>
       )}
     </div>
   )

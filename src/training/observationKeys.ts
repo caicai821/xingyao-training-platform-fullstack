@@ -1,9 +1,8 @@
-import { OBSERVATION_TO_DIMENSION } from '@/lib/constants'
+import { INTERACTION_OBSERVATION_DIMENSIONS } from '../../server/src/config/profileBasis'
 
 /**
  * 训练脚本里的观察点写法很自由（“提示次数”“进入场景的表现”…），
- * 但后端画像融合只认识 OBSERVATION_TO_DIMENSION 里的规范键。
- * 这里做一层确定性别名映射，保证训练数据能真正进入画像。
+ * 这些规范键用于训练步骤展示。进入画像还需实际观察记录。
  */
 const ALIASES: Record<string, string[]> = {
   提示次数: ['需要的提示次数'],
@@ -36,14 +35,15 @@ const ALIASES: Record<string, string[]> = {
   任务切换: ['步骤切换'],
 }
 
+const CANONICAL_KEYS = new Set(Object.values(ALIASES).flat())
 const DEFAULT_KEYS = ['参与度与停留时间', '需要的提示次数']
 const MAX_KEYS_PER_STEP = 6
 
 function isCanonicalKey(value: string): boolean {
-  return Object.prototype.hasOwnProperty.call(OBSERVATION_TO_DIMENSION, value)
+  return Object.hasOwn(INTERACTION_OBSERVATION_DIMENSIONS, value) || CANONICAL_KEYS.has(value)
 }
 
-/** 把任意观察点文本映射成后端能识别的规范键；未知文本丢弃。 */
+/** 把训练脚本里的观察点归一为显示用的规范键；未知文本丢弃。 */
 export function canonicalObservationKey(raw: string): string | null {
   const text = raw.trim()
   if (!text) return null

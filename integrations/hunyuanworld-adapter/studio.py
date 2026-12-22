@@ -336,7 +336,6 @@ $('go').onclick = async () => {
       avoidElements: ['突发噪音'],
       characters: ''
     },
-    imageUrls: mode === 'image' && uploading ? [uploading.url] : [],
     uploadIds: mode === 'image' && uploading ? [uploading.uploadId] : []
   };
 
@@ -382,6 +381,7 @@ async function tick() {
     const data = await res.json();
     if (data.status === 'succeeded') { renderResult(data.result || {}); return; }
     if (data.status === 'failed') { renderError((data.error && data.error.message) || '生成失败'); return; }
+    if (data.status === 'cancelled') { renderError('作业已取消'); return; }
     showProgress(data.progress || 0, data.status);
     poll();
   } catch (err) {

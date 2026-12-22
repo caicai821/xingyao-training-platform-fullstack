@@ -3,9 +3,20 @@
  * 浏览器环境下 window.xingyao 不存在，相关 UI 自动隐藏。
  */
 
+import type { ModelConnectionTest, ModelSettings, ModelSettingsInput, ModelSettingsUpdate } from './modelSettings'
+
 export interface DesktopSceneConfig {
   mode: 'mock' | 'real'
   url: string
+  hasToken: boolean
+  tokenSealedKind: 'none' | 'os' | 'base64'
+}
+
+export interface DesktopGatewayConfig {
+  baseUrl: string
+  chatModel: string
+  asrModel: string
+  syncScene: boolean
   hasToken: boolean
   tokenSealedKind: 'none' | 'os' | 'base64'
 }
@@ -37,6 +48,18 @@ export interface DesktopBridge {
     token?: string
   }): Promise<DesktopSceneConfig>
   testSceneConfig(payload: { url?: string; token?: string }): Promise<DesktopTestResult>
+  getDirectModelConfig(): Promise<ModelSettings>
+  saveDirectModelConfig(payload: ModelSettingsUpdate): Promise<ModelSettings>
+  testDirectModelConfig(payload: ModelSettingsInput): Promise<ModelConnectionTest>
+  getAiConfig(): Promise<DesktopGatewayConfig>
+  saveAiConfig(payload: {
+    baseUrl?: string
+    chatModel?: string
+    asrModel?: string
+    syncScene?: boolean
+    token?: string
+  }): Promise<DesktopGatewayConfig>
+  testAiConfig(payload: { baseUrl?: string; token?: string }): Promise<DesktopTestResult>
   restartBackend(): Promise<{ ok: boolean }>
   openLogs(): Promise<string>
   openExternal(url: string): Promise<void>

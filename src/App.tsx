@@ -19,6 +19,7 @@ const ProfilesPage = lazy(() => import('@/pages/profiles/ProfilesPage'))
 const ProfilePage = lazy(() => import('@/pages/profiles/ProfilePage'))
 const AbilityCollectPage = lazy(() => import('@/pages/profiles/AbilityCollectPage'))
 const AbilitySamplePage = lazy(() => import('@/pages/profiles/AbilitySamplePage'))
+const AbilityMultimodalPage = lazy(() => import('@/pages/profiles/AbilityMultimodalPage'))
 const AbilityReferencePage = lazy(() => import('@/pages/profiles/AbilityReferencePage'))
 const PsychTestPage = lazy(() => import('@/pages/profiles/PsychTestPage'))
 const AbilityAnalysisPage = lazy(() => import('@/pages/profiles/AbilityAnalysisPage'))
@@ -31,7 +32,8 @@ const SceneCenterPage = lazy(() => import('@/pages/scenes/SceneCenterPage'))
 const TextScenePage = lazy(() => import('@/pages/scenes/TextScenePage'))
 const ImageScenePage = lazy(() => import('@/pages/scenes/ImageScenePage'))
 const ScriptScenePage = lazy(() => import('@/pages/scenes/ScriptScenePage'))
-const CaptureScenePage = lazy(() => import('@/pages/scenes/CaptureScenePage'))
+const SceneMatchPage = lazy(() => import('@/pages/scenes/SceneMatchPage'))
+const SceneSelectionPage = lazy(() => import('@/pages/scenes/SceneSelectionPage'))
 const TasksPage = lazy(() => import('@/pages/scenes/TasksPage'))
 const TaskDetailPage = lazy(() => import('@/pages/scenes/TaskDetailPage'))
 const TaskResultPage = lazy(() => import('@/pages/scenes/TaskResultPage'))
@@ -142,6 +144,7 @@ export default function App() {
             <Route path="learners/:id/edit" element={<LearnerFormPage />} />
             <Route path="profiles" element={<ProfilesPage />} />
             <Route path="profiles/collect" element={<AbilityCollectPage />} />
+            <Route path="profiles/collect/multimodal" element={<AbilityMultimodalPage />} />
             <Route path="profiles/collect/:kind" element={<AbilitySamplePage />} />
             <Route path="profiles/reference" element={<AbilityReferencePage />} />
             <Route path="profiles/reference/test" element={<PsychTestPage />} />
@@ -157,7 +160,9 @@ export default function App() {
             <Route path="scenes/image" element={<ImageScenePage />} />
             <Route path="scenes/script" element={<ScriptScenePage />} />
             <Route path="scenes/script/:scriptId" element={<ScriptScenePage />} />
-            <Route path="scenes/capture" element={<CaptureScenePage />} />
+            <Route path="scenes/match" element={<SceneMatchPage />} />
+            <Route path="scenes/match/selections/:selectionId" element={<SceneSelectionPage />} />
+            <Route path="scenes/capture" element={<Navigate to="/scenes/match" replace />} />
             <Route path="scenes/tasks" element={<TasksPage />} />
             <Route path="scenes/tasks/:id" element={<TaskDetailPage />} />
             <Route path="scenes/tasks/:id/result" element={<TaskResultPage />} />

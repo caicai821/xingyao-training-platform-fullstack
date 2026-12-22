@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import type { PrismaClient } from '@prisma/client'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfig } from '../src/config/env.js'
 import type { Providers } from '../src/providers/index.js'
+import type { MonthlyDimensionGenerator } from '../src/providers/monthlyDimensions.js'
 import { runTaskTick } from '../src/services/taskRunner.js'
 import {
   authHeaders,
@@ -140,7 +141,13 @@ describe('交互证据反馈闭环', () => {
           accuracy: 0.8,
         },
         observationScores: [
-          { key: '主动表达次数', score: 4, confidence: 0.8 },
+          {
+            key: '明确表达或回应',
+            score: 4,
+            confidence: 0.8,
+            indicators: { observationCode: 'message' },
+            evidenceText: '请选材料时，在老师等待后说「我想用蓝色」。',
+          },
           { key: '需要的提示次数', score: 2, confidence: 0.7 },
         ],
         idempotencyKey,
@@ -165,8 +172,144 @@ describe('交互证据反馈闭环', () => {
       headers: authHeaders(cookie),
     })
     expect(response.statusCode).toBe(200)
-    return response.json().data as Array<{ action: string }>
+    return response.json().data as Array<{ action: string; note: string }>
   }
+
+  it('本次手写样本与同维近一个月的全部有效历史共同生成个性化描述', async () => {
+    const { learnerId, profileId } = await setupConfirmedProfile()
+    const original = providers.analyzers.handwriting
+    const originalGenerator = providers.monthlyDimensions
+    const inputs: Parameters<MonthlyDimensionGenerator>[0][] = []
+    providers.monthlyDimensions = async (input) => {
+      inputs.push(input)
+      return { cognition: '在分类与匹配任务中能够完成部分要求，持续支持有助于补充分步操作。' }
+    }
+    let shouldFail = false
+    let rating = {
+      score: 3.8,
+      evidenceText: '样本描述｜五组中四组圈选正确，末组仍遗漏一处目标。\n评分理由｜大部分规则应用正确，但遗漏了末组的必要目标，接近第四档。',
+    }
+    providers.analyzers.handwriting = {
+      mode: 'llm',
+      async analyze(req) {
+        return {
+          jobId: req.jobId,
+          analyzerId: 'test-handwriting',
+          analyzerVersion: 'sample-rating-v1',
+          status: shouldFail ? 'failed' : 'succeeded',
+          ...(shouldFail ? { error: { code: 'PROVIDER_TIMEOUT', message: '外接模型响应超时' } } : {}),
+          dimensions: shouldFail ? [] : [{
+            key: 'cognition', ...rating, confidence: 0.7,
+            indicators: {
+              profileBasisVersion: 'research-v1', sampleScoringVersion: 'sample-rating-v1',
+              observationCode: 'problemSolving',
+            },
+          }],
+          warnings: [],
+          meta: { sampleObservation: '可见两列图形和圈选标记。' },
+          isDemo: false,
+          mode: 'llm',
+        }
+      },
+    }
+    try {
+      const other = await createLearner()
+      const earlier = [
+        { days: 5, learnerId, summary: '较早的分类观察中能按单一形状分组。' },
+        { days: 18, learnerId, summary: '较早的配对观察中在持续支持下完成。' },
+        { days: 45, learnerId, summary: '超过一个月的旧样本。' },
+        { days: 4, learnerId: other.id, summary: '其他学员的采集观察。' },
+      ]
+      for (const item of earlier) {
+        const sample = await prisma.observationSample.create({
+          data: {
+            learnerId: item.learnerId, kind: 'handwriting_image', guardianConsent: true, status: 'SUCCEEDED',
+            createdAt: new Date(Date.now() - item.days * 86_400_000),
+          },
+        })
+        await prisma.abilityEvidence.create({
+          data: {
+            learnerId: item.learnerId, sampleId: sample.id, dimensionKey: 'cognition', source: 'handwriting',
+            generatedBy: 'api', score: 3, confidence: 0.7,
+            features: { profileBasisVersion: 'research-v1' }, summary: item.summary,
+          },
+        })
+      }
+      const interaction = '场景操作中根据当前规则将目标物件正确归类。'
+      await prisma.abilityEvidence.createMany({ data: [
+        {
+          learnerId, dimensionKey: 'cognition', source: 'interaction', generatedBy: 'device',
+          score: 3, confidence: 0.8, features: { profileBasisVersion: 'research-v1' }, summary: interaction,
+        },
+        {
+          learnerId, dimensionKey: 'cognition', source: 'questionnaire', generatedBy: 'api',
+          score: 3, confidence: 0.8, features: { resultId: 'form', mode: 'quick', percent: 50 },
+          summary: '问卷参考评分',
+        },
+      ] })
+      const plain = await prisma.observationSample.create({
+        data: { learnerId, kind: 'handwriting_image', guardianConsent: true },
+      })
+      const analyze = (id: string) => app.inject({
+        method: 'POST',
+        url: `/api/v1/observation-samples/${id}/analyze`,
+        headers: authHeaders(cookie),
+      })
+      const scored = await analyze(plain.id)
+      expect(scored.statusCode).toBe(200)
+      expect(scored.json().data.result).toMatchObject({
+        status: 'succeeded',
+        dimensions: [expect.objectContaining({ key: 'cognition', score: 3.8 })],
+      })
+      expect(scored.json().data.profileId).toBe(profileId)
+      const profile = await getProfile(profileId)
+      const stored = await prisma.abilityEvidence.findFirstOrThrow({ where: { learnerId, sampleId: plain.id } })
+      expect(profile.fusionSnapshot.dimensions.filter((item: { score: number | null }) => item.score !== null))
+        .toEqual([expect.objectContaining({ key: 'cognition', evidenceRefs: expect.arrayContaining([stored.id]) })])
+      expect(stored.score).toBe(3.8)
+      expect(stored.summary).toContain('接近第四档')
+      expect(profile.summary).toContain('五组中四组圈选正确，末组仍遗漏一处目标。')
+      const sampleRevision = (await profileHistory(profileId)).find((item) => item.action === 'auto_updated')
+      expect(sampleRevision?.note).toBe('这次的手写样本评分已计入画像。\n这版画像有 1 个维度的评分。')
+      expect(profile.dimensionInsights.cognition).toContain('大部分规则应用正确，但遗漏了末组的必要目标')
+      expect(inputs).toHaveLength(1)
+      expect(inputs[0].latestAnalysis).toMatchObject([{ dimension: 'cognition', summary: stored.summary }])
+      expect(inputs[0].history.map((row) => row.summary).sort()).toEqual([
+        earlier[0].summary, earlier[1].summary, interaction,
+      ].sort())
+      expect(profile.monthlyDimensionInsights.dimensions.cognition.text).toContain('在分类与匹配任务中')
+
+      shouldFail = true
+      const failed = await analyze(plain.id)
+      expect(failed.json().data.result.status).toBe('failed')
+      expect(failed.json().data.sample.rawFeatures.dimensions).toMatchObject([
+        { key: 'cognition', score: 3.8 },
+      ])
+      expect(await getProfile(profileId)).toEqual(profile)
+      expect(inputs).toHaveLength(1)
+      expect(await prisma.abilityEvidence.findUnique({ where: { id: stored.id } })).toEqual(stored)
+
+      shouldFail = false
+      rating = {
+        score: 3.7,
+        evidenceText: '样本描述｜前三组圈选正确，最后两组各漏圈一个目标。\n评分理由｜已正确运用分类规则，两组分别遗漏必要目标，得分接近第四档。',
+      }
+      const retried = await analyze(plain.id)
+      expect(retried.json().data.result).toMatchObject({
+        status: 'succeeded',
+        dimensions: [expect.objectContaining({ key: 'cognition', score: 3.7 })],
+      })
+      expect(await prisma.abilityEvidence.count({ where: { learnerId, sampleId: plain.id } })).toBe(1)
+      expect(await prisma.abilityEvidence.findUnique({ where: { id: stored.id } })).toMatchObject({
+        score: 3.7, summary: rating.evidenceText,
+      })
+      expect((await getProfile(profileId)).dimensionInsights.cognition).toContain('两组分别遗漏必要目标')
+      expect(inputs).toHaveLength(2)
+    } finally {
+      providers.analyzers.handwriting = original
+      providers.monthlyDimensions = originalGenerator
+    }
+  })
 
   it('① 上报交互证据后画像 status=unconfirmed，且多一条 action=feedback 修订', async () => {
     const { learnerId, profileId } = await setupConfirmedProfile()
@@ -187,6 +330,29 @@ describe('交互证据反馈闭环', () => {
     )
     // 需集成复核：闭环应落一条 profile_feedbacks
     expect(await prisma.profileFeedback.count({ where: { profileId } })).toBe(1)
+  })
+
+  it('只上报场景交互也会更新近一个月的维度描述', async () => {
+    const { learnerId, profileId } = await setupConfirmedProfile()
+    const original = providers.monthlyDimensions
+    const inputs: Parameters<MonthlyDimensionGenerator>[0][] = []
+    providers.monthlyDimensions = async (input) => {
+      inputs.push(input)
+      return Object.fromEntries(input.history.map(({ dimension }) => [dimension, '在提供足够等待时间时能表达想法。']))
+    }
+    try {
+      expect((await reportInteraction(learnerId, 'monthly-interaction')).statusCode).toBe(201)
+      await vi.waitFor(async () => {
+        expect((await getProfile(profileId)).monthlyDimensionInsights?.dimensions.communication.text)
+          .toContain('能表达想法')
+      })
+      expect(inputs).toHaveLength(1)
+      expect(inputs[0].history).toEqual(expect.arrayContaining([
+        expect.objectContaining({ dimension: 'communication', source: '场景交互' }),
+      ]))
+    } finally {
+      providers.monthlyDimensions = original
+    }
   })
 
   it('② 同一 idempotencyKey 重复上报只产生 1 次修订、分数不叠加', async () => {
@@ -217,13 +383,40 @@ describe('交互证据反馈闭环', () => {
     expect(profileAfterSecond.dimensionInsights).toEqual(profileAfterFirst.dimensionInsights)
   })
 
-  it('③ 闭环修订后 dimensionInsights 仍为 8 键（不把 12 维写回画像）', async () => {
+  it('③ 更新 12 维解读，并且提示次数不会写成执行功能', async () => {
     const { learnerId, profileId } = await setupConfirmedProfile()
     const response = await reportInteraction(learnerId, 'feedback-key-insights')
     expect([200, 201]).toContain(response.statusCode)
 
     const profile = await getProfile(profileId)
-    expect(Object.keys(profile.dimensionInsights)).toHaveLength(8)
+    expect(Object.keys(profile.dimensionInsights)).toHaveLength(12)
+    expect(profile.dimensionInsights.communication).toBe('请选材料时，在老师等待后说「我想用蓝色」。')
+    const observation = await prisma.abilityEvidence.findFirstOrThrow({
+      where: { learnerId, source: 'interaction', dimensionKey: 'communication' },
+    })
+    expect(observation.summary).toContain('WHO ICF')
+    expect(profile.dimensionInsights.executiveFunction).toBe('暂无评分记录。')
+    expect(await prisma.abilityEvidence.count({ where: { learnerId, source: 'interaction' } })).toBe(1)
+  })
+
+  it('只有通用交互指标时保留日志，画像和能力证据不变', async () => {
+    const { learnerId, profileId } = await setupConfirmedProfile()
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/interaction-evidence',
+      headers: authHeaders(cookie),
+      payload: {
+        learnerId,
+        eventType: 'task_completed',
+        metrics: { completed: true, durationMs: 12000, promptCount: 2 },
+        observationScores: [{ key: '需要的提示次数', score: 2, confidence: 0.7 }],
+      },
+    })
+    expect(response.statusCode).toBe(201)
+    expect(response.json().data.feedback).toBeNull()
+    expect(await prisma.interactionEvidence.count({ where: { learnerId } })).toBe(1)
+    expect(await prisma.abilityEvidence.count({ where: { learnerId, source: 'interaction' } })).toBe(0)
+    expect((await getProfile(profileId)).status).toBe('confirmed')
   })
 
   it('④ 确认后恢复 confirmed，新建 goal 仍能自动关联该 profileId', async () => {

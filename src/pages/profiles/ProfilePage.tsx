@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { isRecordedScore, PROFILE_BASIS } from '../../../server/src/config/profileBasis'
+import { MONTHLY_DIMENSION_INSIGHT_VERSION, monthlyObservationStart } from '../../../server/src/config/monthlyDimensionInsights'
+import { sampleEvidenceSections } from '../../../server/src/config/sampleEvidenceText'
+import { useMemo } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ClipboardList, Sparkles, UserRound } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
@@ -11,20 +14,88 @@ import {
   SectionCard,
 } from '@/components/ui'
 import { RadarChart } from '@/components/charts'
-import { ABILITY_DIMENSIONS, FUSION_DIMENSIONS } from '@/lib/constants'
-import { fusionRadarData } from '@/lib/fusion'
+import { FUSION_DIMENSIONS } from '@/lib/constants'
+import { currentProfileFusion, fusionRadarData } from '@/lib/fusion'
 import {
   assessmentAverage,
   latestAssessmentFor,
   latestProfileFor,
+  profileSummaryText,
   radarData,
 } from '@/lib/selectors'
 import { formatDate, formatDateTime } from '@/lib/utils'
-import type { AbilityDimensionKey, AssessmentFusion } from '@/types'
+import type { AbilityDimensionKey, AbilityProfile } from '@/types'
+
+function ProfileDimensionDescriptions({ profile }: { profile?: AbilityProfile }) {
+  const stored = profile?.monthlyDimensionInsights
+  const monthly = stored?.version === MONTHLY_DIMENSION_INSIGHT_VERSION &&
+    stored.sourceFusionId === profile?.fusionId ? stored : undefined
+  const cutoff = monthlyObservationStart(new Date()).toISOString()
+  const scored = new Set(
+    currentProfileFusion(profile)?.dimensions.filter(({ score }) => isRecordedScore(score)).map(({ key }) => key),
+  )
+  const dimensions = FUSION_DIMENSIONS.map(({ key, shortName }) => {
+    const insight = monthly?.dimensions[key]
+    const recent = insight && insight.oldestObservationAt >= cutoff ? insight.text : undefined
+    const stored = scored.has(key) ? profile?.dimensionInsights[key]?.trim() : undefined
+    const observation = stored?.startsWith('本次观察：') ? sampleEvidenceSections(stored).description : stored
+    const text = recent?.trim() || observation
+    return { key, shortName, text, recent: Boolean(recent) }
+  })
+  const visible = profile ? dimensions.filter(({ text }) => text) : dimensions
+  const pending = profile ? dimensions.filter(({ text }) => !text) : []
+  const grid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-x-6 gap-y-5'
+
+  function renderDimension({ key, shortName, text, recent }: typeof dimensions[number]) {
+    const description = (
+      <p className="mt-1 text-caption leading-6 text-ink-600">{PROFILE_BASIS[key].description}</p>
+    )
+    return (
+      <section key={key} className="min-w-0">
+        <h4 className="flex items-center gap-2 text-label font-semibold text-ink-800">
+          <span className="size-1.5 shrink-0 rounded-full bg-brand-500" aria-hidden="true" />
+          {shortName}
+        </h4>
+        {text ? (
+          <>
+            <p className="mt-1 text-caption text-ink-500">{recent ? '近一个月' : '已有记录'}</p>
+            <p className="mt-0.5 whitespace-pre-line break-words text-caption leading-6 text-ink-800">{text}</p>
+            <details className="mt-1">
+              <summary className="cursor-pointer text-caption text-ink-500 hover:text-brand-600">维度说明</summary>
+              {description}
+            </details>
+          </>
+        ) : description}
+      </section>
+    )
+  }
+
+  return (
+    <div className="border-t border-line px-4 py-4 sm:px-6 sm:py-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-label font-semibold text-ink-800">{profile ? '各维度的表现' : '维度说明'}</h3>
+        {monthly && visible.some(({ recent }) => recent) && (
+          <p className="text-caption text-ink-500">
+            近一个月的记录 · 整理于 {formatDateTime(monthly.generatedAt)}
+          </p>
+        )}
+      </div>
+      {visible.length > 0 && <div className={`mt-3 ${grid}`}>{visible.map(renderDimension)}</div>}
+      {pending.length > 0 && (
+        <details className="mt-4 border-t border-line pt-3">
+          <summary className="cursor-pointer text-caption text-ink-500 hover:text-brand-600">
+            {pending.length} 个维度暂无表现记录
+          </summary>
+          <div className={`mt-3 ${grid}`}>{pending.map(renderDimension)}</div>
+        </details>
+      )}
+    </div>
+  )
+}
 
 export default function ProfilePage() {
   const { learnerId } = useParams()
-  const { learners, assessments, profiles, services } = useAppData()
+  const { learners, assessments, profiles } = useAppData()
 
   const learner = learners.find((item) => item.id === learnerId)
   const latestAssessment = useMemo(
@@ -35,21 +106,6 @@ export default function ProfilePage() {
     () => (learnerId ? latestProfileFor(profiles, learnerId) : undefined),
     [profiles, learnerId],
   )
-
-  const [fusions, setFusions] = useState<AssessmentFusion[]>([])
-  useEffect(() => {
-    if (!learnerId) return
-    let alive = true
-    void services.evidence
-      .listFusions(learnerId)
-      .then((items) => {
-        if (alive) setFusions(items)
-      })
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [learnerId, services, latestProfile?.id])
 
   if (!learner) {
     return (
@@ -77,8 +133,8 @@ export default function ProfilePage() {
         <Card>
           <EmptyState
             icon={<Sparkles />}
-            title="暂无自动能力画像"
-            description="完成样本采集或场景交互后，系统会自动生成十二维画像。"
+            title="还没有能力画像"
+            description="上传样本或记录一次场景交互。有可评分的观察时，就会生成画像。"
             action={
               <Link to={`/profiles/collect?learner=${learner.id}`}>
                 <Button icon={<ClipboardList />}>前往采集与交互</Button>
@@ -86,12 +142,15 @@ export default function ProfilePage() {
             }
           />
         </Card>
+        <Card className="mt-5 p-0">
+          <ProfileDimensionDescriptions />
+        </Card>
       </div>
     )
   }
 
-  const fusionData = latestProfile.fusionSnapshot ?? fusions[0]
-  const fusionDimensions = fusionData?.dimensions ?? []
+  const fusionData = currentProfileFusion(latestProfile)
+  const summary = profileSummaryText(latestProfile)
   const radarPoints = fusionData
     ? fusionRadarData(fusionData)
     : latestAssessment
@@ -99,57 +158,52 @@ export default function ProfilePage() {
       : []
   const secondaryPoints =
     fusionData && latestAssessment
-      ? FUSION_DIMENSIONS.map((dimension) => ({
-          label: dimension.shortName,
-          value:
-            latestAssessment.scores[dimension.key as AbilityDimensionKey]?.score ??
-            fusionDimensions.find((item) => item.key === dimension.key)?.score ??
-            3,
-        }))
+      ? FUSION_DIMENSIONS.map((dimension) => {
+          const entry = latestAssessment.scores[dimension.key as AbilityDimensionKey]
+          return { label: dimension.shortName, value: isRecordedScore(entry?.score) ? entry.score : null }
+        })
       : undefined
-  const overallScore = fusionDimensions.length
-    ? fusionDimensions.reduce((sum, item) => sum + item.score, 0) / fusionDimensions.length
+  const overallScore = fusionData
+    ? fusionData.overallScore
     : latestAssessment
       ? assessmentAverage(latestAssessment)
       : 0
-  const insightEntries = ABILITY_DIMENSIONS.map((dimension) => ({
-    key: dimension.key,
-    name: dimension.shortName,
-    text: latestProfile.dimensionInsights[dimension.key] ?? '',
-  })).filter((item) => item.text)
-
   return (
     <div className="animate-fade-up">
       <PageHeader
         title={`${learner.name} · 能力画像`}
-        description={`基于样本采集与场景交互自动生成，更新于 ${formatDateTime(latestProfile.updatedAt)}。`}
+        description={`最近更新于 ${formatDateTime(latestProfile.updatedAt)}`}
         breadcrumbs={[{ label: '画像总览', to: '/profiles' }, { label: learner.name }]}
+        actions={<Link to={`/scripts/new?learner=${learner.id}`}><Button>生成训练脚本</Button></Link>}
       />
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)] xl:items-stretch">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)] xl:items-start">
         <SectionCard
           title="十二维能力画像"
           icon={<Sparkles />}
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone="brand" className="tnum">
-                综合 {overallScore.toFixed(1)}
+                综合 {overallScore ? overallScore.toFixed(1) : '—'}
               </Badge>
               {fusionData ? (
-                <Badge tone="success">已自动确认</Badge>
+                <Badge tone={latestProfile.status === 'confirmed' ? 'success' : 'neutral'}>
+                  {latestProfile.status === 'confirmed' ? '已确认' : '待确认'}
+                </Badge>
               ) : (
-                <Badge tone="neutral">旧版 8 维</Badge>
+                <Badge tone="neutral">{latestAssessment ? '人工参考' : '待观察'}</Badge>
               )}
             </div>
           }
-          className="flex h-full min-w-0 flex-col"
-          contentClassName="flex flex-1 flex-col p-0"
+          className="min-w-0"
+          contentClassName="p-0"
         >
           <div className="px-3 pb-2 pt-4 sm:px-6 sm:pt-6">
             {radarPoints.length ? (
               <RadarChart
                 data={radarPoints}
                 secondary={secondaryPoints}
+                connectMissingAsZero
                 legend={
                   secondaryPoints
                     ? { primary: '十二维融合', secondary: '人工参考' }
@@ -161,8 +215,8 @@ export default function ProfilePage() {
               <EmptyState
                 compact
                 icon={<Sparkles />}
-                title="暂无融合结果"
-                description="完成样本采集或场景交互后会自动生成。"
+                title="还没有维度评分"
+                description="有可评分的样本或训练观察后，就能看到各维度的分数。"
               />
             )}
             {latestAssessment && secondaryPoints && (
@@ -172,46 +226,27 @@ export default function ProfilePage() {
             )}
           </div>
 
-          {insightEntries.length > 0 && (
-            <div className="mt-4 flex-1 border-t border-line px-4 py-4 sm:px-6 sm:py-5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-label font-semibold text-ink-800">维度说明</h3>
-                <span className="tnum text-caption text-ink-400">
-                  共 {insightEntries.length} 条说明
-                </span>
-              </div>
-              <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] gap-x-6 gap-y-4">
-                {insightEntries.map((item) => (
-                  <div key={item.key} className="min-w-0">
-                    <p className="flex items-center gap-2 text-label font-semibold text-ink-800">
-                      <span
-                        className="size-1.5 shrink-0 rounded-full bg-brand-500"
-                        aria-hidden="true"
-                      />
-                      {item.name}
-                    </p>
-                    <p className="mt-1 text-caption leading-6 text-ink-500">{item.text}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <ProfileDimensionDescriptions profile={latestProfile} />
         </SectionCard>
 
         <SectionCard
-          title="文字解读"
+          title="画像要点"
           icon={<ClipboardList />}
-          className="flex h-full min-w-0 flex-col"
-          contentClassName="flex flex-1 flex-col p-4 sm:p-5"
+          className="order-first min-w-0 xl:order-none"
+          actions={
+            <Link to={`/profiles/analysis?learner=${encodeURIComponent(learner.id)}`} className="text-caption font-medium text-brand-600">
+              查看依据和更新记录
+            </Link>
+          }
         >
-          <div className="flex flex-1 flex-col gap-5 xl:justify-between">
-            {latestProfile.summary && (
-              <p className="text-body leading-7 text-ink-700">{latestProfile.summary}</p>
+          <div className="flex flex-col gap-5">
+            {summary && (
+              <p className="whitespace-pre-line break-words text-body leading-7 text-ink-800">{summary}</p>
             )}
 
             {latestProfile.strengths.length > 0 && (
               <div>
-                <p className="mb-2 text-label font-semibold text-success-600">已有优势</p>
+                <p className="mb-2 text-label font-semibold text-success-600">做得好的地方</p>
                 <div className="flex flex-wrap gap-1.5">
                   {latestProfile.strengths.map((item) => (
                     <span
@@ -228,7 +263,7 @@ export default function ProfilePage() {
             {latestProfile.developmentAreas.length > 0 && (
               <div>
                 <p className="mb-2 text-label font-semibold text-warning-600">
-                  值得关注的发展方向
+                  还需要支持的地方
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {latestProfile.developmentAreas.map((item) => (
@@ -245,7 +280,7 @@ export default function ProfilePage() {
 
             {latestProfile.recommendations.length > 0 && (
               <div>
-                <p className="mb-2 text-label font-semibold text-ink-700">建议的下一步</p>
+                <p className="mb-2 text-label font-semibold text-ink-700">下一步可以怎么练</p>
                 <ul className="space-y-2">
                   {latestProfile.recommendations.map((item, index) => (
                     <li key={item} className="flex gap-2 text-caption leading-6 text-ink-600">
@@ -259,20 +294,20 @@ export default function ProfilePage() {
               </div>
             )}
 
-            {!latestProfile.summary &&
+            {!summary &&
               latestProfile.strengths.length === 0 &&
               latestProfile.developmentAreas.length === 0 &&
               latestProfile.recommendations.length === 0 && (
-                <p className="text-caption text-ink-400">暂无文字解读。</p>
+                <p className="text-caption text-ink-500">有具体表现的维度会显示在「各维度的表现」里。</p>
               )}
 
             {latestProfile.observationSnapshot && (
-              <div className="border-t border-line pt-4">
-                <p className="text-caption font-semibold text-ink-700">观察快照</p>
-                <p className="mt-1 text-caption leading-6 text-ink-500">
+              <details className="border-t border-line pt-4">
+                <summary className="cursor-pointer text-caption font-semibold text-ink-700">补充观察记录</summary>
+                <p className="mt-1 whitespace-pre-line break-words text-caption leading-6 text-ink-500">
                   {latestProfile.observationSnapshot}
                 </p>
-              </div>
+              </details>
             )}
           </div>
         </SectionCard>

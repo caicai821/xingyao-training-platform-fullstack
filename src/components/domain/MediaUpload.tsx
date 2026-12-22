@@ -3,6 +3,7 @@ import { AlertCircle, FileText, Trash2, UploadCloud } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { ProgressBar } from '@/components/ui/feedback'
 import { cn, formatFileSize } from '@/lib/utils'
+import { matchesAccept } from '@/lib/mediaAccept'
 import { errorMessage } from '@/hooks/useAsyncAction'
 
 export interface MediaUploadOptions {
@@ -25,21 +26,6 @@ export interface MediaUploadProps {
   onDone?: () => void
 }
 
-function matchesAccept(file: File, accept: string): boolean {
-  const tokens = accept
-    .split(',')
-    .map((token) => token.trim().toLowerCase())
-    .filter(Boolean)
-  if (!tokens.length) return true
-  const name = file.name.toLowerCase()
-  const type = file.type.toLowerCase()
-  return tokens.some((token) => {
-    if (token.endsWith('/*')) return type.startsWith(token.slice(0, -1))
-    if (token.startsWith('.')) return name.endsWith(token)
-    return type === token
-  })
-}
-
 /**
  * 可复用媒体上传：拖拽 / 点击选择、进度、监护人授权、文件名与大小校验、图片预览。
  * 仅使用文件输入，不申请摄像头 / 麦克风等设备权限。
@@ -56,6 +42,8 @@ export function MediaUpload({
   onDone,
 }: MediaUploadProps) {
   const inputRef = useRef<HTMLInputElement>(null)
+  /** 每次选文件/清空自增，用于丢弃迟到的预览读取结果 */
+  const readTokenRef = useRef(0)
   const [file, setFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [progress, setProgress] = useState(0)
@@ -83,16 +71,24 @@ export function MediaUpload({
     setProgress(0)
     setConsent(false)
     if (picked.type.startsWith('image/')) {
+      const token = readTokenRef.current + 1
+      readTokenRef.current = token
       const reader = new FileReader()
-      reader.onload = () => setPreviewUrl(String(reader.result))
-      reader.onerror = () => setPreviewUrl(null)
+      reader.onload = () => {
+        if (readTokenRef.current === token) setPreviewUrl(String(reader.result))
+      }
+      reader.onerror = () => {
+        if (readTokenRef.current === token) setPreviewUrl(null)
+      }
       reader.readAsDataURL(picked)
     } else {
+      readTokenRef.current += 1
       setPreviewUrl(null)
     }
   }
 
   const clearFile = () => {
+    readTokenRef.current += 1
     setFile(null)
     setPreviewUrl(null)
     setProgress(0)
@@ -265,7 +261,7 @@ export function MediaUpload({
           <span className="leading-5 text-ink-600">
             已获得监护人授权
             <span className="mt-0.5 block text-caption text-ink-400">
-              样本将上传至平台，并发送给第三方大模型服务进行分析；请确认已取得样本采集与分析的监护人同意。
+              样本将上传至平台，由分析服务进行处理；请确认已取得样本采集与分析的监护人同意。
             </span>
           </span>
         </label>

@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import {
   ArrowRight,
   Box,
-  Camera,
+  SlidersHorizontal,
   CheckCircle2,
   FileText,
   Image as ImageIcon,
@@ -38,12 +38,12 @@ const methods = [
     icon: ListChecks,
   },
   {
-    key: 'capture',
-    title: '实景重建',
-    description: '用空教室照片重建照片级 3DGS 场景。',
-    points: ['手机拍摄 100–300 张', '3DGS 接近实拍', '本地场景包 · 实验功能'],
-    to: '/scenes/capture',
-    icon: Camera,
+    key: 'match',
+    title: '个性化匹配',
+    description: '按学员的训练目标、感官偏好和兴趣匹配场景。',
+    points: ['组合多项个性化条件', '优先查看符合更多条件的场景', '预览后选用场景'],
+    to: '/scenes/match',
+    icon: SlidersHorizontal,
   },
 ] as const
 
@@ -55,7 +55,7 @@ export function SceneCanvasHero() {
           <p className="text-[11px] font-medium tracking-[0.08em] text-ink-400">3D 场景生成</p>
           <h1 className="mt-1 text-page font-semibold text-ink-900">场景生成</h1>
           <p className="mt-1 max-w-2xl text-label leading-5 text-ink-500">
-            文本、图像、训练脚本用于生成式场景；实景重建用于核心教室的照片级 3DGS 场景。生成后编排为可训练场景包。
+            通过文本、图像或训练脚本生成场景，也能按学员需求匹配已有场景。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -117,7 +117,7 @@ export function SceneCanvasHero() {
                   ))}
                 </ul>
                 <span className="mt-auto inline-flex items-center gap-1.5 pt-5 text-label font-medium text-brand-700">
-                  开始创建
+                  {method.key === 'match' ? '开始匹配' : '开始创建'}
                   <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
                 </span>
               </div>

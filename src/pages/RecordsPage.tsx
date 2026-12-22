@@ -31,7 +31,7 @@ import {
   TaskStatusBadge,
 } from '@/components/domain/StatusBadges'
 import { AssociationTrail } from '@/components/domain/WorkflowChain'
-import { latestProfileFor, latestTaskStatus } from '@/lib/selectors'
+import { isSceneOnlyScript, latestProfileFor, latestTaskStatus } from '@/lib/selectors'
 import {
   SCRIPT_STATUS_LABELS,
   TASK_STATUS_LABELS,
@@ -107,7 +107,7 @@ export default function RecordsPage() {
         return (
           task.sceneName.toLowerCase().includes(keyword) ||
           task.code.toLowerCase().includes(keyword) ||
-          task.prompt.toLowerCase().includes(keyword)
+          (task.sourceType !== 'script' && task.prompt?.toLowerCase().includes(keyword))
         )
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
@@ -129,7 +129,7 @@ export default function RecordsPage() {
 
   const drawerScript = drawerScriptId ? scriptMap.get(drawerScriptId) : undefined
   const drawerLearner = drawerScript ? learnerMap.get(drawerScript.learnerId) : undefined
-  const drawerGoal = drawerScript ? goalMap.get(drawerScript.goalId) : undefined
+  const drawerGoal = drawerScript?.goalId ? goalMap.get(drawerScript.goalId) : undefined
   const drawerProfile = drawerScript
     ? latestProfileFor(profiles, drawerScript.learnerId)
     : undefined
@@ -340,7 +340,7 @@ export default function RecordsPage() {
               <TBody>
                 {pagedScripts.map((script) => {
                   const learner = learnerMap.get(script.learnerId)
-                  const goal = goalMap.get(script.goalId)
+                  const goal = script.goalId ? goalMap.get(script.goalId) : undefined
                   const relatedTasks = tasks.filter((task) => task.scriptId === script.id)
                   const latestTask = latestTaskStatus(relatedTasks)
                   const relatedAssets = assets.filter((asset) => asset.scriptId === script.id)
@@ -349,7 +349,7 @@ export default function RecordsPage() {
                       <TD>
                         <p className="text-balance text-label font-medium text-ink-800">{script.name}</p>
                         <p className="mt-0.5 text-caption text-ink-400">
-                          {script.code} · v{script.version} · {script.steps.length} 个步骤
+                          {script.code}{!isSceneOnlyScript(script) && ` · v${script.version} · ${script.steps.length} 个步骤`}
                         </p>
                       </TD>
                       <TD>{learner?.name ?? '—'}</TD>
@@ -556,7 +556,7 @@ export default function RecordsPage() {
               <div className="rounded-lg border border-line p-3">
                 <p className="text-caption text-ink-400">版本 / 步骤</p>
                 <p className="mt-1 text-label text-ink-700">
-                  v{drawerScript.version} · {drawerScript.steps.length} 个步骤
+                  {isSceneOnlyScript(drawerScript) ? (drawerScript.source === 'profile' ? '按能力画像生成' : '按训练目标生成') : `v${drawerScript.version} · ${drawerScript.steps.length} 个步骤`}
                 </p>
               </div>
             </div>

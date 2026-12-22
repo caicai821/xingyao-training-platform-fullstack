@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   Box,
   Image as ImageIcon,
   ListChecks,
+  Maximize,
+  Minimize,
   Pencil,
   Play,
   Plus,
@@ -13,6 +15,8 @@ import {
   X,
 } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
+import { useAuth } from '@/context/AuthContext'
+import { SceneLibraryAdminPanel } from '@/components/scenes/SceneLibraryAdminPanel'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -34,10 +38,10 @@ import { AssociationTrail } from '@/components/domain/WorkflowChain'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import { ScenePreview } from '@/components/domain/ScenePreview'
 import { AnchorCalibrator } from '@/components/training/AnchorCalibrator'
-import { PhotorealStage } from '@/components/training/PhotorealStage'
+import { PhotorealStage, type PhotorealStageControls } from '@/components/training/PhotorealStage'
 import { compileObservationPlan, compileTrainingPlan } from '@/training/compilePlan'
 import { compileClassroomRequestHelpPlan } from '@/training/plans/classroom-request-help'
-import { latestProfileFor } from '@/lib/selectors'
+import { isSceneOnlyScript, latestProfileFor } from '@/lib/selectors'
 import { previewTextureUrl } from '@/services/http'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 import type { SceneAsset } from '@/types'
@@ -52,9 +56,10 @@ interface EditForm {
 
 export default function AssetDetailPage() {
   const { id } = useParams()
-  const { assets, tasks, learners, goals, scripts, profiles, services, refreshAll, loading, initialized } =
+  const { assets, tasks, learners, goals, scripts, profiles, services, refreshAll, loading, initialized, settings } =
     useAppData()
   const { toast } = useToast()
+  const { user } = useAuth()
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState<EditForm | null>(null)
   const [saving, setSaving] = useState(false)
@@ -64,6 +69,54 @@ export default function AssetDetailPage() {
   const [angleOpen, setAngleOpen] = useState(false)
   const [angle, setAngle] = useState<[number, number, number] | null>(null)
   const [savingAngle, setSavingAngle] = useState(false)
+  const [sceneFullscreen, setSceneFullscreen] = useState(false)
+  const sceneSurface = useRef<HTMLDivElement>(null)
+  const sceneControls = useRef<PhotorealStageControls>(null)
+  const fullscreenTrigger = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const active = sceneSurface.current !== null && document.fullscreenElement === sceneSurface.current
+      setSceneFullscreen(active)
+      if (!active) {
+        fullscreenTrigger.current?.focus({ preventScroll: true })
+        fullscreenTrigger.current = null
+      }
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
+  }, [])
+
+  const onSceneReady = useCallback((ready: boolean) => {
+    if (ready && document.fullscreenElement === sceneSurface.current) sceneControls.current?.focus()
+  }, [])
+
+  const openFullscreen = async (trigger: HTMLButtonElement, fromStart = false) => {
+    const surface = sceneSurface.current
+    if (!surface) return
+    if (!document.fullscreenEnabled) {
+      toast({ tone: 'error', title: '当前浏览器无法进入全屏' })
+      return
+    }
+    fullscreenTrigger.current = trigger
+    try {
+      await surface.requestFullscreen()
+      if (fromStart) sceneControls.current?.resetView()
+      sceneControls.current?.focus()
+    } catch {
+      fullscreenTrigger.current = null
+      toast({ tone: 'error', title: '无法进入全屏，请重试' })
+    }
+  }
+
+  const closeFullscreen = async () => {
+    if (document.fullscreenElement !== sceneSurface.current) return
+    try {
+      await document.exitFullscreen()
+    } catch {
+      toast({ tone: 'error', title: '无法退出全屏，请按 Esc' })
+    }
+  }
 
   const asset = assets.find((item) => item.id === id)
 
@@ -218,21 +271,27 @@ export default function AssetDetailPage() {
     }
   }
 
-  const trainingReady = Boolean(asset.planJson && script && learner)
+  const roamPreview = task?.result?.roamPreview
+  const canFullscreen = Boolean(roamPreview && asset.representation === '3dgs' && asset.sceneFileUrl)
+  const sceneOnly = Boolean(roamPreview) || isSceneOnlyScript(script)
+  const trainingReady = !sceneOnly && Boolean(asset.planJson && script && learner)
+  const sourceBadge = roamPreview
+    ? <Badge tone="neutral">本地导入</Badge>
+    : <SourceTypeBadge sourceType={asset.sourceType} />
 
   return (
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
       <PageHeader
         title={asset.name}
-        description={`${asset.sceneType} · 生成于 ${relativeTime(asset.createdAt)}`}
+        description={`${asset.sceneType} · ${roamPreview ? '导入于' : '生成于'} ${relativeTime(asset.createdAt)}`}
         breadcrumbs={[
           { label: '场景资产库', to: '/assets' },
           { label: asset.name },
         ]}
         meta={
           <>
-            <Badge tone="success">已生成</Badge>
-            <SourceTypeBadge sourceType={asset.sourceType} />
+            <Badge tone="success">{roamPreview ? '可预览' : '已生成'}</Badge>
+            {sourceBadge}
           </>
         }
         actions={
@@ -240,7 +299,7 @@ export default function AssetDetailPage() {
             <Link to="/assets">
               <Button variant="outline">返回资产库</Button>
             </Link>
-            {task && (
+            {task && !roamPreview && (
               <Link to={`/scenes/tasks/${task.id}`}>
                 <Button variant="outline" icon={<Box />}>
                   查看生成任务
@@ -252,15 +311,22 @@ export default function AssetDetailPage() {
                 <Button icon={<Play />}>开始训练</Button>
               </Link>
             )}
-            <Button
-              variant="outline"
-              icon={<ListChecks />}
-              onClick={openOrchestration}
-              loading={drafting}
-            >
-              {asset.planJson ? '编辑训练编排' : '编排为训练场景'}
-            </Button>
-            <Button icon={<Pencil />} onClick={() => startEdit(asset)}>
+            {canFullscreen && (
+              <Button icon={<Play />} onClick={(event) => void openFullscreen(event.currentTarget, true)}>
+                开始训练
+              </Button>
+            )}
+            {!sceneOnly && (
+              <Button
+                variant="outline"
+                icon={<ListChecks />}
+                onClick={openOrchestration}
+                loading={drafting}
+              >
+                {asset.planJson ? '编辑训练编排' : '编排为训练场景'}
+              </Button>
+            )}
+            <Button variant={canFullscreen ? 'outline' : undefined} icon={<Pencil />} onClick={() => startEdit(asset)}>
               编辑信息
             </Button>
           </>
@@ -272,24 +338,45 @@ export default function AssetDetailPage() {
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3.5">
               <p className="text-label font-medium text-ink-800">场景预览</p>
-              <Badge tone="success">场景结果</Badge>
+              {canFullscreen ? (
+                <Button variant="outline" size="sm" icon={<Maximize />} onClick={(event) => void openFullscreen(event.currentTarget)}>
+                  全屏观看
+                </Button>
+              ) : <Badge tone="success">场景结果</Badge>}
             </div>
             {asset.representation === '3dgs' && asset.sceneFileUrl ? (
-              <div className="relative aspect-[2/1] w-full overflow-hidden bg-ink-950">
+              <div ref={sceneSurface} className="relative aspect-[2/1] w-full overflow-hidden bg-ink-950 [&:fullscreen]:h-full [&:fullscreen]:aspect-auto">
                 <PhotorealStage
+                  key={asset.id}
                   representation="3dgs"
                   environmentUrl={asset.sceneFileUrl}
-                  anchor={asset.planJson?.anchors?.[0]}
+                  anchor={roamPreview?.anchor ?? asset.planJson?.anchors?.[0]}
+                  browseMode={Boolean(roamPreview)}
+                  walkSpeed={roamPreview?.speed}
+                  controlsRef={canFullscreen ? sceneControls : undefined}
+                  onReady={canFullscreen ? onSceneReady : undefined}
                   reducedMotion
                   quality="preview"
-                  sceneRotation={angle ?? asset.planJson?.sceneRotation}
+                  sceneRotation={roamPreview?.sceneRotation ?? angle ?? asset.planJson?.sceneRotation}
                   scenePivot={asset.planJson?.scenePivot}
                   className="h-full w-full"
                 />
-                <span className="pointer-events-none absolute left-3 top-3 rounded-full bg-ink-950/70 px-2.5 py-1 text-[11px] text-white/75 backdrop-blur">
-                  3DGS 场景预览
-                </span>
-                {!angleOpen && (
+                {sceneFullscreen && (
+                  <button
+                    type="button"
+                    onClick={() => void closeFullscreen()}
+                    className="absolute bottom-4 left-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-ink-950/75 px-3 py-1.5 text-caption text-white transition hover:bg-ink-950"
+                  >
+                    <Minimize className="size-3.5" aria-hidden="true" />
+                    退出全屏
+                  </button>
+                )}
+                {!roamPreview && (
+                  <span className="pointer-events-none absolute left-3 top-3 rounded-full bg-ink-950/70 px-2.5 py-1 text-[11px] text-white/75 backdrop-blur">
+                    3DGS 场景预览
+                  </span>
+                )}
+                {!roamPreview && !angleOpen && (
                   <span className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-ink-950/60 px-2.5 py-1 text-[10px] text-white/50 backdrop-blur">
                     拖动可查看四周 · 双击复位
                   </span>
@@ -302,7 +389,7 @@ export default function AssetDetailPage() {
                     开始训练
                   </Link>
                 )}
-                {!angleOpen && (
+                {!roamPreview && !angleOpen && (
                   <button
                     type="button"
                     onClick={openAngleEditor}
@@ -313,7 +400,7 @@ export default function AssetDetailPage() {
                   </button>
                 )}
 
-                {angleOpen && angle && (
+                {!roamPreview && angleOpen && angle && (
                   <div className="absolute inset-x-3 bottom-3 z-20 rounded-xl border border-white/15 bg-ink-950/88 p-3 text-white shadow-2xl backdrop-blur-md">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -406,7 +493,9 @@ export default function AssetDetailPage() {
               />
             )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-5 py-3.5 text-caption text-ink-400">
-              <span>关联任务 {task?.code ?? '—'}</span>
+              {roamPreview
+                ? <span>导入时间 {formatDateTime(asset.createdAt)}</span>
+                : <span>关联任务 {task?.code ?? '—'}</span>}
               {asset.sceneUrl ? (
                 <a
                   href={asset.sceneUrl}
@@ -418,19 +507,19 @@ export default function AssetDetailPage() {
                 </a>
               ) : asset.sceneFileUrl ? (
                 <a
-                  href={asset.sceneFileUrl}
+                  href={roamPreview ? `${asset.sceneFileUrl}?download=1` : asset.sceneFileUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="font-medium text-brand-600 underline"
                 >
-                  打开模型文件
+                  {roamPreview ? '下载 SPZ' : '打开模型文件'}
                 </a>
               ) : null}
-              <span>生成时间 {formatDateTime(asset.createdAt)}</span>
+              {!roamPreview && <span>生成时间 {formatDateTime(asset.createdAt)}</span>}
             </div>
           </Card>
 
-          <SectionCard title="资产说明" description="用于场景库检索与训练情境说明。">
+          <SectionCard title="资产说明" description={roamPreview ? undefined : '用于场景库检索与训练情境说明。'}>
             <p className="text-label leading-7 text-ink-600">{asset.description}</p>
             <div className="mt-4 flex flex-wrap gap-1.5 border-t border-line pt-4">
               {asset.tags.map((tag) => (
@@ -446,226 +535,238 @@ export default function AssetDetailPage() {
             )}
           </SectionCard>
 
-          <SectionCard
-            title="训练编排"
-            description="把场景资产变成可执行的训练场景包：锚点、热区、步骤映射与观察点。"
-            actions={
-              <Badge tone={asset.planJson ? 'success' : 'neutral'}>
-                {asset.planJson ? '已编排' : '未编排'}
-              </Badge>
-            }
-          >
-            {!asset.planJson ? (
-              <div className="rounded-xl border border-dashed border-line bg-warm px-4 py-5">
-                <p className="flex items-center gap-1.5 text-label font-medium text-ink-700">
-                  <Sparkles className="size-4 text-brand-500" />
-                  还没有训练计划
-                </p>
-                <p className="mt-1 text-caption leading-5 text-ink-500">
-                  生成草稿会根据{script ? '训练脚本步骤' : '场景类型与关键元素'}映射锚点、热区和观察点；
-                  治疗师再按实际画面标定视角。
-                </p>
-                <Button
-                  size="sm"
-                  className="mt-3"
-                  icon={<ListChecks />}
-                  loading={drafting}
-                  onClick={() => void generateDraft()}
-                >
-                  生成训练计划草稿
-                </Button>
-                {!script && (
-                  <p className="mt-2 text-caption text-warning-600">
-                    当前资产未关联训练脚本：只能生成场景观察计划，正式训练需要先关联已确认脚本。
+          {!sceneOnly && (
+            <SectionCard
+              title="训练编排"
+              description="把场景资产变成可执行的训练场景包：锚点、热区、步骤映射与观察点。"
+              actions={
+                <Badge tone={asset.planJson ? 'success' : 'neutral'}>
+                  {asset.planJson ? '已编排' : '未编排'}
+                </Badge>
+              }
+            >
+              {!asset.planJson ? (
+                <div className="rounded-xl border border-dashed border-line bg-warm px-4 py-5">
+                  <p className="flex items-center gap-1.5 text-label font-medium text-ink-700">
+                    <Sparkles className="size-4 text-brand-500" />
+                    还没有训练计划
                   </p>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {[
-                    ['锚点', `${asset.planJson.anchors.length} 个`],
-                    ['热区', `${asset.planJson.hotspots.length} 个`],
-                    ['步骤', `${asset.planJson.steps.length} 个`],
-                    [
-                      '观察点',
-                      `${new Set(asset.planJson.steps.flatMap((step) => step.observationKeys)).size} 个`,
-                    ],
-                  ].map(([label, value]) => (
-                    <div key={label} className="rounded-lg border border-line bg-white px-3 py-2">
-                      <p className="text-caption text-ink-400">{label}</p>
-                      <p className="mt-0.5 text-label font-medium text-ink-800">{value}</p>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-2">
-                  <div className="rounded-lg border border-line p-3">
-                    <p className="text-caption font-medium text-ink-400">视角锚点</p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {asset.planJson.anchors.map((anchor) => (
-                        <Badge key={anchor.id} tone="neutral">
-                          {anchor.label}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="rounded-lg border border-line p-3">
-                    <p className="text-caption font-medium text-ink-400">步骤映射</p>
-                    <div className="mt-2 space-y-1.5">
-                      {asset.planJson.steps.map((step, index) => {
-                        const anchor = asset.planJson?.anchors.find(
-                          (item) => item.id === step.anchorId,
-                        )
-                        return (
-                          <p key={step.stepId} className="truncate text-caption text-ink-600">
-                            {index + 1}. {step.title} → {anchor?.label ?? step.anchorId}
-                          </p>
-                        )
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+                  <p className="mt-1 text-caption leading-5 text-ink-500">
+                    生成草稿会根据{script ? '训练脚本步骤' : '场景类型与关键元素'}映射锚点、热区和观察点；
+                    治疗师再按实际画面标定视角。
+                  </p>
                   <Button
                     size="sm"
-                    variant="outline"
+                    className="mt-3"
                     icon={<ListChecks />}
-                    onClick={openOrchestration}
+                    loading={drafting}
+                    onClick={() => void generateDraft()}
                   >
-                    编辑编排 / 标定视角
+                    生成训练计划草稿
                   </Button>
-                  {trainingReady ? (
-                    <Link to={`/training/asset/${asset.id}`}>
-                      <Button size="sm" icon={<Play />}>
-                        开始训练
-                      </Button>
-                    </Link>
-                  ) : (
-                    <span className="text-caption text-warning-600">
-                      需要关联已确认脚本和学员后才能开始训练。
-                    </span>
+                  {!script && (
+                    <p className="mt-2 text-caption text-warning-600">
+                      当前资产未关联训练脚本：只能生成场景观察计划，正式训练需要先关联已确认脚本。
+                    </p>
                   )}
                 </div>
-              </div>
-            )}
-          </SectionCard>
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {[
+                      ['锚点', `${asset.planJson.anchors.length} 个`],
+                      ['热区', `${asset.planJson.hotspots.length} 个`],
+                      ['步骤', `${asset.planJson.steps.length} 个`],
+                      [
+                        '观察点',
+                        `${new Set(asset.planJson.steps.flatMap((step) => step.observationKeys)).size} 个`,
+                      ],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-lg border border-line bg-white px-3 py-2">
+                        <p className="text-caption text-ink-400">{label}</p>
+                        <p className="mt-0.5 text-label font-medium text-ink-800">{value}</p>
+                      </div>
+                    ))}
+                  </div>
 
-          <SectionCard
-            title="关联链路"
-            description="从学员档案到场景资产的完整关联关系，便于追踪生成依据。"
-          >
-            <AssociationTrail
-              nodes={[
-                {
-                  label: '学员',
-                  value: learner?.name,
-                  to: learner ? `/learners/${learner.id}` : undefined,
-                },
-                {
-                  label: '能力画像',
-                  value: profile
-                    ? profile.status === 'confirmed'
-                      ? '已确认'
-                      : '待确认'
-                    : '未生成',
-                  to: learner ? `/profiles/${learner.id}` : undefined,
-                },
-                {
-                  label: '训练目标',
-                  value: goal?.title,
-                  to: goal ? `/goals?learner=${goal.learnerId}` : undefined,
-                },
-                {
-                  label: '训练脚本',
-                  value: script?.name,
-                  to: script ? `/scripts/${script.id}` : undefined,
-                },
-                {
-                  label: '生成任务',
-                  value: task?.code,
-                  to: task ? `/scenes/tasks/${task.id}` : undefined,
-                },
-                { label: '场景资产', value: asset.name },
-              ]}
-            />
-          </SectionCard>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="rounded-lg border border-line p-3">
+                      <p className="text-caption font-medium text-ink-400">视角锚点</p>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {asset.planJson.anchors.map((anchor) => (
+                          <Badge key={anchor.id} tone="neutral">
+                            {anchor.label}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-line p-3">
+                      <p className="text-caption font-medium text-ink-400">步骤映射</p>
+                      <div className="mt-2 space-y-1.5">
+                        {asset.planJson.steps.map((step, index) => {
+                          const anchor = asset.planJson?.anchors.find(
+                            (item) => item.id === step.anchorId,
+                          )
+                          return (
+                            <p key={step.stepId} className="truncate text-caption text-ink-600">
+                              {index + 1}. {step.title} → {anchor?.label ?? step.anchorId}
+                            </p>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<ListChecks />}
+                      onClick={openOrchestration}
+                    >
+                      编辑编排 / 标定视角
+                    </Button>
+                    {trainingReady ? (
+                      <Link to={`/training/asset/${asset.id}`}>
+                        <Button size="sm" icon={<Play />}>
+                          开始训练
+                        </Button>
+                      </Link>
+                    ) : (
+                      <span className="text-caption text-warning-600">
+                        需要关联已确认脚本和学员后才能开始训练。
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </SectionCard>
+          )}
+
+          {!roamPreview && (
+            <SectionCard
+              title="关联链路"
+              description="从学员档案到场景资产的完整关联关系，便于追踪生成依据。"
+            >
+              <AssociationTrail
+                nodes={[
+                  {
+                    label: '学员',
+                    value: learner?.name,
+                    to: learner ? `/learners/${learner.id}` : undefined,
+                  },
+                  {
+                    label: '能力画像',
+                    value: profile
+                      ? profile.status === 'confirmed'
+                        ? '已确认'
+                        : '待确认'
+                      : '未生成',
+                    to: learner ? `/profiles/${learner.id}` : undefined,
+                  },
+                  {
+                    label: '训练目标',
+                    value: goal?.title,
+                    to: goal ? `/goals?learner=${goal.learnerId}` : undefined,
+                  },
+                  {
+                    label: '训练脚本',
+                    value: script?.name,
+                    to: script ? `/scripts/${script.id}` : undefined,
+                  },
+                  {
+                    label: '生成任务',
+                    value: task?.code,
+                    to: task ? `/scenes/tasks/${task.id}` : undefined,
+                  },
+                  { label: '场景资产', value: asset.name },
+                ]}
+              />
+            </SectionCard>
+          )}
         </div>
 
         <div className="space-y-5 lg:sticky lg:top-24">
+          {!roamPreview && user?.role === 'ADMIN' && settings.apiMode === 'live' &&
+            asset.representation === '3dgs' && !asset.isDemo && !asset.archivedAt && (
+              <SceneLibraryAdminPanel key={asset.id} asset={asset} />
+            )}
           <SectionCard title="资产信息">
             <InfoGrid
               columns={2}
               items={[
                 { label: '场景类型', value: asset.sceneType },
-                { label: '输入来源', value: <SourceTypeBadge sourceType={asset.sourceType} /> },
-                { label: '关联任务', value: task?.code ?? '—' },
+                { label: '输入来源', value: sourceBadge },
                 { label: '资产状态', value: <Badge tone="success">可用</Badge> },
                 { label: '创建时间', value: formatDateTime(asset.createdAt) },
                 { label: '更新时间', value: relativeTime(asset.updatedAt) },
-                {
-                  label: '关联学员',
-                  value: learner ? (
-                    <Link
-                      to={`/learners/${learner.id}`}
-                      className="font-medium text-brand-600 hover:text-brand-700"
-                    >
-                      {learner.name}
-                    </Link>
-                  ) : (
-                    '未关联'
-                  ),
-                },
-                {
-                  label: '训练目标',
-                  value: goal ? (
-                    <Link
-                      to={`/goals?learner=${goal.learnerId}`}
-                      className="text-brand-600 hover:text-brand-700"
-                    >
-                      {goal.title}
-                    </Link>
-                  ) : (
-                    '未关联'
-                  ),
-                },
-                {
-                  label: '训练脚本',
-                  value: script ? (
-                    <Link
-                      to={`/scripts/${script.id}`}
-                      className="text-brand-600 hover:text-brand-700"
-                    >
-                      {script.name}
-                    </Link>
-                  ) : (
-                    '未关联'
-                  ),
-                  icon: undefined,
-                },
+                ...(roamPreview ? [] : [
+                  { label: '关联任务', value: task?.code ?? '—' },
+                  {
+                    label: '关联学员',
+                    value: learner ? (
+                      <Link
+                        to={`/learners/${learner.id}`}
+                        className="font-medium text-brand-600 hover:text-brand-700"
+                      >
+                        {learner.name}
+                      </Link>
+                    ) : (
+                      '未关联'
+                    ),
+                  },
+                  {
+                    label: '训练目标',
+                    value: goal ? (
+                      <Link
+                        to={`/goals?learner=${goal.learnerId}`}
+                        className="text-brand-600 hover:text-brand-700"
+                      >
+                        {goal.title}
+                      </Link>
+                    ) : (
+                      '未关联'
+                    ),
+                  },
+                  {
+                    label: '训练脚本',
+                    value: script ? (
+                      <Link
+                        to={`/scripts/${script.id}`}
+                        className="text-brand-600 hover:text-brand-700"
+                      >
+                        {script.name}
+                      </Link>
+                    ) : (
+                      '未关联'
+                    ),
+                    icon: undefined,
+                  },
+                ]),
               ]}
             />
           </SectionCard>
 
-          <Card className="p-5">
-            <p className="text-label font-medium text-ink-700">后续操作</p>
-            <p className="mt-1 text-caption leading-5 text-ink-400">
-              可基于当前场景继续创建新的生成任务，或在方案记录中查看完整关联链路。
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Link to="/scenes/text">
-                <Button size="sm" icon={<Plus />}>
-                  创建新场景
-                </Button>
-              </Link>
-              <Link to="/records">
-                <Button size="sm" variant="outline">
-                  方案与记录
-                </Button>
-              </Link>
-            </div>
-          </Card>
+          {!roamPreview && (
+            <Card className="p-5">
+              <p className="text-label font-medium text-ink-700">后续操作</p>
+              <p className="mt-1 text-caption leading-5 text-ink-400">
+                可基于当前场景继续创建新的生成任务，或在方案记录中查看完整关联链路。
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Link to="/scenes/text">
+                  <Button size="sm" icon={<Plus />}>
+                    创建新场景
+                  </Button>
+                </Link>
+                <Link to="/records">
+                  <Button size="sm" variant="outline">
+                    方案与记录
+                  </Button>
+                </Link>
+              </div>
+            </Card>
+          )}
 
           <Card className="p-5">
             <p className="text-label font-medium text-ink-700">资产维护</p>

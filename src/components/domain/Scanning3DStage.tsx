@@ -5,7 +5,6 @@ import { cn } from '@/lib/utils'
 
 export interface Scanning3DStageProps {
   progress?: number
-  mode?: 'generation' | 'reconstruction'
   title?: string
   subtitle?: string
   className?: string
@@ -14,25 +13,14 @@ export interface Scanning3DStageProps {
 
 export function Scanning3DStage({
   progress = 45,
-  mode = 'generation',
   title,
   subtitle,
   className,
   compact = false,
 }: Scanning3DStageProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
-  const isReconstruction = mode === 'reconstruction'
-
-  const defaultTitle = isReconstruction
-    ? '3DGS 实景重建中'
-    : '3D 场景生成中'
-
-  const defaultSubtitle = isReconstruction
-    ? '正在提取多视角度特征点、解算相机外参并拟合 3D 高斯泼溅辐射场…'
-    : '正在构建透视空间拓扑、合成环境贴图并计算交互锚点…'
-
-  const displayTitle = title || defaultTitle
-  const displaySubtitle = subtitle || defaultSubtitle
+  const displayTitle = title || '3D 场景生成中'
+  const displaySubtitle = subtitle || '正在构建透视空间拓扑、合成环境贴图并计算交互锚点…'
 
   return (
     <div
@@ -171,7 +159,7 @@ export function Scanning3DStage({
               <span className="absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75 animate-ping" />
               <span className="relative inline-flex size-2 rounded-full bg-cyan-400" />
             </span>
-            {isReconstruction ? '3DGS 实景重建' : 'AI 3D 场景生成'}
+            AI 3D 场景生成
           </span>
           <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-white/5 px-2 py-0.5 text-[10px] text-white/55 backdrop-blur-xs">
             <Radio className="size-3 text-cyan-400 animate-pulse" />
@@ -220,7 +208,7 @@ export function Scanning3DStage({
         <div className="mt-2 flex flex-wrap items-center justify-between text-[10px] text-white/40">
           <span className="inline-flex items-center gap-1">
             <Layers className="size-3 text-cyan-400/80" />
-            {isReconstruction ? '多层神经辐射场与高斯拟合' : '环境贴图与锚点标定'}
+            环境贴图与锚点标定
           </span>
           <span className="inline-flex items-center gap-1">
             <Sparkles className="size-3 text-cyan-400/80" />

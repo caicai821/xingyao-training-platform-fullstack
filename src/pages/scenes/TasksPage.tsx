@@ -22,7 +22,7 @@ import {
   TR,
   Tabs,
 } from '@/components/ui'
-import { Badge, ProgressBar } from '@/components/ui/feedback'
+import { Alert, Badge, ProgressBar } from '@/components/ui/feedback'
 import { SourceTypeBadge, TaskStatusBadge } from '@/components/domain/StatusBadges'
 import { ScenePreview } from '@/components/domain/ScenePreview'
 import { TaskBoard } from '@/components/scenes/TaskBoard'
@@ -39,7 +39,7 @@ const RESULT_PAGE_SIZE = 12
 export default function TasksPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { tasks, learners, refreshTasks } = useAppData()
+  const { tasks, learners, refreshTasks, taskRefreshError } = useAppData()
   const { toast } = useToast()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | SceneTaskStatus>('all')
@@ -97,7 +97,7 @@ export default function TasksPage() {
         return (
           task.sceneName.toLowerCase().includes(keyword) ||
           task.code.toLowerCase().includes(keyword) ||
-          task.prompt.toLowerCase().includes(keyword)
+          (task.sourceType !== 'script' && task.prompt?.toLowerCase().includes(keyword))
         )
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
@@ -247,6 +247,10 @@ export default function TasksPage() {
           </>
         }
       />
+
+      {taskRefreshError && (
+        <Alert tone="warning" title="暂时无法刷新任务状态" description={`${taskRefreshError}。当前显示的是上次获取的状态。`} />
+      )}
 
       <Tabs
         items={[
@@ -422,7 +426,9 @@ export default function TasksPage() {
                             <TaskStatusBadge status={task.status} />
                           </TD>
                           <TD className="whitespace-nowrap">
-                            {active ? (
+                            {task.status === 'pending' ? (
+                              <span className="text-caption text-ink-500">等待接单</span>
+                            ) : active ? (
                               <div className="flex items-center gap-2">
                                 <ProgressBar value={task.progress} size="sm" animated className="w-16" />
                                 <span className="tnum text-caption text-ink-500">{task.progress}%</span>
@@ -433,9 +439,16 @@ export default function TasksPage() {
                                 已完成
                               </span>
                             ) : task.status === 'failed' ? (
-                              <span className="text-caption text-danger-500">已停止</span>
+                              <span className="block max-w-[240px] whitespace-normal text-caption text-danger-500">
+                                {task.error?.message ?? '任务未能完成，请查看详情。'}
+                              </span>
                             ) : (
                               <span className="text-caption text-ink-300">—</span>
+                            )}
+                            {task.notice && (
+                              <p className="mt-1 max-w-[240px] whitespace-normal text-caption text-ink-500">
+                                {task.notice.message}
+                              </p>
                             )}
                           </TD>
                           <TD className="whitespace-nowrap">
@@ -491,11 +504,16 @@ export default function TasksPage() {
                         <p className="mt-1 pl-8 text-caption text-ink-400">
                           {task.code} · {learner?.name ?? '未关联'} · {relativeTime(task.createdAt)}
                         </p>
-                        {active && (
+                        {active && task.status !== 'pending' && (
                           <div className="mt-2 flex items-center gap-2 pl-8">
                             <ProgressBar value={task.progress} size="sm" animated className="max-w-[180px]" />
                             <span className="tnum text-caption text-ink-400">{task.progress}%</span>
                           </div>
+                        )}
+                        {(task.error || task.notice) && (
+                          <p className="mt-2 pl-8 text-caption text-ink-600">
+                            {task.error?.message ?? task.notice?.message}
+                          </p>
                         )}
                       </Link>
                     )

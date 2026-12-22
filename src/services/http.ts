@@ -30,6 +30,10 @@ function resolveUrl(url: string, base: string): string {
   return `${normalizedBase}${url.startsWith('/') ? '' : '/'}${url}`
 }
 
+export function apiResourceUrl(path: string): string {
+  return resolveUrl(path, getSettings().apiBaseUrl)
+}
+
 function parseErrorBody(body: unknown, status: number): ApiError {
   const payload = body as ApiErrorBody | undefined
   return new ApiError(
@@ -63,15 +67,29 @@ async function performFetch(
   timeoutMs: number,
 ): Promise<Response> {
   const controller = new AbortController()
+  const external = init.signal
+  let signal = controller.signal
+  if (external) {
+    if (typeof AbortSignal.any === 'function') {
+      signal = AbortSignal.any([controller.signal, external])
+    } else if (external.aborted) {
+      controller.abort()
+    } else {
+      external.addEventListener('abort', () => controller.abort(), { once: true })
+    }
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     return await fetch(url, {
       ...init,
       credentials: 'include',
-      signal: controller.signal,
+      signal,
     })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
+      if (external?.aborted) {
+        throw new ApiError('请求已取消', 0, 'REQUEST_CANCELLED')
+      }
       throw new ApiError('请求超时，请检查服务地址或稍后重试', 0, 'REQUEST_TIMEOUT')
     }
     throw new ApiError(

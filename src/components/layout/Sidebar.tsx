@@ -4,10 +4,9 @@ import { Link, useNavigate } from 'react-router-dom'
 import {
   ChevronDown,
   ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
   LogOut,
   Moon,
+  Sparkle,
   Sun,
   UserRound,
   X,
@@ -33,7 +32,7 @@ export function Sidebar({
   className,
   theme = 'light',
   collapsed = false,
-  onToggleCollapse,
+  inactive = false,
   onThemeChange,
   onClose,
 }: {
@@ -42,7 +41,7 @@ export function Sidebar({
   className?: string
   theme?: SidebarTheme
   collapsed?: boolean
-  onToggleCollapse?: () => void
+  inactive?: boolean
   onThemeChange?: (theme: SidebarTheme) => void
   onClose?: () => void
 }) {
@@ -53,6 +52,8 @@ export function Sidebar({
   const accountName =
     settings.apiMode === 'live' && user ? user.displayName || user.username : '星耀童行管理员'
   const accountRole = settings.apiMode === 'live' && user ? roleLabel[user.role] : '系统管理员'
+  const showAccountRole = accountName !== accountRole
+  const accountTitle = showAccountRole ? `${accountName} · ${accountRole}` : accountName
   const activeId = resolveActiveNav(pathname)
   const activeGroupId = NAV_SECTIONS.flatMap((section) => section.items).find((item) =>
     item.children?.some((child) => child.id === activeId),
@@ -71,7 +72,7 @@ export function Sidebar({
 
   useEffect(() => {
     setFlyout(null)
-  }, [pathname, collapsed])
+  }, [pathname, collapsed, inactive])
 
   useEffect(() => {
     if (!flyout) return
@@ -154,13 +155,14 @@ export function Sidebar({
   return (
     <div
       className={cn(
-        'app-sidebar flex h-full flex-col overflow-hidden rounded-[20px]',
+        'app-sidebar grid h-full grid-cols-1 grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden rounded-[20px]',
         collapsed && 'is-collapsed',
         className,
       )}
       data-theme={theme}
+      inert={inactive}
     >
-      <div className="sb-header flex shrink-0 items-center gap-2.5 px-3 pb-3 pt-3.5">
+      <div className="sb-header flex items-center gap-2.5 px-3 pb-3 pt-3.5">
         <Link
           to="/dashboard"
           onClick={onNavigate}
@@ -179,38 +181,40 @@ export function Sidebar({
           </p>
         </div>
 
-        {onClose ? (
+        {onClose && (
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭导航"
             title="关闭导航"
-            className="sb-collapse flex size-6 shrink-0 items-center justify-center rounded-full"
+            className="sb-collapse flex size-7 shrink-0 items-center justify-center rounded-full"
           >
             <X className="size-3.5" strokeWidth={1.8} />
           </button>
-        ) : onToggleCollapse ? (
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
-            title={collapsed ? '展开侧栏' : '收起侧栏'}
-            className="sb-collapse flex size-6 shrink-0 items-center justify-center rounded-full"
-          >
-            {collapsed ? (
-              <ChevronsRight className="size-3.5" strokeWidth={1.8} />
-            ) : (
-              <ChevronsLeft className="size-3.5" strokeWidth={1.8} />
-            )}
-          </button>
-        ) : null}
+        )}
       </div>
 
-      <div className="sb-divider mx-3 h-px shrink-0" />
+      <div className="sb-divider mx-3 h-px" />
+
+      {!collapsed && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none relative col-start-1 row-start-3 w-20 justify-self-end text-[var(--color-chart-brand)] opacity-15"
+        >
+          <Sparkle className="absolute right-5 top-[7%] size-3 fill-current" />
+          <Sparkle className="absolute right-11 top-[24%] size-2 fill-current" />
+          <Sparkle className="absolute right-5 top-[43%] size-4 fill-current" />
+          <span className="absolute right-12 top-[48%] size-1 rounded-full bg-current opacity-70" />
+          <Sparkle className="absolute right-10 top-[65%] size-2.5 fill-current" />
+          <span className="absolute right-5 top-[76%] size-0.5 rounded-full bg-current" />
+          <Sparkle className="absolute right-7 top-[87%] size-3 fill-current" />
+        </div>
+      )}
 
       <nav
+        aria-label="主导航"
         className={cn(
-          'sb-nav scrollbar-none min-h-0 flex-1 overflow-y-auto',
+          'sb-nav scrollbar-none relative col-start-1 row-start-3 min-h-0 overflow-y-auto',
           collapsed ? 'px-2 pb-3 pt-2.5' : 'px-2.5 pb-3 pt-3',
         )}
       >
@@ -247,17 +251,21 @@ export function Sidebar({
                         title={item.label}
                         onClick={(event) => toggleCollapsedGroup(item, event)}
                         className={cn(
-                          'sb-item relative flex h-11 w-full items-center justify-center rounded-[10px]',
+                          'sb-item block h-11 w-full rounded-full',
                           groupActive && 'is-active',
                         )}
                       >
-                        <Icon className="sb-icon size-[18px] shrink-0" strokeWidth={1.8} />
-                        {badge > 0 && (
-                          <span className="sb-badge absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none">
-                            {badge}
+                        <span className="sb-nav-surface justify-center">
+                          <span className="sb-icon-plate size-[34px]" aria-hidden="true">
+                            <Icon className="size-[18px]" strokeWidth={1.8} />
                           </span>
-                        )}
-                        <ChevronRight className="sb-collapsed-caret size-2.5" strokeWidth={2.2} />
+                          {badge > 0 && (
+                            <span className="sb-badge absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none">
+                              {badge}
+                            </span>
+                          )}
+                          <ChevronRight className="sb-collapsed-caret size-2.5" strokeWidth={2.2} />
+                        </span>
                       </button>
                     )
                   }
@@ -271,27 +279,31 @@ export function Sidebar({
                           setOpenGroups((previous) => ({ ...previous, [item.id]: !open }))
                         }
                         className={cn(
-                          'sb-item relative flex h-10 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[14px]',
-                          groupActive && 'is-active font-medium',
+                          'sb-item block h-10 w-full rounded-full text-left text-[14px] font-medium',
+                          groupActive && !open && 'is-active',
                         )}
                       >
-                        <Icon className="sb-icon size-[18px] shrink-0" strokeWidth={1.8} />
-                        <span className="sb-label min-w-0 flex-1 truncate">{item.label}</span>
-                        {badge > 0 && (
-                          <span className="sb-badge inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none">
-                            {badge}
+                        <span className="sb-nav-surface gap-3.5 px-2">
+                          <span className="sb-icon-plate size-[34px]" aria-hidden="true">
+                            <Icon className="size-[18px]" strokeWidth={1.8} />
                           </span>
-                        )}
-                        <ChevronDown
-                          className={cn(
-                            'sb-tail size-3.5 shrink-0 transition-transform duration-200',
-                            open && 'rotate-180',
+                          <span className="sb-label min-w-0 flex-1 truncate">{item.label}</span>
+                          {badge > 0 && (
+                            <span className="sb-badge inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none">
+                              {badge}
+                            </span>
                           )}
-                        />
+                          <ChevronDown
+                            className={cn(
+                              'sb-tail size-3.5 shrink-0 transition-transform duration-200',
+                              open && 'rotate-180',
+                            )}
+                          />
+                        </span>
                       </button>
 
                       {open && (
-                        <div className="sb-sub ml-[21px] mt-1 space-y-0.5 pl-2.5">
+                        <div className="sb-sub ml-[25px] mt-1 space-y-0.5 pl-2.5">
                           {item.children.map((child) => {
                             const ChildIcon = child.icon ?? ChevronRight
                             const active = child.id === activeId
@@ -300,16 +312,15 @@ export function Sidebar({
                                 key={child.id}
                                 to={child.to ?? '#'}
                                 onClick={onNavigate}
-                                className={cn(
-                                  'sb-sub-link flex h-9 items-center gap-2 rounded-[8px] px-2 text-[13px]',
-                                  active && 'is-active font-medium',
-                                )}
+                                aria-current={active ? 'page' : undefined}
+                                className="sb-sub-link block h-9 rounded-full text-[13px]"
                               >
-                                <ChildIcon
-                                  className="size-3.5 shrink-0 opacity-80"
-                                  strokeWidth={1.8}
-                                />
-                                <span className="min-w-0 flex-1 truncate">{child.label}</span>
+                                <span className="sb-nav-surface gap-2.5 px-1.5">
+                                  <span className="sb-icon-plate size-[26px]" aria-hidden="true">
+                                    <ChildIcon className="size-3.5" strokeWidth={1.8} />
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate">{child.label}</span>
+                                </span>
                               </Link>
                             )
                           })}
@@ -325,29 +336,34 @@ export function Sidebar({
                     key={item.id}
                     to={item.to ?? '#'}
                     onClick={onNavigate}
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={collapsed ? item.label : undefined}
                     title={collapsed ? item.label : undefined}
                     className={cn(
-                      'sb-item relative flex items-center rounded-[10px]',
-                      collapsed ? 'h-11 justify-center' : 'h-10 gap-2.5 px-2.5 text-[14px]',
-                      active && 'is-active font-medium',
+                      'sb-item block rounded-full',
+                      collapsed ? 'h-11' : 'h-10 text-[14px] font-medium',
                     )}
                   >
-                    <Icon className="sb-icon size-[18px] shrink-0" strokeWidth={1.8} />
-                    {!collapsed && (
-                      <span className="sb-label min-w-0 flex-1 truncate">{item.label}</span>
-                    )}
-                    {badge > 0 && (
-                      <span
-                        className={cn(
-                          'sb-badge inline-flex items-center justify-center rounded-full font-semibold leading-none',
-                          collapsed
-                            ? 'absolute right-0.5 top-0.5 h-4 min-w-4 px-1 text-[10px]'
-                            : 'h-[18px] min-w-[18px] px-1 text-[10px]',
-                        )}
-                      >
-                        {badge}
+                    <span className={cn('sb-nav-surface', collapsed ? 'justify-center' : 'gap-3.5 px-2')}>
+                      <span className="sb-icon-plate size-[34px]" aria-hidden="true">
+                        <Icon className="size-[18px]" strokeWidth={1.8} />
                       </span>
-                    )}
+                      {!collapsed && (
+                        <span className="sb-label min-w-0 flex-1 truncate">{item.label}</span>
+                      )}
+                      {badge > 0 && (
+                        <span
+                          className={cn(
+                            'sb-badge inline-flex items-center justify-center rounded-full font-semibold leading-none',
+                            collapsed
+                              ? 'absolute right-0.5 top-0.5 h-4 min-w-4 px-1 text-[10px]'
+                              : 'h-[18px] min-w-[18px] px-1 text-[10px]',
+                          )}
+                        >
+                          {badge}
+                        </span>
+                      )}
+                    </span>
                   </Link>
                 )
               })}
@@ -356,7 +372,7 @@ export function Sidebar({
         ))}
       </nav>
 
-      {collapsed && flyout && flyoutItem && FlyoutIcon
+      {!inactive && collapsed && flyout && flyoutItem && FlyoutIcon
         ? createPortal(
             <div
               ref={flyoutRef}
@@ -368,13 +384,10 @@ export function Sidebar({
               style={{ top: flyout.top, left: flyout.left }}
             >
               <div className="sb-flyout-head">
-                <span className="sb-flyout-icon">
+                <span className="sb-icon-plate size-[30px]" aria-hidden="true">
                   <FlyoutIcon className="size-4" strokeWidth={1.8} />
                 </span>
-                <div className="min-w-0 flex-1">
-                  <p className="sb-flyout-title truncate">{flyoutItem.label}</p>
-                  <p className="sb-flyout-sub">{flyoutItem.children?.length ?? 0} 个页面</p>
-                </div>
+                <p className="sb-flyout-title min-w-0 flex-1 truncate">{flyoutItem.label}</p>
                 {flyoutBadge > 0 && <span className="sb-flyout-count">{flyoutBadge}</span>}
               </div>
               <div className="sb-flyout-list">
@@ -386,15 +399,19 @@ export function Sidebar({
                       key={child.id}
                       to={child.to ?? '#'}
                       role="menuitem"
+                      aria-current={active ? 'page' : undefined}
                       onClick={() => {
                         setFlyout(null)
                         onNavigate?.()
                       }}
-                      className={cn('sb-flyout-link', active && 'is-active')}
+                      className="sb-flyout-link block h-9 rounded-full text-[13px]"
                     >
-                      <ChildIcon className="size-3.5 shrink-0 opacity-80" strokeWidth={1.8} />
-                      <span className="min-w-0 flex-1 truncate">{child.label}</span>
-                      {active && <span className="sb-flyout-link-dot" />}
+                      <span className="sb-nav-surface gap-2.5 px-2">
+                        <span className="sb-icon-plate size-[26px]" aria-hidden="true">
+                          <ChildIcon className="size-3.5" strokeWidth={1.8} />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{child.label}</span>
+                      </span>
                     </Link>
                   )
                 })}
@@ -404,24 +421,26 @@ export function Sidebar({
           )
         : null}
 
-      <div className="sb-footer shrink-0 p-2.5">
+      <div className="sb-footer p-2.5">
         <div className="flex items-center gap-1">
           <Link
             to="/settings"
             onClick={onNavigate}
-            title={collapsed ? `${accountName} · ${accountRole}` : undefined}
+            title={collapsed ? accountTitle : undefined}
             className="sb-account flex min-w-0 flex-1 items-center gap-2.5 rounded-[9px] px-1.5 py-1.5"
           >
-            <span className="sb-avatar flex size-[30px] shrink-0 items-center justify-center rounded-[8px]">
+            <span className="sb-icon-plate size-[30px]" aria-hidden="true">
               <UserRound className="size-4" strokeWidth={1.8} />
             </span>
             <span className="sb-account-copy min-w-0 flex-1">
               <span className="sb-account-name block truncate text-[13px] font-medium leading-4">
                 {accountName}
               </span>
-              <span className="sb-account-meta block truncate text-[11px] leading-4">
-                {accountRole}
-              </span>
+              {showAccountRole && (
+                <span className="sb-account-meta block truncate text-[11px] leading-4">
+                  {accountRole}
+                </span>
+              )}
             </span>
           </Link>
           {!collapsed && (
@@ -439,62 +458,62 @@ export function Sidebar({
 
         {onThemeChange && (
           <>
-          {!collapsed && (
-            <p className="sb-theme-caption mt-2.5 px-1 text-[10px] font-medium tracking-[0.08em]">
-              外观
-            </p>
-          )}
-          <div
-            className={cn(
-              'sb-theme flex items-center rounded-full p-0.5',
-              collapsed ? 'mt-2 h-8' : 'mt-1',
+            {!collapsed && (
+              <p className="sb-theme-caption mt-2.5 px-1 text-[10px] font-medium tracking-[0.08em]">
+                外观
+              </p>
             )}
-          >
-            {collapsed ? (
-              <button
-                type="button"
-                onClick={() => onThemeChange(theme === 'light' ? 'dark' : 'light')}
-                title="切换全站主题"
-                aria-label="切换全站主题"
-                className="sb-theme-btn flex h-7 w-full items-center justify-center rounded-full"
-              >
-                {theme === 'light' ? (
-                  <Moon className="size-3.5" strokeWidth={1.8} />
-                ) : (
-                  <Sun className="size-3.5" strokeWidth={1.8} />
-                )}
-              </button>
-            ) : (
-              <>
+            <div
+              className={cn(
+                'sb-theme flex items-center rounded-full p-0.5',
+                collapsed ? 'mt-2 h-8' : 'mt-1',
+              )}
+            >
+              {collapsed ? (
                 <button
                   type="button"
-                  onClick={() => onThemeChange('light')}
-                  aria-pressed={theme === 'light'}
-                  title="浅色主题"
-                  className={cn(
-                    'sb-theme-btn flex h-7 flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-medium',
-                    theme === 'light' && 'is-active',
-                  )}
+                  onClick={() => onThemeChange(theme === 'light' ? 'dark' : 'light')}
+                  title="切换全站主题"
+                  aria-label="切换全站主题"
+                  className="sb-theme-btn flex h-7 w-full items-center justify-center rounded-full"
                 >
-                  <Sun className="size-3" strokeWidth={1.8} />
-                  浅色
+                  <span className="sb-icon-plate size-5" aria-hidden="true">
+                    {theme === 'light' ? (
+                      <Moon className="size-3.5" strokeWidth={1.8} />
+                    ) : (
+                      <Sun className="size-3.5" strokeWidth={1.8} />
+                    )}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onThemeChange('dark')}
-                  aria-pressed={theme === 'dark'}
-                  title="深色主题"
-                  className={cn(
-                    'sb-theme-btn flex h-7 flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-medium',
-                    theme === 'dark' && 'is-active',
-                  )}
-                >
-                  <Moon className="size-3" strokeWidth={1.8} />
-                  深色
-                </button>
-              </>
-            )}
-          </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onThemeChange('light')}
+                    aria-pressed={theme === 'light'}
+                    title="浅色主题"
+                    className="sb-theme-btn flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full text-[11px] font-medium"
+                  >
+                    <span className="sb-icon-plate size-5" aria-hidden="true">
+                      <Sun className="size-3" strokeWidth={1.8} />
+                    </span>
+                    浅色
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onThemeChange('dark')}
+                    aria-pressed={theme === 'dark'}
+                    title="深色主题"
+                    className="sb-theme-btn flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full text-[11px] font-medium"
+                  >
+                    <span className="sb-icon-plate size-5" aria-hidden="true">
+                      <Moon className="size-3" strokeWidth={1.8} />
+                    </span>
+                    深色
+                  </button>
+                </>
+              )}
+            </div>
           </>
         )}
       </div>

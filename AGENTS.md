@@ -1,7 +1,5 @@
 # AGENTS.md — 星耀童行训练平台
 
-本项目此前由 Qoder 协作开发，历史工作记录已导出到 `docs/agent-history/qoder/`（见文末「历史工作记录」）。接手时请先按该节顺序阅读。
-
 ## 项目是什么
 
 启诚·星耀童行训练平台（`xingyao-tongxing-training-platform`）：面向学员能力画像与训练脚本生成的单体仓库，包含：
@@ -49,24 +47,32 @@ npm run dist:win       # 生成 Windows 安装包
 
 ## 开发约定
 
-- TypeScript strict；前端使用函数组件 + hooks；样式只用 Tailwind v4 工具类与现有设计 token，不自造平行样式体系。
+- TypeScript strict。前端使用函数组件和 hooks，复用仓库已有组件。常规样式使用 Tailwind v4 工具类和现有设计 token。3D 渲染等已有专用 CSS 在对应文件中维护。
 - UI 文案、注释、提交说明用中文。界面质量要求高：真实内容/过程可视化，不用占位插画；演示数据要像真实数据（真实中文姓名、无“演示/模拟”字样）。
 - 后端新增/修改接口时同步 Zod schema、序列化与错误处理；数据模型变更走 Prisma migration（`server/prisma/schema.prisma`）。
 - 不引入与现有类型/工具重复的抽象；复用 `src/lib/`、`server/src/utils/` 中的既有实现。
+- 排障先定位根因。涉及环境或依赖时选择主流且与当前版本兼容的方案。
 
-## 工作区状态与安全规则（重要）
+## Skill 使用
 
-- 当前工作区有大量**未提交改动**（用户近期工作）。除非用户明确要求，**不要**执行 `git reset --hard`、`git checkout --`、`git clean`、`git stash` 等可能丢弃现场的操作。
-- 不要擅自提交或推送；如需提交，先 `git status` 说明范围并征得用户同意。远端为 `github.com/caicai821/xingyao-training-platform-fullstack`。
-- 不要清理用户本地产物（`uploads/`、`server/.devdb/`、3DGS 场景包等）。大文件与数据库不在仓库内。
-- 用户偏好：排障先定位根因再修复；环境/依赖问题给主流规范方案；先回答用户当前问题，不擅自做额外收尾或跑非必要测试。
+- 用户点名时使用对应的 Skill。其余任务按实际交付物决定是否需要 Skill，同一目的选用一套工作流。
+- 新业务页面设计、页面级改版或专项界面设计审查优先使用 [xingyao-ui-design](.agents/skills/xingyao-ui-design/SKILL.md)。文案、局部样式、功能修复和常规后端改动直接按项目约定处理。
+- 营销站设计、研究原型、ARIS 日志分析和托管站点发布在任务要求相应交付物时使用对应的 Skill。Skill 的执行遵循本仓库的组件、样式、验证和授权约定。
+
+## 验证
+
+- 按实际改动选择验证，复用当前改动上已通过的同等检查结果。文档或规则改动核对差异、格式和相关链接，Skill 改动同时核对触发范围。
+- 前端 TypeScript 改动在根目录运行 `npm run typecheck`。需要验证生产构建时用 `npm run build` 覆盖类型检查。布局或交互改动实测受影响的页面和操作。
+- 后端 TypeScript 改动在 `server/` 运行 `npm run typecheck`。行为、接口或数据模型变更运行相关的 Vitest 用例。依赖数据库的测试通过 `TEST_DATABASE_URL` 使用独立测试库，迁移在隔离环境验证。
+- 跨模块流程、桌面启停或打包、3D 适配器改动验证受影响的实际入口。
+
+## 工作区与授权
+
+- 保护用户现有未提交改动。`git reset --hard`、`git checkout --`、`git clean`、`git stash` 等可能丢弃或移走用户改动的操作，须有针对操作和范围的明确授权。保留 `uploads/`、`server/.devdb/`、3DGS 场景包等用户本地产物。
+- 读取、任务范围内的可逆编辑和相关本地验证直接进行。对可逆的实现细节按现有约定决定，并在交付时说明关键假设。实质范围变化或敏感操作缺少明确授权时，先说明影响并确认。已有明确授权的操作按其范围执行。
+- 提交前通过 `git status` 核对并说明范围。提交、推送、发布、外发学员或私密项目数据、写入生产环境或共享数据库，须有对应操作的明确授权。远端为 `github.com/caicai821/xingyao-training-platform-fullstack`。
 
 ## 历史工作记录（Qoder 交接）
 
-- 摘要入口：`docs/agent-history/qoder/HANDOFF.md` — 当前进度、未完成事项、下一步。
-- 会话索引：`docs/agent-history/qoder/INDEX.md` — 33 个开发会话（2026-10 ~ 2026-12）的日期、标题、规模。
-- 会话正文：`docs/agent-history/qoder/sessions/YYYY-MM-DD_<sid8>.md` — 问答全文 + 工具调用一行摘要；图片/工具原始输出/thinking 已省略。
-- 长期记忆：`docs/agent-history/qoder/memory/` — 用户偏好、项目经验（Qoder 侧积累）。
-- 阅读协议：**先 HANDOFF → 再 INDEX → 按需打开最近的 2~3 个会话或用 grep 搜索关键词**。总目录约 1.6MB，不要一次性全部读入。
-- 该目录已在 `.gitignore` 中（`docs/agent-history/`），属于本地导出、含对话隐私，禁止提交。换机器/新克隆仓库时，需在装有 Qoder 数据的原机重新运行：
-  `node scripts/export-qoder-history.mjs`（`--since` 可增量导出；`--include-auto` 包含自动生成会话）。
+- 交接状态、历史决策或旧问题背景影响当前任务时，可先查 `docs/agent-history/qoder/HANDOFF.md`。需要追溯细节时，再用 `docs/agent-history/qoder/INDEX.md` 定位相关会话片段。以当前代码和配置为准。
+- `docs/agent-history/` 是含对话隐私的本地导出，已由 Git 忽略，禁止提交。需要重建导出时，在有 Qoder 数据的原机运行 `node scripts/export-qoder-history.mjs`。

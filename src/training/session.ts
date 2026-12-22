@@ -53,72 +53,25 @@ function resultScore(result: TrainingStepResult): number {
   return clampScore(score)
 }
 
-function observationText(result: TrainingStepResult): string {
-  const seconds = Math.round(result.latencyMs / 1000)
-  if (result.result === 'independent') {
-    return `「${result.stepTitle}」独立完成，用时 ${seconds} 秒。`
-  }
-  if (result.result === 'prompted') {
-    return `「${result.stepTitle}」在第 ${result.helpLevel} 级提示下完成，用时 ${seconds} 秒。`
-  }
-  if (result.result === 'abandoned') {
-    return `「${result.stepTitle}」中途退出。`
-  }
-  return `「${result.stepTitle}」未完成，用时 ${seconds} 秒。`
-}
-
 export function buildObservationScores(
   plan: SceneTrainingPlan,
   results: TrainingStepResult[],
 ) {
-  const byStep = new Map(results.map((result) => [result.stepId, result]))
-  const buckets = new Map<
-    string,
-    {
-      scores: number[]
-      texts: string[]
-      promptCount: number
-      latencyMs: number
-      steps: number
-    }
-  >()
-
-  for (const step of plan.steps) {
-    const result = byStep.get(step.stepId)
-    if (!result) continue
-    const score = resultScore(result)
-    for (const key of step.observationKeys) {
-      const bucket = buckets.get(key) ?? {
-        scores: [],
-        texts: [],
-        promptCount: 0,
-        latencyMs: 0,
-        steps: 0,
-      }
-      bucket.scores.push(score)
-      bucket.texts.push(observationText(result))
-      bucket.promptCount += result.helpLevel > 0 ? 1 : 0
-      bucket.latencyMs += result.latencyMs
-      bucket.steps += 1
-      buckets.set(key, bucket)
-    }
-  }
-
-  return Array.from(buckets.entries())
-    .slice(0, 30)
-    .map(([key, bucket]) => ({
-      key,
-      score: clampScore(
-        bucket.scores.reduce((sum, value) => sum + value, 0) / bucket.scores.length,
-      ),
-      confidence: Math.min(0.85, 0.55 + bucket.steps * 0.06),
-      indicators: {
-        steps: bucket.steps,
-        promptCount: bucket.promptCount,
-        latencyMs: Math.round(bucket.latencyMs / Math.max(bucket.steps, 1)),
-      },
-      evidenceText: bucket.texts.slice(0, 3).join(' '),
-    }))
+  const plannedIds = new Set(plan.steps.map((step) => step.stepId))
+  const completed = results.filter((result) =>
+    plannedIds.has(result.stepId) && (result.result === 'independent' || result.result === 'prompted'),
+  )
+  if (!completed.length) return []
+  const independent = completed.filter((result) => result.result === 'independent').length
+  const score = clampScore(completed.reduce((sum, result) =>
+    sum + (result.result === 'independent' ? 5 : Math.max(3, resultScore(result))), 0) / completed.length)
+  return [{
+    key: '学习活动参与',
+    score,
+    confidence: 0.5,
+    indicators: { observationCode: 'participation', completed: completed.length, independent },
+    evidenceText: `本次场景学习活动记录完成 ${completed.length} 个步骤，其中独立完成 ${independent} 个，提示下完成 ${completed.length - independent} 个。`,
+  }]
 }
 
 /** 训练会话 → 交互证据（现有 /interaction-evidence 契约）。 */

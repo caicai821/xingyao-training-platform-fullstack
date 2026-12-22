@@ -84,6 +84,8 @@ SCENE_PROVIDER_URL=https://<隧道域名>/api/v1
 SCENE_PROVIDER_TOKEN=<与 PROVIDER_TOKEN 一致>
 ```
 
+通过 URL 提交参考图时，在适配器进程配置 `REFERENCE_IMAGE_ORIGINS`。填写网关或平台签名图服务的完整来源（协议、域名及非默认端口），多个来源用逗号分隔。适配器只接受这些来源的参考图下载路径，且拒绝重定向。工作台上传的参考图使用上传编号。
+
 注意两点：
 
 - 平台回传的结果字段只接受「缺省」或合法 URL，**不能返回 null**（代码已处理）。

@@ -99,23 +99,61 @@ const evidenceService: EvidenceService = {
         learnerId: input.learnerId,
         kind: input.kind,
         guardianConsent: input.guardianConsent,
+        ...(input.handwritingContext ? {
+          handwritingTask: input.handwritingContext.task,
+          ...(input.handwritingContext.support ? { handwritingSupport: input.handwritingContext.support } : {}),
+        } : {}),
         ...(input.assessmentId ? { assessmentId: input.assessmentId } : {}),
       },
       onProgress,
       signal: input.signal,
     }),
-  // 后端返回 { sample, result, profileWarning? }；解包后与 mock 实现保持同一契约
+  uploadMultimodalSample: async (assets, input, onProgress) => {
+    if (assets.length < 2) throw new Error('多模态样本至少需要两种模态')
+    const uploaded: Array<{ fileId: string; kind: string }> = []
+    for (let index = 0; index < assets.length; index += 1) {
+      const asset = assets[index]
+      const file = await apiUpload<{ id: string }>(asset.file, {
+        url: '/uploads',
+        fields: {
+          purpose: 'EVIDENCE',
+          guardianConsent: String(input.guardianConsent),
+          category: asset.kind,
+        },
+        signal: input.signal,
+        onProgress: (progress) => {
+          onProgress?.(
+            Math.min(99, Math.round(((index + progress / 100) / assets.length) * 100)),
+          )
+        },
+      })
+      uploaded.push({ fileId: file.id, kind: asset.kind })
+    }
+    // 文件已全部传完：100% 表示进入联合分析阶段，而不是继续显示"正在上传"
+    onProgress?.(100)
+    return apiRequest<ObservationSample>('/observation-samples/multimodal', {
+      ...post({
+        learnerId: input.learnerId,
+        guardianConsent: input.guardianConsent,
+        ...(input.assessmentId ? { assessmentId: input.assessmentId } : {}),
+        assets: uploaded,
+      }),
+      signal: input.signal,
+    })
+  },
+  // 解包评分结果，同时保留画像更新状态。
   analyzeSample: (sampleId) =>
     apiRequest<{
       sample: ObservationSample
       result: AnalyzerResult
+      profileId?: string
       profileWarning?: string
     }>(
       `/observation-samples/${encode(sampleId)}/analyze`,
       { method: 'POST' },
-      // 大模型视觉/ASR + 视频抽帧通常远超全局 30s 超时
-      { timeoutMs: 240_000 },
-    ).then((payload) => ({ ...payload.result, profileWarning: payload.profileWarning })),
+      // 同步等待样本评分和近一个月的画像文字综合
+      { timeoutMs: 600_000 },
+    ).then(({ result, profileId, profileWarning }) => ({ ...result, profileId, profileWarning })),
   createEvidence: (input) => apiRequest<AbilityEvidence>('/evidence', post(input)),
   submitQuestionnaire: (input) =>
     apiRequest<QuestionnaireSyncResult>(
@@ -134,7 +172,7 @@ const evidenceService: EvidenceService = {
     listAll<ProfileFeedback>(`/learners/${encode(learnerId)}/profile-feedbacks`),
   // 后端返回 { evidence, feedback }：已触发画像修订，调用方刷新画像即可
   submitInteraction: (input) =>
-    apiRequest<{ evidence: InteractionEvidence; feedback: ProfileFeedback }>(
+    apiRequest<{ evidence: InteractionEvidence; feedback: ProfileFeedback | null }>(
       '/interaction-evidence',
       post(input),
     ).then((payload) => payload.evidence),
@@ -196,10 +234,11 @@ export const apiServices: TrainingServices = {
       apiRequest<TrainingGoal>(`/training-goals/${encode(id)}`, patch(input)),
   },
   scripts: {
+    delete: (id) => apiRequest<void>(`/training-scripts/${encode(id)}`, { method: 'DELETE' }),
     list: () => listAll<TrainingScript>('/training-scripts'),
     get: (id) => apiRequestOrNull<TrainingScript>(`/training-scripts/${encode(id)}`),
     generate: (input: ScriptGenerationInput) =>
-      apiRequest<TrainingScript>('/training-scripts/generate', post(input)),
+      apiRequest<TrainingScript>('/training-scripts/generate', post(input), input.source ? { timeoutMs: 600_000 } : undefined),
     update: (id, input, versionNote) => {
       const query = versionNote ? `?versionNote=${encode(versionNote)}` : ''
       return apiRequest<TrainingScript>(
@@ -223,6 +262,14 @@ export const apiServices: TrainingServices = {
   },
   tasks: {
     list: () => listAll<SceneTask>('/scene-tasks'),
+    async listByIds(ids) {
+      const tasks: SceneTask[] = []
+      for (let offset = 0; offset < ids.length; offset += 50) {
+        const batch = ids.slice(offset, offset + 50).join(',')
+        tasks.push(...await apiRequest<SceneTask[]>(`/scene-tasks?ids=${encode(batch)}&pageSize=50`))
+      }
+      return tasks
+    },
     get: (id) => apiRequestOrNull<SceneTask>(`/scene-tasks/${encode(id)}`),
     create: (input: SceneGenerationInput, options: SceneTaskSubmitOptions) =>
       apiRequest<SceneTask>('/scene-tasks', post({ ...input, submit: options.submit })),
@@ -230,12 +277,21 @@ export const apiServices: TrainingServices = {
       apiRequest<SceneTask>(`/scene-tasks/${encode(id)}/submit`, { method: 'POST' }),
     retry: (id) =>
       apiRequest<SceneTask>(`/scene-tasks/${encode(id)}/retry`, { method: 'POST' }),
+    cancel: (id) =>
+      apiRequest<SceneTask>(`/scene-tasks/${encode(id)}/cancel`, { method: 'POST' }),
     // live 模式下任务状态由后端 Runner 推进，list() 已覆盖同步语义，无需额外请求。
     sync: async () => {},
   },
   assets: {
     list: () => listAll<SceneAsset>('/scene-assets'),
     get: (id) => apiRequestOrNull<SceneAsset>(`/scene-assets/${encode(id)}`),
+    searchOptions: (signal) => apiRequest('/scene-assets/search-options', { signal }),
+    search: (input, signal) => apiRequest('/scene-assets/search', { ...post(input), signal }),
+    getLibrary: (id) => apiRequest(`/scene-assets/${encode(id)}/library`),
+    updateLibrary: (id, input) => apiRequest(`/scene-assets/${encode(id)}/library`, patch(input)),
+    select: (id, input) => apiRequest(`/scene-assets/${encode(id)}/select`, post(input)),
+    getSelection: (id, signal) => apiRequest(`/scene-asset-selections/${encode(id)}`, { signal }),
+    listTaskSelections: (taskId, signal) => apiRequest(`/scene-asset-selections?taskId=${encode(taskId)}`, { signal }),
     update: (id, input) =>
       apiRequest<SceneAsset>(`/scene-assets/${encode(id)}`, patch(input)),
   },

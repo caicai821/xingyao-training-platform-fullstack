@@ -18,7 +18,7 @@ const columns: {
   { key: 'queue', label: '待排队', dot: 'bg-warning-500', statuses: ['pending', 'queued'] },
   { key: 'generating', label: '生成中', dot: 'bg-brand-500', statuses: ['generating'] },
   { key: 'succeeded', label: '已完成', dot: 'bg-success-500', statuses: ['succeeded'] },
-  { key: 'failed', label: '失败', dot: 'bg-danger-500', statuses: ['failed'] },
+  { key: 'failed', label: '失败或取消', dot: 'bg-danger-500', statuses: ['failed', 'cancelled'] },
 ]
 
 export function TaskBoard({

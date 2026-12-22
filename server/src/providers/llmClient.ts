@@ -103,7 +103,7 @@ async function fetchWithTimeout(
 
 function parseJsonContent(content: string): unknown {
   const trimmed = content.trim()
-  if (!trimmed) throw new Error('大模型返回了空内容')
+  if (!trimmed) throw new Error('分析服务返回了空内容')
   const withoutFence = trimmed
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
@@ -112,7 +112,7 @@ function parseJsonContent(content: string): unknown {
     ? withoutFence
     : withoutFence.slice(withoutFence.indexOf('{'), withoutFence.lastIndexOf('}') + 1)
   if (!candidate || candidate === '{}') {
-    throw new Error('大模型返回的内容不是有效 JSON')
+    throw new Error('分析服务返回的内容无效')
   }
   return JSON.parse(candidate) as unknown
 }
@@ -127,6 +127,43 @@ interface ChatCompletionResponse {
   message?: string
 }
 
+export async function probeLlmConnection(config: Pick<LlmChatConfig, 'baseUrl' | 'apiKey' | 'model'>) {
+  try {
+    const response = await fetch(buildChatCompletionsUrl(config.baseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+      body: JSON.stringify({
+        model: config.model,
+        messages: [{ role: 'user', content: '请只返回 JSON 对象 {"ok":true}。' }],
+        stream: false,
+        max_tokens: 512,
+        response_format: { type: 'json_object' },
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, message: `密钥校验失败（HTTP ${response.status}），请检查密钥和模型权限` }
+    }
+    if (!response.ok) {
+      return { ok: false, message: `服务返回 HTTP ${response.status}，请检查服务地址和模型名称` }
+    }
+
+    try {
+      const body = await response.json() as ChatCompletionResponse
+      const content = body.choices?.[0]?.message?.content
+      const parsed = content && parseJsonContent(content) as { ok?: boolean } | null
+      if (parsed && parsed.ok === true) return { ok: true, message: '模型连接成功，已验证对话与 JSON 输出' }
+    } catch {
+      // 上游响应可能包含敏感字段，连接测试只报告可操作的结果。
+    }
+    return { ok: false, message: '服务已响应，但模型未按要求返回 JSON，请确认模型支持结构化输出' }
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'TimeoutError'
+    return { ok: false, message: timedOut ? '模型连接测试超时' : '未能连接模型服务，请检查后端到模型服务的网络' }
+  }
+}
+
 async function requestChat(
   config: LlmChatConfig,
   messages: ChatMessage[],
@@ -136,7 +173,7 @@ async function requestChat(
     model: config.model,
     messages,
     stream: false,
-    max_tokens: 3000,
+    max_tokens: 5000,
     temperature: 0.2,
     response_format: { type: 'json_object' },
   }
@@ -157,7 +194,7 @@ async function requestChat(
       body: JSON.stringify(body),
     },
     config.timeoutMs,
-    '大模型服务',
+    '分析服务',
   )
 
   if (NETWORK_RETRY_STATUS.has(response.status)) {
@@ -173,18 +210,18 @@ async function requestChat(
         body: JSON.stringify(body),
       },
       config.timeoutMs,
-      '大模型服务',
+      '分析服务',
     )
   }
 
   if (!response.ok) {
-    throw new Error(`大模型服务返回错误：${await readErrorMessage(response)}`)
+    throw new Error(`分析服务返回错误：${await readErrorMessage(response)}`)
   }
 
   const payload = (await response.json()) as ChatCompletionResponse
   const content = payload.choices?.[0]?.message?.content
   if (typeof content !== 'string' || !content.trim()) {
-    throw new Error('大模型返回了空内容，请重试')
+    throw new Error('分析服务返回了空内容，请重试')
   }
   return { content, latencyMs: Date.now() - startedAt, requestId: payload.id }
 }

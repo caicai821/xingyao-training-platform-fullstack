@@ -1,3 +1,4 @@
+import { focusDimensions, readCurrentFusion } from './fusion.js'
 import { Prisma, type PrismaClient, type SceneTask } from '@prisma/client'
 import type { AppConfig } from '../config/env.js'
 import { SCENE_ELEMENT_VOCAB } from '../config/fusionConfig.js'
@@ -8,16 +9,16 @@ import type {
   ScriptStepContent,
 } from '../providers/index.js'
 import { AppError } from '../utils/errors.js'
+import { referenceUploadConfigured, uploadReferenceImages } from './referenceUploads.js'
 import { prefetchPreview } from './scenePreviewCache.js'
 import { createSignedContentUrl } from './uploads.js'
+import { ACTIVE_SCENE_TASK_STATUSES } from './tasks.js'
 
 export interface RunnerLogger {
   info: (payload: unknown, message?: string) => void
   warn: (payload: unknown, message?: string) => void
   error: (payload: unknown, message?: string) => void
 }
-
-const ACTIVE_STATUSES = ['QUEUED', 'GENERATING'] as const
 
 /** 单 tick 内同时进行的 provider 调用上限（submit / poll 各自独立计数）。 */
 const SUBMIT_CONCURRENCY = 5
@@ -28,6 +29,7 @@ const MAX_RETRY_DELAY_MS = 60_000
 export interface RetryTracker {
   /** 任务是否已到达可重试时刻（无记录视为可立即执行）。 */
   ready(taskId: string): boolean
+  deferred(): string[]
   /** 记录一次瞬态失败，按指数退避推迟下次尝试。 */
   recordFailure(taskId: string): void
   /** provider 恢复响应或任务进入终态时清除退避。 */
@@ -49,6 +51,10 @@ export function createRetryTracker(
     ready(taskId) {
       const entry = entries.get(taskId)
       return !entry || Date.now() >= entry.nextRetryAt
+    },
+    deferred() {
+      const now = Date.now()
+      return [...entries].filter(([, entry]) => entry.nextRetryAt > now).map(([id]) => id)
     },
     recordFailure(taskId) {
       const delayMs = Math.min((entries.get(taskId)?.delayMs ?? baseDelayMs) * 2, maxDelayMs)
@@ -73,14 +79,20 @@ async function mapWithConcurrency<T>(
   worker: (item: T) => Promise<void>,
 ): Promise<void> {
   let cursor = 0
+  const failures: unknown[] = []
   const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (cursor < items.length) {
       const index = cursor
       cursor += 1
-      await worker(items[index])
+      try {
+        await worker(items[index])
+      } catch (error) {
+        failures.push(error)
+      }
     }
   })
   await Promise.all(lanes)
+  if (failures.length) throw failures[0]
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -127,16 +139,9 @@ async function enrichSceneConfig(
       where: { learnerId: script.learnerId },
       orderBy: { createdAt: 'desc' },
     })
-    const snapshot = profile?.fusionSnapshot as
-      | { dimensions?: Array<{ key: string; score: number }> }
-      | null
-      | undefined
-    if (snapshot?.dimensions) {
-      fusionFocus = [...snapshot.dimensions]
-        .sort((a, b) => a.score - b.score)
-        .slice(0, 3)
-        .map((dimension) => dimension.key)
-    }
+    const snapshot = readCurrentFusion(profile?.fusionSnapshot)
+    if (snapshot) fusionFocus = focusDimensions(snapshot)
+
   } catch {
     // 融合快照未就绪时仍能基于脚本兜底
     fusionFocus = []
@@ -196,10 +201,10 @@ async function buildJobRequest(
   config: AppConfig,
   task: SceneTask,
 ): Promise<SceneJobRequest> {
-  const learner = task.learnerId
+  const learner = !task.verbatimPrompt && task.learnerId
     ? await prisma.learner.findUnique({ where: { id: task.learnerId } })
     : null
-  const script = task.scriptId
+  const script = !task.verbatimPrompt && task.scriptId
     ? await prisma.trainingScript.findUnique({ where: { id: task.scriptId } })
     : null
 
@@ -218,6 +223,26 @@ async function buildJobRequest(
     }
   }
 
+  const storedImages = toStoredImages(task)
+  if (task.sourceType === 'IMAGE' && storedImages.length === 0) {
+    throw new AppError(400, 'REFERENCE_MISSING', '图像场景缺少参考图，请重新上传后创建任务。')
+  }
+  if (task.sourceType !== 'IMAGE' && !task.prompt.trim()) {
+    throw new AppError(400, 'SCENE_PROMPT_MISSING', '场景描述缺失，请补充描述后创建任务。')
+  }
+  const uploadedImages =
+    referenceUploadConfigured(config) && storedImages.length > 0
+      ? await uploadReferenceImages(
+          prisma,
+          config,
+          storedImages.map((image) => image.id),
+        )
+      : undefined
+  const uploadIds = config.sceneReferenceUploadMode === 'adapter' ? uploadedImages : undefined
+  const imageUrls = uploadIds
+    ? []
+    : uploadedImages ?? storedImages.map((image) => createSignedContentUrl(config, image.id))
+
   return {
     taskId: task.id,
     attempt: task.attempts > 0 ? task.attempts : 1,
@@ -225,10 +250,10 @@ async function buildJobRequest(
     sceneName: task.sceneName,
     scenePurpose: task.scenePurpose,
     prompt: task.prompt,
+    promptMode: task.verbatimPrompt ? 'verbatim' : undefined,
     sceneConfig,
-    imageUrls: toStoredImages(task).map((image) =>
-      createSignedContentUrl(config, image.id),
-    ),
+    imageUrls,
+    uploadIds,
     learner: learner
       ? {
           id: learner.id,
@@ -254,45 +279,92 @@ async function buildJobRequest(
   }
 }
 
+const jobFailureMessages: Record<string, string> = {
+  PROVIDER_JOB_FAILED: '生成服务报告作业失败，请联系管理员查看生成节点日志。',
+  ADAPTER_RESTARTED: '生成服务已重启，本次作业中断，请重新生成。',
+  JOB_NOT_FOUND: '生成服务找不到该作业，作业记录可能已丢失，请重新生成。',
+  PROVIDER_JOB_CANCELLED: '生成服务取消了本次作业，可以重新生成。',
+  ASSET_FETCH_FAILED: '生成服务无法读取参考图，请检查图片链接是否可访问，或重新上传。',
+  MODEL_CONFIG_ERROR: '生成节点的模型配置或依赖缺失，请联系管理员检查生成服务。',
+  INTERNAL_ERROR: '生成节点配置异常，请联系管理员检查生成服务。',
+  MODEL_MEMORY_EXHAUSTED: '生成节点显存不足，请等待资源释放或降低场景复杂度后重试。',
+  PANORAMA_TIMEOUT: '全景图生成超时，请简化场景描述或稍后重试。',
+  PANORAMA_FAILED: '全景图生成失败，请检查参考图或联系管理员查看生成节点日志。',
+  SCENE_RECONSTRUCTION_TIMEOUT: '3D 场景重建超时，请降低场景复杂度或稍后重试。',
+  SCENE_RECONSTRUCTION_FAILED: '3D 场景重建失败，请联系管理员查看生成节点日志。',
+  RESULT_MISSING: '生成服务未返回可用的场景文件，请重新生成。',
+  RESULT_DOWNLOAD_FAILED: '生成服务未能下载或保存场景文件，请稍后重试。',
+  RESULT_STORAGE_FULL: '生成节点的磁盘空间不足，请联系管理员检查存储空间。',
+  RESULT_WRITE_FAILED: '生成节点无法写入场景文件，请联系管理员检查存储目录权限。',
+  UPSTREAM_REJECTED: '模型服务拒绝了生成请求，请检查场景描述、参考图或服务配置。',
+  UPSTREAM_FAILED: '模型服务报告作业失败，请联系管理员查看生成节点日志。',
+  UPSTREAM_UNREACHABLE: '生成节点无法连接模型服务，请联系管理员检查网络。',
+  TIMEOUT: '生成节点处理超时，请降低场景复杂度或稍后重试。',
+}
+
 function errorDetails(error: unknown): { code: string; message: string } {
   if (error instanceof AppError) {
+    if (error.code === 'PROVIDER_ERROR') {
+      return { code: error.code, message: '生成服务暂时不可用，请检查网络与服务运行状态。' }
+    }
     return { code: error.code, message: error.message }
   }
-  if (
-    error &&
-    typeof error === 'object' &&
-    'code' in error &&
-    'message' in error &&
-    typeof error.code === 'string' &&
-    typeof error.message === 'string'
-  ) {
-    return { code: error.code, message: error.message }
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
+    const message = Object.hasOwn(jobFailureMessages, error.code) ? jobFailureMessages[error.code] : undefined
+    if (message) return { code: error.code, message }
   }
   return {
-    code: 'PROVIDER_ERROR',
-    message: error instanceof Error ? error.message : '生成服务调用失败',
+    code: 'TASK_PROCESSING_FAILED',
+    message: '处理任务或保存场景结果时发生错误，请联系管理员查看服务日志。',
   }
 }
 
 function isTransientProviderError(error: unknown): boolean {
   return (
     error instanceof AppError &&
-    (error.code === 'PROVIDER_ERROR' || error.code === 'PROVIDER_TIMEOUT')
+    ['PROVIDER_ERROR', 'PROVIDER_TIMEOUT', 'SCENE_NETWORK_ERROR', 'SCENE_RATE_LIMITED',
+      'SCENE_SERVICE_UNAVAILABLE', 'REFERENCE_UPLOAD_UNAVAILABLE'].includes(error.code)
   )
 }
 
-function assertWithinTotalTimeout(
-  task: SceneTask,
-  config: AppConfig,
-): void {
+function assertWithinTimeout(task: SceneTask, config: AppConfig): void {
   const startedAt = task.submittedAt ?? task.createdAt
-  if (Date.now() - startedAt.getTime() > config.sceneTaskTimeoutMs) {
-    throw new AppError(
-      504,
-      'TASK_TIMEOUT',
-      `场景任务超过总时长上限（${Math.round(config.sceneTaskTimeoutMs / 60000)} 分钟），请重试`,
-    )
-  }
+  const elapsed = Date.now() - startedAt.getTime()
+  const referenceBudget = referenceUploadConfigured(config)
+    ? toStoredImages(task).length * config.sceneReferenceUploadTimeoutMs
+    : 0
+  const submitLimit = Math.max(120_000, referenceBudget + config.sceneProvider.timeoutMs + config.taskPollIntervalMs * 2)
+  const totalExpired = elapsed >= config.sceneTaskTimeoutMs
+  const submitExpired = task.status === 'PENDING' && elapsed >= submitLimit
+  if (!totalExpired && !submitExpired) return
+
+  const reason = task.errorMessage ?? {
+    PENDING: '未收到生成服务的接单确认，请检查生成服务连接后重试。',
+    QUEUED: '生成服务排队过久，未开始生成，请稍后重试。',
+    GENERATING: '生成服务未在时限内完成场景，请简化场景或稍后重试。',
+  }[task.status as 'PENDING' | 'QUEUED' | 'GENERATING']
+  throw new AppError(
+    504,
+    totalExpired ? 'TASK_TIMEOUT' : 'TASK_SUBMIT_TIMEOUT',
+    `${task.status === 'PENDING' ? '提交超时' : '任务超时'}。${reason}`,
+  )
+}
+
+function attemptWhere(task: SceneTask) {
+  return { id: task.id, attempts: task.attempts, status: task.status }
+}
+
+async function recordTransientError(
+  prisma: PrismaClient, task: SceneTask, error: unknown, logger: RunnerLogger, retry: RetryTracker,
+) {
+  retry.recordFailure(task.id)
+  const detail = errorDetails(error)
+  logger.warn({ taskId: task.id, code: detail.code }, 'scene task will retry')
+  if (detail.code === task.errorCode && detail.message === task.errorMessage) return
+  await prisma.sceneTask.updateMany({
+    where: attemptWhere(task),
+    data: { lastProgressAt: task.lastProgressAt ?? task.updatedAt, errorCode: detail.code, errorMessage: detail.message },
+  })
 }
 
 async function failTask(
@@ -302,17 +374,19 @@ async function failTask(
   logger: RunnerLogger,
 ): Promise<void> {
   const detail = errorDetails(error)
-  const updated = await prisma.sceneTask.updateMany({
-    where: { id: task.id, status: { in: ['PENDING', ...ACTIVE_STATUSES] } },
-    data: {
-      status: 'FAILED',
-      completedAt: new Date(),
-      errorCode: detail.code,
-      errorMessage: detail.message,
-    },
-  })
-  if (updated.count > 0) {
-    await prisma.activity.create({
+  const failed = await prisma.$transaction(async (tx) => {
+    const updated = await tx.sceneTask.updateMany({
+      where: attemptWhere(task),
+      data: {
+        status: 'FAILED',
+        progress: task.status === 'PENDING' ? 0 : task.progress,
+        completedAt: new Date(),
+        errorCode: detail.code,
+        errorMessage: detail.message,
+      },
+    })
+    if (!updated.count) return false
+    await tx.activity.create({
       data: {
         type: 'TASK',
         title: '场景任务失败',
@@ -321,10 +395,14 @@ async function failTask(
         actorId: task.createdById,
       },
     })
-    logger.warn(
-      { taskId: task.id, code: detail.code, message: detail.message },
-      'scene task failed',
-    )
+    return true
+  })
+  if (failed) {
+    logger.warn({
+      taskId: task.id,
+      code: detail.code,
+      cause: error instanceof Error && !(error instanceof AppError) ? error.name : undefined,
+    }, 'scene task failed')
   }
 }
 
@@ -337,26 +415,27 @@ async function finishTask(
 ): Promise<void> {
   const now = new Date()
   const result = state.result
-  const previewSeed = result?.previewSeed ?? `${task.id}:${task.sceneName}`
+  const scriptTask = task.sourceType === 'SCRIPT'
+  const previewSeed = (!scriptTask && result?.previewSeed) || `${task.id}:${task.sceneName}`
   const isDemo = task.isDemo
   const resultPayload = {
     previewSeed,
-    resolution: result?.resolution ?? (isDemo ? '2048 × 1280' : '未提供'),
+    resolution: (!scriptTask && result?.resolution) || (isDemo ? '2048 × 1280' : '未提供'),
     previewUrl: result?.previewUrl,
     sceneFileUrl: result?.sceneFileUrl,
     modelUrl: result?.modelUrl,
     sceneUrl: result?.sceneUrl,
     notes:
-      result?.notes ??
+      (!scriptTask && result?.notes) ||
       (isDemo
         ? '由后端内置 Provider 生成的场景结果。'
         : '由外部 3D 场景生成服务返回的结果。'),
     isDemo,
   } satisfies Prisma.InputJsonObject
 
-  await prisma.$transaction(async (tx) => {
+  const finished = await prisma.$transaction(async (tx) => {
     const updated = await tx.sceneTask.updateMany({
-      where: { id: task.id, status: { in: [...ACTIVE_STATUSES] } },
+      where: attemptWhere(task),
       data: {
         status: 'SUCCEEDED',
         progress: 100,
@@ -366,7 +445,7 @@ async function finishTask(
         result: resultPayload,
       },
     })
-    if (updated.count === 0) return
+    if (updated.count === 0) return false
 
     const taskWithFiles = await tx.sceneTask.findUniqueOrThrow({
       where: { id: task.id },
@@ -387,7 +466,9 @@ async function finishTask(
         name: taskWithFiles.sceneName,
         sceneType,
         description:
-          taskWithFiles.scenePurpose || taskWithFiles.prompt.slice(0, 90) || taskWithFiles.sceneName,
+          taskWithFiles.scenePurpose ||
+          (taskWithFiles.sourceType !== 'SCRIPT' && taskWithFiles.prompt.slice(0, 90)) ||
+          taskWithFiles.sceneName,
         learnerId: taskWithFiles.learnerId,
         trainingGoalId: taskWithFiles.trainingGoalId,
         scriptId: taskWithFiles.scriptId,
@@ -415,14 +496,16 @@ async function finishTask(
     await tx.activity.create({
       data: {
         type: 'TASK',
-        title: isDemo ? '场景任务生成成功' : '场景任务生成成功',
+        title: '场景任务生成成功',
         detail: taskWithFiles.sceneName,
         link: `/scenes/tasks/${taskWithFiles.id}`,
         actorId: taskWithFiles.createdById,
       },
     })
+    return true
   })
 
+  if (!finished) return
   logger.info({ taskId: task.id }, 'scene task succeeded')
 
   // 生成服务随时可能关机，成功当刻就把预览图抓到本地，保证之后离线也能查看。
@@ -432,9 +515,13 @@ async function finishTask(
     const targets = [result.previewUrl]
     const panorama = result.previewUrl.replace(/\/preview\.png(?=$|\?)/, '/panorama.png')
     if (panorama !== result.previewUrl) targets.push(panorama)
-    void Promise.all(targets.map((url) => prefetchPreview(config, url))).then((cached) => {
-      logger.info({ taskId: task.id, cached }, 'scene preview cached locally')
-    })
+    void Promise.all(targets.map((url) => prefetchPreview(config, url)))
+      .then((cached) => {
+        logger.info({ taskId: task.id, cached }, 'scene preview cached locally')
+      })
+      .catch((err) => {
+        logger.warn({ taskId: task.id, err }, 'scene preview cache failed')
+      })
   }
 }
 
@@ -446,15 +533,22 @@ async function processPending(
   retry: RetryTracker,
 ): Promise<void> {
   const pending = await prisma.sceneTask.findMany({
-    where: { status: 'PENDING' },
-    orderBy: { submittedAt: 'asc' },
+    where: {
+      status: 'PENDING',
+      OR: [
+        { id: { notIn: retry.deferred() } },
+        { submittedAt: { lte: new Date(Date.now() - config.sceneTaskTimeoutMs) } },
+      ],
+    },
+    orderBy: [{ submittedAt: 'asc' }, { id: 'asc' }],
     take: 20,
   })
 
   await mapWithConcurrency(pending, SUBMIT_CONCURRENCY, async (task) => {
-    if (!retry.ready(task.id)) return
+    let queued: SceneTask | undefined
     try {
-      assertWithinTotalTimeout(task, config)
+      assertWithinTimeout(task, config)
+      if (!retry.ready(task.id)) return
       if (task.providerMode !== providers.scene.mode) {
         throw new AppError(
           502,
@@ -463,31 +557,47 @@ async function processPending(
         )
       }
       const request = await buildJobRequest(prisma, config, task)
+      const current = await prisma.sceneTask.findFirst({ where: attemptWhere(task), select: { id: true } })
+      if (!current) return
       // 注意：submit 成功后才写 QUEUED，两步之间崩溃会在重启后重复提交。
       // 单机部署不引入分布式认领，幂等性依赖 provider 侧的 Idempotency-Key
       // （见 providers/real.ts submit），此处保持先提交后落库的顺序。
       const submission = await providers.scene.submit(request)
+      const acceptedAt = new Date()
       const updated = await prisma.sceneTask.updateMany({
-        where: { id: task.id, status: 'PENDING' },
+        where: attemptWhere(task),
         data: {
           status: 'QUEUED',
           progress: 5,
           providerJobId: submission.jobId,
+          lastProgressAt: acceptedAt,
+          errorCode: null,
+          errorMessage: null,
         },
       })
       retry.clear(task.id)
       if (updated.count > 0) {
         logger.info({ taskId: task.id }, 'scene task queued at provider')
+        queued = {
+          ...task,
+          status: 'QUEUED',
+          progress: 5,
+          providerJobId: submission.jobId,
+          lastProgressAt: acceptedAt,
+          updatedAt: acceptedAt,
+          errorCode: null,
+          errorMessage: null,
+        }
       }
     } catch (error) {
       if (isTransientProviderError(error)) {
-        retry.recordFailure(task.id)
-        logger.warn({ taskId: task.id, err: error }, 'scene task submit transient error; will retry with backoff')
+        await recordTransientError(prisma, task, error, logger, retry)
         return
       }
       retry.clear(task.id)
       await failTask(prisma, task, error, logger)
     }
+    if (queued) await pollOneTask(prisma, config, providers, logger, retry, queued)
   })
 }
 
@@ -499,9 +609,9 @@ async function pollOneTask(
   retry: RetryTracker,
   task: SceneTask,
 ): Promise<void> {
-  if (!retry.ready(task.id)) return
   try {
-    assertWithinTotalTimeout(task, config)
+    assertWithinTimeout(task, config)
+    if (!retry.ready(task.id)) return
     if (task.providerMode !== providers.scene.mode) {
       throw new AppError(
         502,
@@ -510,7 +620,7 @@ async function pollOneTask(
       )
     }
     if (!task.providerJobId) {
-      throw new AppError(502, 'PROVIDER_ERROR', '任务缺少生成服务作业编号，请重新提交')
+      throw new AppError(502, 'TASK_JOB_ID_MISSING', '任务缺少生成服务作业编号，请重新生成')
     }
 
     const state = await providers.scene.poll({
@@ -526,9 +636,9 @@ async function pollOneTask(
     }
     if (state.status === 'failed') {
       retry.clear(task.id)
-      await failTask(prisma, task, state.error ?? {
-        code: 'PROVIDER_JOB_FAILED',
-        message: '生成服务报告任务失败',
+      const code = state.error?.code ?? ''
+      await failTask(prisma, task, {
+        code: Object.hasOwn(jobFailureMessages, code) ? code : 'PROVIDER_JOB_FAILED',
       }, logger)
       return
     }
@@ -537,20 +647,24 @@ async function pollOneTask(
     retry.clear(task.id)
     const nextStatus =
       state.status === 'generating' ? 'GENERATING' : task.status
-    if (task.status === 'GENERATING' && state.status === 'queued') {
-      return
-    }
+    const progress = state.status === 'queued' && task.status === 'GENERATING'
+      ? task.progress
+      : Math.max(task.progress, Math.min(99, state.progress))
+    const advanced = progress > task.progress || task.status !== nextStatus
+    if (!advanced && task.lastProgressAt && !task.errorCode) return
     await prisma.sceneTask.updateMany({
-      where: { id: task.id, status: { in: [...ACTIVE_STATUSES] } },
+      where: attemptWhere(task),
       data: {
         status: nextStatus,
-        progress: Math.max(task.progress, Math.min(99, state.progress)),
+        progress,
+        lastProgressAt: advanced ? new Date() : (task.lastProgressAt ?? task.updatedAt),
+        errorCode: null,
+        errorMessage: null,
       },
     })
   } catch (error) {
     if (isTransientProviderError(error)) {
-      retry.recordFailure(task.id)
-      logger.warn({ taskId: task.id, err: error }, 'scene task poll transient error; keeping task active with backoff')
+      await recordTransientError(prisma, task, error, logger, retry)
       return
     }
     retry.clear(task.id)
@@ -558,23 +672,38 @@ async function pollOneTask(
   }
 }
 
-async function pollActive(
-  prisma: PrismaClient,
-  config: AppConfig,
-  providers: Providers,
-  logger: RunnerLogger,
-  retry: RetryTracker,
-): Promise<void> {
-  const active = await prisma.sceneTask.findMany({
-    where: { status: { in: [...ACTIVE_STATUSES] } },
-    orderBy: { updatedAt: 'asc' },
-    take: 50,
+async function processCancellations(
+  prisma: PrismaClient, providers: Providers, logger: RunnerLogger, retry: RetryTracker,
+) {
+  const tasks = await prisma.sceneTask.findMany({
+    where: { status: 'CANCELLED', errorCode: 'CANCEL_PENDING' },
+    orderBy: { completedAt: 'asc' },
   })
-
-  // 有限并发：单个 poll 最长 PROVIDER_TIMEOUT_MS，串行会让其余任务饥饿。
-  await mapWithConcurrency(active, POLL_CONCURRENCY, (task) =>
-    pollOneTask(prisma, config, providers, logger, retry, task),
-  )
+  await mapWithConcurrency(tasks, POLL_CONCURRENCY, async (task) => {
+    const expired = Date.now() - (task.completedAt ?? task.updatedAt).getTime() >= 120_000
+    if (!expired && !retry.ready(task.id)) return
+    let stopped = false
+    try {
+      if (!expired && providers.scene.mode === task.providerMode && providers.scene.cancel) {
+        const result = await providers.scene.cancel({ taskId: task.id, attempt: Math.max(1, task.attempts) })
+        stopped = result.stopped
+      }
+    } catch (error) {
+      logger.warn({ taskId: task.id, code: errorDetails(error).code }, 'scene provider cancellation failed')
+      if (isTransientProviderError(error)) {
+        retry.recordFailure(task.id)
+        return
+      }
+    }
+    retry.clear(task.id)
+    await prisma.sceneTask.updateMany({
+      where: { ...attemptWhere(task), errorCode: 'CANCEL_PENDING' },
+      data: {
+        errorCode: stopped ? null : 'CANCEL_UNCONFIRMED',
+        errorMessage: stopped ? null : '平台已取消任务，生成服务未确认停止，外部计算可能仍在进行。',
+      },
+    })
+  })
 }
 
 export async function runTaskTick(
@@ -584,11 +713,22 @@ export async function runTaskTick(
   logger: RunnerLogger,
   retry: RetryTracker = createRetryTracker(config.taskPollIntervalMs),
 ): Promise<void> {
-  await processPending(prisma, config, providers, logger, retry)
-  await pollActive(prisma, config, providers, logger, retry)
+  // 先取已接单任务的快照，再并行提交新任务，避免本轮重复查询刚接单的作业。
+  const active = await prisma.sceneTask.findMany({
+    where: { status: { in: ['QUEUED', 'GENERATING'] } },
+    orderBy: { submittedAt: 'asc' },
+  })
+  const results = await Promise.allSettled([
+    processPending(prisma, config, providers, logger, retry),
+    mapWithConcurrency(active, POLL_CONCURRENCY, (task) => pollOneTask(prisma, config, providers, logger, retry, task)),
+    processCancellations(prisma, providers, logger, retry),
+  ])
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+  }
   // 清理已不在活动队列中的退避记录，避免 Map 随时间累积。
   const alive = await prisma.sceneTask.findMany({
-    where: { status: { in: ['PENDING', ...ACTIVE_STATUSES] } },
+    where: { OR: [{ status: { in: ACTIVE_SCENE_TASK_STATUSES } }, { status: 'CANCELLED', errorCode: 'CANCEL_PENDING' }] },
     select: { id: true },
   })
   retry.retain(alive.map((task) => task.id))

@@ -41,7 +41,12 @@ function killProjectPid(pid) {
   const line = commandLine(pid)
   const normalizedLine = line.replace(/\//g, '\\').toLowerCase()
   const normalizedRoot = projectRoot.replace(/\//g, '\\').toLowerCase()
-  if (process.platform === 'win32' && line && !normalizedLine.includes(normalizedRoot)) {
+  if (process.platform === 'win32' && !line) {
+    // 无法确认命令行时按「不确定」处理：宁可留下进程，也不误杀复用该 PID 的程序
+    log(`无法确认 PID ${pid} 的命令行（PowerShell 不可用或查询失败），已跳过。`)
+    return
+  }
+  if (process.platform === 'win32' && !normalizedLine.includes(normalizedRoot)) {
     log(`PID ${pid} 已不属于本项目，跳过。`)
     return
   }
@@ -60,7 +65,7 @@ function killProjectPid(pid) {
   log(`已停止进程 ${pid}`)
 }
 
-function main() {
+async function main() {
   if (!fs.existsSync(stateFile)) {
     log('没有找到本次启动记录。若服务仍在运行，请在启动窗口按 Ctrl+C，或手动停止对应端口进程。')
     return
@@ -75,6 +80,12 @@ function main() {
   killProjectPid(state.frontendPid)
   killProjectPid(state.backendPid)
   if (state.dbStartedByUs) {
+    const deadline = Date.now() + 10000
+    while (fs.existsSync(stateFile) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }
+  if (state.dbStartedByUs && fs.existsSync(stateFile)) {
     const result = spawnSync(
       process.execPath,
       [path.join(serverRoot, 'scripts', 'local-db.mjs'), 'stop'],
@@ -84,14 +95,13 @@ function main() {
       log('数据库停止命令返回非零退出码，请查看 server/.devdb/postgres.log。')
     }
   }
+  killProjectPid(state.launcherPid)
   fs.rmSync(stateFile, { force: true })
   fs.rmSync(path.join(projectRoot, 'logs', 'local-launcher.stopping'), { force: true })
   log('停止完成。')
 }
 
-try {
-  main()
-} catch (error) {
+main().catch((error) => {
   console.error(`[星耀童行] ${error instanceof Error ? error.message : String(error)}`)
   process.exit(1)
-}
+})

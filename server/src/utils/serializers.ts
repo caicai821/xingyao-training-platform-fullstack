@@ -1,3 +1,5 @@
+import { readCurrentFusion, type FuseResult } from '../services/fusion.js'
+import { evidenceSourceWeight, jointSourceContribution, type FusionDimensionKey } from '../config/fusionConfig.js'
 import type { Prisma } from '@prisma/client'
 
 type ScriptStep = {
@@ -23,6 +25,7 @@ const lower = (value: string) => value.toLowerCase()
 
 export interface SerializerOptions {
   publicBaseUrl: string
+  sceneTaskRunnerEnabled?: boolean
 }
 
 export function contentUrl(options: SerializerOptions, fileId: string): string {
@@ -74,12 +77,15 @@ export function serializeAssessment(assessment: Prisma.AbilityAssessmentGetPaylo
     learnerId: assessment.learnerId,
     createdAt: assessment.createdAt.toISOString(),
     author: assessment.author,
+    isDemo: assessment.isDemo,
     scores: assessment.scores,
     generalNotes: assessment.generalNotes,
   }
 }
 
 export function serializeProfile(profile: Prisma.AbilityProfileGetPayload<object>) {
+  const fusionSnapshot = readCurrentFusion(profile.fusionSnapshot)
+  const suppressNarrative = profile.generatedBy === 'seed' || Boolean(profile.fusionSnapshot && !fusionSnapshot)
   return {
     id: profile.id,
     learnerId: profile.learnerId,
@@ -87,17 +93,18 @@ export function serializeProfile(profile: Prisma.AbilityProfileGetPayload<object
     createdAt: profile.createdAt.toISOString(),
     updatedAt: profile.updatedAt.toISOString(),
     status: lower(profile.status),
-    summary: profile.summary,
-    strengths: profile.strengths,
-    developmentAreas: profile.developmentAreas,
-    recommendations: profile.recommendations,
-    dimensionInsights: profile.dimensionInsights as Record<string, string>,
-    observationSnapshot: profile.observationSnapshot,
+    summary: suppressNarrative ? '' : profile.summary,
+    strengths: suppressNarrative ? [] : profile.strengths,
+    developmentAreas: suppressNarrative ? [] : profile.developmentAreas,
+    recommendations: suppressNarrative ? [] : profile.recommendations,
+    dimensionInsights: suppressNarrative ? {} : profile.dimensionInsights as Record<string, string>,
+    monthlyDimensionInsights: suppressNarrative ? undefined : profile.monthlyDimensionInsights ?? undefined,
+    observationSnapshot: suppressNarrative ? '' : profile.observationSnapshot,
     generatedBy: (profile.generatedBy === 'mock' ? 'mock' : 'api') as 'mock' | 'api',
     isDemo: profile.isDemo,
     confirmedAt: iso(profile.confirmedAt),
     fusionId: profile.fusionId ?? undefined,
-    fusionSnapshot: (profile.fusionSnapshot as unknown) ?? undefined,
+    fusionSnapshot: fusionSnapshot ?? undefined,
     lastFeedbackAt: iso(profile.lastFeedbackAt),
     feedbackCount: profile.feedbackCount,
   }
@@ -113,6 +120,7 @@ export function serializeGoal(goal: Prisma.TrainingGoalGetPayload<object>) {
     description: goal.description,
     successCriteria: goal.successCriteria,
     relatedDimensions: goal.relatedDimensions,
+    sceneOptions: goal.sceneOptions ?? undefined,
     priority: lower(goal.priority),
     status: lower(goal.status),
     targetDate: dateOnly(goal.targetDate),
@@ -125,14 +133,18 @@ type ScriptWithOptionalVersions = Prisma.TrainingScriptGetPayload<object> & {
   versions?: Prisma.ScriptVersionGetPayload<object>[]
 }
 
-export function serializeScript(script: ScriptWithOptionalVersions) {
+export function serializeScript(script: ScriptWithOptionalVersions, includeSourceDetails = false) {
   // 列表接口不再携带版本历史（按需加载），history 仅在详情场景有值。
   const versions = [...(script.versions ?? [])].sort((a, b) => a.version - b.version)
   return {
     id: script.id,
     code: script.code,
     learnerId: script.learnerId,
-    goalId: script.goalId,
+    goalId: script.goalId ?? undefined,
+    source: lower(script.source),
+    ...(includeSourceDetails && script.sourceDetails ? { sourceDetails: script.sourceDetails } : {}),
+    profileWindowStart: iso(script.profileWindowStart),
+    profileWindowEnd: iso(script.profileWindowEnd),
     name: script.name,
     objective: script.objective,
     scenarioSummary: script.scenarioSummary,
@@ -174,13 +186,30 @@ export function serializeTask(
   options: SerializerOptions,
 ) {
   const images = (task.imageReferences as unknown as StoredImageReference[] | null) ?? []
+  const active = task.status === 'PENDING' || task.status === 'QUEUED' || task.status === 'GENERATING'
+  const idleMs = Date.now() - (task.lastProgressAt ?? task.updatedAt).getTime()
+  let notice: { code: string; message: string } | undefined
+  if (task.status === 'PENDING' && options.sceneTaskRunnerEnabled === false && idleMs >= 30_000) {
+    notice = { code: 'TASK_RUNNER_DISABLED', message: '当前 API 未启用场景任务处理器，请联系管理员确认后台任务服务是否运行。' }
+  } else if ((active || task.status === 'CANCELLED') && task.errorCode && task.errorMessage) {
+    notice = {
+      code: task.errorCode,
+      message: active ? `${task.errorMessage.replace(/[。！]$/, '')}。系统正在自动重试。` : task.errorMessage,
+    }
+  } else if (task.status === 'PENDING' && idleMs >= 30_000) {
+    notice = { code: 'WAITING_FOR_SUBMISSION', message: '尚未收到生成服务的接单确认，任务可能仍在本地排队或准备输入。' }
+  } else if (task.status === 'QUEUED' && idleMs >= 120_000) {
+    notice = { code: 'QUEUE_DELAY', message: '生成服务已接单，仍在等待计算资源，可以继续等待或取消任务。' }
+  } else if (task.status === 'GENERATING' && idleMs >= 120_000) {
+    notice = { code: 'PROGRESS_DELAY', message: '生成服务仍在处理，但已有两分钟或更久没有报告新进度。达到任务时限后会自动结束。' }
+  }
   return {
     id: task.id,
     code: task.code,
     sourceType: lower(task.sourceType),
     sceneName: task.sceneName,
     scenePurpose: task.scenePurpose,
-    prompt: task.prompt,
+    ...(task.sourceType === 'SCRIPT' ? {} : { prompt: task.prompt }),
     learnerId: task.learnerId ?? undefined,
     trainingGoalId: task.trainingGoalId ?? undefined,
     scriptId: task.scriptId ?? undefined,
@@ -190,13 +219,14 @@ export function serializeTask(
     })),
     sceneConfig: task.sceneConfig,
     status: lower(task.status),
-    progress: task.progress,
+    progress: !task.providerJobId && task.progress === 2 ? 0 : task.progress,
     createdAt: task.createdAt.toISOString(),
     updatedAt: task.updatedAt.toISOString(),
     submittedAt: iso(task.submittedAt),
     completedAt: iso(task.completedAt),
     result: task.result ?? undefined,
-    error: task.errorCode
+    notice,
+    error: task.status === 'FAILED' && task.errorCode
       ? { code: task.errorCode, message: task.errorMessage ?? '生成失败' }
       : undefined,
     assetId: task.asset?.id,
@@ -281,6 +311,7 @@ export function serializeObservationSample(
     learnerId: sample.learnerId,
     assessmentId: sample.assessmentId ?? undefined,
     fileId: sample.fileId ?? undefined,
+    assets: (sample.assets as unknown) ?? undefined,
     kind: sample.kind,
     status: lower(sample.status),
     analyzerMode: sample.analyzerMode,
@@ -302,6 +333,9 @@ export function serializeObservationSample(
 export function serializeAbilityEvidence(
   evidence: Prisma.AbilityEvidenceGetPayload<object>,
 ) {
+  const joint = evidence.source === 'multimodal' && evidence.status === 'ACTIVE'
+    ? jointSourceContribution(evidence.dimensionKey as FusionDimensionKey, evidence.features)
+    : null
   return {
     id: evidence.id,
     learnerId: evidence.learnerId,
@@ -309,9 +343,9 @@ export function serializeAbilityEvidence(
     assessmentId: evidence.assessmentId ?? undefined,
     source: evidence.source,
     dimensionKey: evidence.dimensionKey,
-    score: evidence.score,
-    confidence: evidence.confidence,
-    weight: evidence.weight,
+    score: joint?.score ?? evidence.score,
+    confidence: joint?.confidence ?? evidence.confidence,
+    weight: evidenceSourceWeight(evidence.dimensionKey, evidence.source, evidence.features),
     features: evidence.features ?? undefined,
     summary: evidence.summary,
     generatedBy: evidence.generatedBy,
@@ -344,20 +378,24 @@ export function serializeInteractionEvidence(
 }
 
 export function serializeFusion(fusion: Prisma.AssessmentFusionGetPayload<object>) {
-  const stored = (fusion.dimensionScores ?? {}) as { dimensions?: unknown[] }
+  const historical = fusion.algorithmVersion === 'fusion-v3'
+    ? fusion.dimensionScores as unknown as FuseResult
+    : null
+  const stored = readCurrentFusion(fusion.dimensionScores) ||
+    (historical && Array.isArray(historical.dimensions) ? historical : null)
   return {
     id: fusion.id,
     learnerId: fusion.learnerId,
     assessmentId: fusion.assessmentId ?? undefined,
-    dimensions: stored.dimensions ?? [],
-    overallScore: fusion.overallScore,
-    legacyOverallScore: fusion.legacyOverallScore,
+    dimensions: stored?.dimensions ?? [],
+    overallScore: stored?.overallScore ?? null,
+    legacyOverallScore: stored?.legacyOverallScore ?? null,
     algorithmVersion: fusion.algorithmVersion,
     configHash: fusion.configHash,
     trigger: lower(fusion.trigger),
     previousFusionId: fusion.previousFusionId ?? undefined,
     sourceEvidenceIds: fusion.sourceEvidenceIds,
-    evidenceCount: fusion.evidenceCount,
+    evidenceCount: stored?.evidenceCount ?? 0,
     insufficientCount: fusion.insufficientCount,
     conflictCount: fusion.conflictCount,
     createdAt: fusion.createdAt.toISOString(),

@@ -5,12 +5,11 @@ export * from './MultiTrendChart'
 
 export interface RadarPoint {
   label: string
-  value: number
+  value: number | null
   /** 12 轴等密集场景可使用更短标签，减少重叠 */
   shortName?: string
   /** 低置信（< 0.4）的点/连线会以虚线、低透明度呈现 */
   confidence?: number
-  insufficient?: boolean
 }
 
 /**
@@ -26,6 +25,7 @@ export function RadarChart({
   className,
   maxWidth,
   compact,
+  connectMissingAsZero = false,
 }: {
   data: RadarPoint[]
   secondary?: RadarPoint[]
@@ -33,6 +33,7 @@ export function RadarChart({
   className?: string
   maxWidth?: number
   compact?: boolean
+  connectMissingAsZero?: boolean
 }) {
   const total = Math.max(data.length, 3)
   const dense = data.length >= 10
@@ -60,6 +61,7 @@ export function RadarChart({
   const valuesPolygon = (series: RadarPoint[]) =>
     series
       .map((item, index) => {
+        if (item.value === null) return `${centerX},${centerY}`
         const current = point(index, item.value / 5)
         return `${current.x},${current.y}`
       })
@@ -67,8 +69,16 @@ export function RadarChart({
 
   const mainPolygon = valuesPolygon(data)
   const secondaryPolygon = secondary ? valuesPolygon(secondary) : ''
+  const hasMissing = data.some((item) => item.value === null)
+  const secondaryHasMissing = secondary?.some((item) => item.value === null)
+  const showMainPolygon = data.length > 1 && (!hasMissing || (
+    connectMissingAsZero && data.some((item) => item.value !== null)
+  ))
+  const showSecondaryPolygon = secondary && secondary.length > 1 && (!secondaryHasMissing || (
+    connectMissingAsZero && secondary.some((item) => item.value !== null)
+  ))
   const hasWeakEvidence = data.some(
-    (item) => item.insufficient || (item.confidence !== undefined && item.confidence < 0.4),
+    (item) => item.value === null || (item.confidence !== undefined && item.confidence < 0.4),
   )
 
   return (
@@ -104,7 +114,7 @@ export function RadarChart({
             />
           )
         })}
-        {secondary && secondary.length > 1 && (
+        {showSecondaryPolygon && (
           <polygon
             points={secondaryPolygon}
             fill="var(--color-accent-500)"
@@ -115,7 +125,7 @@ export function RadarChart({
             strokeLinejoin="round"
           />
         )}
-        {data.length > 1 && (
+        {showMainPolygon && (
           <polygon
             points={mainPolygon}
             fill="var(--color-brand-500)"
@@ -126,7 +136,13 @@ export function RadarChart({
             strokeDasharray={hasWeakEvidence ? '6 4' : undefined}
           />
         )}
+        {secondaryHasMissing && secondary?.map((item, index) => {
+          if (item.value === null) return null
+          const current = point(index, item.value / 5)
+          return <circle key={item.label} cx={current.x} cy={current.y} r={2.5} fill="var(--color-accent-500)" />
+        })}
         {data.map((item, index) => {
+          if (item.value === null) return null
           const current = point(index, item.value / 5)
           const weak = item.confidence !== undefined && item.confidence < 0.4
           return (
@@ -173,7 +189,7 @@ export function RadarChart({
                 fill="var(--color-brand-700)"
                 className="tnum"
               >
-                {item.value.toFixed(1)}
+                {item.value?.toFixed(1) ?? '—'}
               </text>
             </g>
           )

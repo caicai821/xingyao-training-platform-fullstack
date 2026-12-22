@@ -14,6 +14,7 @@ shots/
 # 运行时产物与本地数据（含敏感内容，禁止入库）
 logs/
 uploads/
+.model-service/
 release/
 build-resources/
 server/.devdb/

@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs'
 import type { FastifyInstance } from 'fastify'
 import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import { z } from 'zod'
-import { currentUser } from '../middleware/auth.js'
+import { currentUser, requireRole } from '../middleware/auth.js'
 import {
   fetchPreviewImage,
   previewOriginAllowlist,
@@ -27,12 +27,30 @@ import {
   updateAsset,
 } from '../services/assets.js'
 import {
+  cancelTask,
   createTask,
   getTask,
   listTasks,
   retryTask,
   submitTask,
 } from '../services/tasks.js'
+import {
+  sceneLibraryContentParams,
+  sceneLibrarySearchSchema,
+  sceneLibrarySelectionQuery,
+  sceneLibrarySelectionSchema,
+  sceneLibraryUpdateSchema,
+} from '../schemas/sceneLibrary.js'
+import {
+  getSceneLibraryContent,
+  getSceneLibrarySelection,
+  getSceneSearchOptions,
+  listTaskSceneSelections,
+  readSceneLibraryAdmin,
+  searchSceneLibrary,
+  selectSceneLibrary,
+  updateSceneLibrary,
+} from '../services/sceneLibrary.js'
 import { buildPaginationMeta, resolvePagination } from '../utils/pagination.js'
 import { AppError } from '../utils/errors.js'
 import { serializeAsset, serializeTask } from '../utils/serializers.js'
@@ -41,7 +59,10 @@ import type { RouteDeps } from './types.js'
 
 export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
   const server = app.withTypeProvider<ZodTypeProvider>()
-  const serializerOptions = { publicBaseUrl: deps.config.publicBaseUrl }
+  const serializerOptions = {
+    publicBaseUrl: deps.config.publicBaseUrl,
+    sceneTaskRunnerEnabled: deps.config.enableTaskRunner,
+  }
 
   server.get(
     '/scene-tasks',
@@ -56,6 +77,7 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
     async (request, reply) => {
       const pagination = resolvePagination(request.query)
       const { items, total } = await listTasks(deps.prisma, {
+        ids: request.query.ids,
         q: request.query.q,
         status: request.query.status,
         learnerId: request.query.learnerId,
@@ -128,7 +150,7 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
     {
       schema: {
         tags: ['场景任务'],
-        summary: '重试失败任务',
+        summary: '重试失败或已取消的任务',
         params: idParamsSchema,
       },
       preHandler: deps.requireAuth,
@@ -137,6 +159,18 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
       const actor = currentUser(request)
       const task = await retryTask(deps.prisma, deps.config, request.params.id, actor.id)
       return sendData(reply, serializeTask(task, serializerOptions))
+    },
+  )
+
+  server.post(
+    '/scene-tasks/:id/cancel',
+    {
+      schema: { tags: ['场景任务'], summary: '取消场景任务', params: idParamsSchema },
+      preHandler: deps.requireAuth,
+    },
+    async (request, reply) => {
+      const actor = currentUser(request)
+      return sendData(reply, serializeTask(await cancelTask(deps.prisma, request.params.id, actor.id), serializerOptions))
     },
   )
 
@@ -251,6 +285,63 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
       return sendData(reply, serializeAsset(asset, serializerOptions))
     },
   )
+
+  const requireLibraryAdmin = [deps.requireAuth, requireRole('ADMIN')]
+
+  server.get('/scene-assets/search-options', {
+    schema: { tags: ['场景资产'], summary: '查看可选场景条件' },
+    preHandler: deps.requireAuth,
+  }, async (_request, reply) =>
+    sendData(reply, await getSceneSearchOptions(deps.prisma)))
+
+  server.post('/scene-assets/search', {
+    schema: { tags: ['场景资产'], summary: '查找已有场景', body: sceneLibrarySearchSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) =>
+    sendData(reply, await searchSceneLibrary(deps.prisma, deps.config, request.body)))
+
+  server.get('/scene-assets/:id/library', {
+    schema: { tags: ['场景资产'], summary: '查看场景上架信息', params: idParamsSchema },
+    preHandler: requireLibraryAdmin,
+  }, async (request, reply) =>
+    sendData(reply, await readSceneLibraryAdmin(deps.prisma, request.params.id)))
+
+  server.patch('/scene-assets/:id/library', {
+    schema: { tags: ['场景资产'], summary: '核验和上架场景', params: idParamsSchema, body: sceneLibraryUpdateSchema },
+    preHandler: requireLibraryAdmin,
+  }, async (request, reply) =>
+    sendData(reply, await updateSceneLibrary(deps.prisma, deps.config, request.params.id, request.body)))
+
+  server.post('/scene-assets/:id/select', {
+    schema: { tags: ['场景资产'], summary: '使用已有场景', params: idParamsSchema, body: sceneLibrarySelectionSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) =>
+    sendCreated(reply, await selectSceneLibrary(deps.prisma, deps.config, request.params.id, currentUser(request), request.body)))
+
+  server.get('/scene-asset-selections', {
+    schema: { tags: ['场景资产'], summary: '查看任务关联的场景', querystring: sceneLibrarySelectionQuery },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) =>
+    sendData(reply, await listTaskSceneSelections(deps.prisma, request.query.taskId, currentUser(request))))
+
+  server.get('/scene-asset-selections/:id', {
+    schema: { tags: ['场景资产'], summary: '打开已选场景', params: idParamsSchema },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) =>
+    sendData(reply, await getSceneLibrarySelection(deps.prisma, deps.config, request.params.id, currentUser(request).id)))
+
+  server.get('/scene-assets/:id/library-content/:version/:resource', {
+    schema: { tags: ['场景资产'], summary: '读取场景文件', params: sceneLibraryContentParams },
+    preHandler: deps.requireAuth,
+  }, async (request, reply) => {
+    const { id, version, resource } = request.params
+    const file = await getSceneLibraryContent(deps.prisma, deps.config, id, version, resource)
+    return reply.type(file.contentType)
+      .header('Content-Length', String(file.size))
+      .header('Cache-Control', 'private, no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(createReadStream(file.path))
+  })
 
   // 全景查看器需要把远程图片当作 WebGL 纹理使用，浏览器要求纹理来源通过 CORS
   // 校验；生成服务（适配器）不返回 CORS 头，直接加载会污染画布导致渲染失败。

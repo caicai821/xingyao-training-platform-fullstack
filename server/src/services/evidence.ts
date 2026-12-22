@@ -1,3 +1,4 @@
+import { isCurrentProfileEvidence, SAMPLE_SCORING_VERSION, type HandwritingContext } from '../config/profileBasis.js'
 import { randomUUID } from 'node:crypto'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import type { AppConfig } from '../config/env.js'
@@ -7,21 +8,31 @@ import {
   type FusionDimensionKey,
 } from '../config/fusionConfig.js'
 import type { Providers } from '../providers/index.js'
-import type { AnalyzerKind } from '../providers/index.js'
+import type { AnalyzerKind, MultimodalAssetKind } from '../providers/index.js'
+import { handwritingContextSchema } from '../schemas/index.js'
 import type {
   EvidenceCreateInput,
   FusionOverrideInput,
   InteractionEvidenceCreateInput,
+  MultimodalSampleCreateInput,
 } from '../schemas/index.js'
 import {
   fuseScores,
+  hasFusionScore,
+  readCurrentFusion,
   manualScoresFromAssessment,
   type FusionInputRow,
 } from './fusion.js'
-import { notFound, forbidden } from '../utils/errors.js'
+import {
+  badRequest,
+  conflict,
+  guardianConsentRequired,
+  notFound,
+  forbidden,
+} from '../utils/errors.js'
 import type { PageParams } from '../utils/pagination.js'
 import { createSignedContentUrl, resolveUploadPath } from './uploads.js'
-import type { Db } from './activities.js'
+import { requireLearner, type Db } from './activities.js'
 
 export interface EvidenceQuery {
   learnerId?: string
@@ -29,12 +40,22 @@ export interface EvidenceQuery {
   status?: string
 }
 
+export interface SampleAssetPayload {
+  fileId: string
+  kind: MultimodalAssetKind
+  fileName?: string
+  mimeType?: string
+  size?: number
+}
+
 export interface CreateSampleInput {
   learnerId: string
   kind: string
   fileId?: string
+  assets?: SampleAssetPayload[]
   guardianConsent?: boolean
   assessmentId?: string
+  handwritingContext?: HandwritingContext
 }
 
 export interface ComputeFusionOptions {
@@ -48,10 +69,48 @@ const KIND_TO_ANALYZER: Record<string, AnalyzerKind> = {
   speech_audio: 'speech',
   motion_video: 'motion',
   interaction_log: 'interaction',
+  multimodal_sample: 'multimodal',
+}
+
+const MIME_PREFIX_BY_KIND: Record<MultimodalAssetKind, string> = {
+  handwriting_image: 'image/',
+  speech_audio: 'audio/',
+  motion_video: 'video/',
+}
+
+const ASSET_KIND_LABELS: Record<MultimodalAssetKind, string> = {
+  handwriting_image: '手写图片',
+  speech_audio: '语音片段',
+  motion_video: '动作视频',
+}
+
+const MODALITY_LABELS: Record<string, string> = {
+  handwriting: '手写',
+  speech: '语音',
+  motion: '动作',
+}
+
+function sampleSummaryOf(result: {
+  dimensions: unknown[]
+  meta?: Record<string, unknown>
+}): string {
+  const observation = result.meta?.sampleObservation
+  if (typeof observation === 'string' && observation.trim()) return observation.trim()
+  const modalities = Array.isArray(result.meta?.modalities)
+    ? result.meta.modalities.filter((item): item is string => typeof item === 'string')
+    : []
+  const labels = modalities
+    .map((item) => MODALITY_LABELS[item] ?? item)
+    .join('、')
+  return labels
+    ? `${labels}样本共评了 ${result.dimensions.length} 个维度。`
+    : `这次样本评了 ${result.dimensions.length} 个维度。`
 }
 
 function kindToAnalyzer(kind: string): AnalyzerKind {
-  return KIND_TO_ANALYZER[kind] ?? 'interaction'
+  const analyzer = KIND_TO_ANALYZER[kind]
+  if (!analyzer) throw badRequest(`不支持的样本类型：${kind}`)
+  return analyzer
 }
 
 /* ----------------------------- 观察样本 ----------------------------- */
@@ -84,12 +143,17 @@ export async function createSample(
 ) {
   const now = new Date()
   const consent = input.guardianConsent ?? false
+  await requireLearner(db, input.learnerId)
   return db.observationSample.create({
     data: {
       learnerId: input.learnerId,
       assessmentId: input.assessmentId ?? null,
-      fileId: input.fileId ?? null,
+      fileId: input.fileId ?? input.assets?.[0]?.fileId ?? null,
+      ...(input.assets
+        ? { assets: input.assets as unknown as Prisma.InputJsonValue }
+        : {}),
       kind: input.kind,
+      ...(input.handwritingContext ? { rawFeatures: { handwritingContext: { ...input.handwritingContext } } } : {}),
       status: 'PENDING',
       guardianConsent: consent,
       consentAt: consent ? now : null,
@@ -103,11 +167,114 @@ export async function createSample(
   })
 }
 
+function parseSampleAssets(raw: unknown): SampleAssetPayload[] {
+  if (!Array.isArray(raw)) return []
+  const result: SampleAssetPayload[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const fileId = typeof record.fileId === 'string' ? record.fileId : ''
+    const kind = record.kind
+    if (
+      !fileId ||
+      (kind !== 'handwriting_image' &&
+        kind !== 'speech_audio' &&
+        kind !== 'motion_video')
+    ) {
+      continue
+    }
+    result.push({
+      fileId,
+      kind,
+      fileName: typeof record.fileName === 'string' ? record.fileName : undefined,
+      mimeType: typeof record.mimeType === 'string' ? record.mimeType : undefined,
+      size: typeof record.size === 'number' ? record.size : undefined,
+    })
+  }
+  return result
+}
+
+/** 创建 2–3 个模态资产的联合样本：校验文件归属、保留期、授权与类型匹配。 */
+export async function createMultimodalSample(
+  db: Db,
+  config: AppConfig,
+  actorId: string,
+  input: MultimodalSampleCreateInput,
+) {
+  const learner = await db.learner.findUnique({ where: { id: input.learnerId } })
+  if (!learner) throw notFound('未找到对应的学员')
+  if (config.guardianConsentRequired && !input.guardianConsent) {
+    throw guardianConsentRequired()
+  }
+
+  const files = await db.uploadFile.findMany({
+    where: { id: { in: input.assets.map((asset) => asset.fileId) } },
+  })
+  const fileById = new Map(files.map((file) => [file.id, file]))
+  const now = Date.now()
+  const assets: SampleAssetPayload[] = input.assets.map((asset) => {
+    const file = fileById.get(asset.fileId)
+    if (!file) throw badRequest('样本文件不存在，请重新上传')
+    if (file.purpose !== 'EVIDENCE') {
+      throw badRequest('样本文件必须通过证据上传通道提交')
+    }
+    if (file.uploadedById !== actorId) {
+      throw forbidden('只能提交当前账号上传的样本文件')
+    }
+    if (file.purgedAt) throw badRequest('样本文件已被清理，请重新上传')
+    if (file.retentionUntil && file.retentionUntil.getTime() <= now) {
+      throw badRequest('样本文件已超过保留期，请重新上传')
+    }
+    if (config.guardianConsentRequired && !file.guardianConsent) {
+      throw badRequest('样本文件缺少监护人授权，请重新上传')
+    }
+    const prefix = MIME_PREFIX_BY_KIND[asset.kind]
+    if (!file.mimeType.toLowerCase().startsWith(prefix)) {
+      throw badRequest(`${ASSET_KIND_LABELS[asset.kind]}请上传 ${prefix} 类型的文件`)
+    }
+    return {
+      fileId: file.id,
+      kind: asset.kind,
+      fileName: file.originalName,
+      mimeType: file.mimeType,
+      size: file.size,
+    }
+  })
+
+  return createSample(db, config, actorId, {
+    learnerId: input.learnerId,
+    kind: 'multimodal_sample',
+    assets,
+    guardianConsent: input.guardianConsent,
+    assessmentId: input.assessmentId,
+  })
+}
+
+/** 同一进程内防止同一样本被并发分析：避免重复调用识别服务与画像修订冲突。 */
+const analyzingSampleIds = new Set<string>()
+
 /**
  * 调对应 Analyzer → 每个维度写一行 AbilityEvidence（status ACTIVE）
  * → 更新样本 status / rawFeatures / warnings。mock 模式结果确定性。
  */
 export async function analyzeSample(
+  prisma: PrismaClient,
+  providers: Providers,
+  config: AppConfig,
+  sampleId: string,
+) {
+  if (analyzingSampleIds.has(sampleId)) {
+    throw conflict('该样本正在分析中，请稍后再试')
+  }
+  analyzingSampleIds.add(sampleId)
+  try {
+    return await analyzeSampleInternal(prisma, providers, config, sampleId)
+  } finally {
+    analyzingSampleIds.delete(sampleId)
+  }
+}
+
+async function analyzeSampleInternal(
   prisma: PrismaClient,
   providers: Providers,
   config: AppConfig,
@@ -120,68 +287,137 @@ export async function analyzeSample(
   const kind = kindToAnalyzer(sample.kind)
   const analyzer = providers.analyzers[kind]
   const jobId = `analysis:${sample.id}:${kind}`
-  const file = sample.fileId
-    ? await prisma.uploadFile.findUnique({ where: { id: sample.fileId } })
+  const assets =
+    sample.kind === 'multimodal_sample' ? parseSampleAssets(sample.assets) : []
+  if (sample.kind === 'multimodal_sample' && assets.length < 2) {
+    throw badRequest('多模态样本缺少资产记录，请重新采集')
+  }
+  const primaryFileId = sample.fileId ?? assets[0]?.fileId
+  const file = primaryFileId
+    ? await prisma.uploadFile.findUnique({ where: { id: primaryFileId } })
     : null
+  const assetFiles = assets.length
+    ? await prisma.uploadFile.findMany({
+        where: { id: { in: assets.map((asset) => asset.fileId) } },
+      })
+    : []
+  const assetFileById = new Map(assetFiles.map((item) => [item.id, item]))
+  const analyzerAssets = assets.flatMap((asset) => {
+    const assetFile = assetFileById.get(asset.fileId)
+    if (!assetFile) return []
+    return [
+      {
+        kind: asset.kind,
+        mimeType: assetFile.mimeType,
+        storageKey: assetFile.storageKey,
+        filePath: resolveUploadPath(config, assetFile.storageKey),
+        contentUrl: createSignedContentUrl(config, assetFile.id),
+      },
+    ]
+  })
+  if (sample.kind === 'multimodal_sample' && analyzerAssets.length < 2) {
+    throw badRequest('多模态样本的原始文件已缺失或过期，请重新采集')
+  }
   const learner = await prisma.learner.findUnique({
     where: { id: sample.learnerId },
     select: { ageGroup: true },
   })
-  const result = await analyzer.analyze({
-    jobId,
+  const previousFeatures = sample.rawFeatures as { handwritingContext?: unknown } | null
+  const parsedContext = handwritingContextSchema.safeParse(previousFeatures?.handwritingContext)
+  const handwritingContext = kind === 'handwriting' && parsedContext.success ? parsedContext.data : undefined
+  let result = await analyzer.analyze({
+    jobId: `${jobId}:${randomUUID()}`,
     kind,
     sampleId: sample.id,
     learnerId: sample.learnerId,
     ageGroup: learner?.ageGroup,
+    ...(handwritingContext ? { handwritingContext } : {}),
     mimeType: file?.mimeType,
     storageKey: file?.storageKey,
     filePath: file ? resolveUploadPath(config, file.storageKey) : undefined,
     contentUrl: file ? createSignedContentUrl(config, file.id) : undefined,
+    ...(analyzerAssets.length ? { assets: analyzerAssets } : {}),
   })
 
-  const evidenceIds: string[] = []
   if (result.status === 'succeeded') {
-    for (const dimension of result.dimensions) {
-      const evidence = await createEvidence(prisma, {
-        learnerId: sample.learnerId,
+    result.dimensions = result.isDemo ? [] : result.dimensions.filter((dimension) =>
+      dimension.indicators.sampleScoringVersion === SAMPLE_SCORING_VERSION &&
+      isCurrentProfileEvidence({
         source: kind,
-        dimensionKey: dimension.key,
         score: dimension.score,
         confidence: dimension.confidence,
-        summary: dimension.evidenceText,
+        generatedBy: 'api',
+        features: dimension.indicators,
         sampleId: sample.id,
-        features: {
-          ...dimension.indicators,
-          jobId: result.jobId,
-          analyzerId: result.analyzerId,
-        },
-        jobId: result.jobId,
-      }, analyzer.mode === 'mock' ? 'mock' : 'api')
-      evidenceIds.push(evidence.id)
+        summary: dimension.evidenceText,
+      }),
+    )
+    if (!result.dimensions.length) {
+      result = {
+        ...result,
+        status: 'failed',
+        error: { code: 'SAMPLE_UNSCORABLE', message: '外接分析未生成有依据的维度评分，请检查样本或重新分析。' },
+      }
     }
   }
 
-  const updated = await prisma.observationSample.update({
-    where: { id: sampleId },
-    data: {
-      status: result.status === 'succeeded' ? 'SUCCEEDED' : 'FAILED',
-      analyzerMode: analyzer.mode,
-      analyzerId: result.analyzerId,
-      analyzerVersion: result.analyzerVersion,
-      rawFeatures: {
-        dimensions: result.dimensions,
+  return prisma.$transaction(async (tx) => {
+    const evidenceIds: string[] = []
+    if (result.status === 'succeeded') {
+      for (const dimension of result.dimensions) {
+        const evidence = await createEvidence(tx, {
+          learnerId: sample.learnerId,
+          source: kind,
+          dimensionKey: dimension.key,
+          score: dimension.score,
+          confidence: dimension.confidence,
+          summary: dimension.evidenceText,
+          sampleId: sample.id,
+          features: {
+            ...dimension.indicators,
+            analysisRunId: result.jobId,
+            analyzerId: result.analyzerId,
+          },
+          jobId,
+        }, 'api')
+        evidenceIds.push(evidence.id)
+      }
+      // 重新分析后，本次未再产出的旧维度证据置为已替代，避免旧分数继续参与融合
+      await tx.abilityEvidence.updateMany({
+        where: {
+          sampleId: sample.id,
+          status: 'ACTIVE',
+          id: { notIn: evidenceIds },
+        },
+        data: { status: 'SUPERSEDED' },
+      })
+    }
+
+    const storedFeatures = sample.rawFeatures as { dimensions?: unknown; meta?: unknown } | null
+    const updated = await tx.observationSample.update({
+      where: { id: sampleId },
+      data: {
+        status: result.status === 'succeeded' ? 'SUCCEEDED' : 'FAILED',
+        analyzerMode: analyzer.mode,
+        analyzerId: result.analyzerId,
+        analyzerVersion: result.analyzerVersion,
+        rawFeatures: {
+          // 重试失败时继续保留上一次成功评分，便于追溯仍在使用的证据
+          dimensions: result.status === 'succeeded' ? result.dimensions : (storedFeatures?.dimensions ?? []),
+          warnings: result.warnings,
+          ...(handwritingContext ? { handwritingContext } : {}),
+          ...((result.meta ?? storedFeatures?.meta) ? { meta: result.meta ?? storedFeatures?.meta } : {}),
+        } as unknown as Prisma.InputJsonValue,
         warnings: result.warnings,
-        ...(result.meta ? { meta: result.meta } : {}),
-      } as unknown as Prisma.InputJsonValue,
-      warnings: result.warnings,
-      summary:
-        result.status === 'succeeded'
-          ? `已生成 ${result.dimensions.length} 条能力证据`
-          : (result.error?.message ?? '分析失败'),
-      isDemo: result.isDemo,
-    },
+        summary:
+          result.status === 'succeeded'
+            ? sampleSummaryOf(result)
+            : (result.error?.message ?? '分析失败'),
+        isDemo: result.isDemo,
+      },
+    })
+    return { sample: updated, kind, result, evidenceIds, evidenceChanged: evidenceIds.length > 0 }
   })
-  return { sample: updated, result, evidenceIds }
 }
 
 /* ----------------------------- 能力证据 ----------------------------- */
@@ -239,7 +475,16 @@ export async function createEvidence(
       return await db.abilityEvidence.upsert({
         where,
         create: data,
-        update: {},
+        // 同一 jobId 再次分析（如换 Provider 重跑）时应刷新结果，而不是沿用首次证据
+        update: {
+          sampleId: data.sampleId,
+          score: data.score,
+          confidence: data.confidence,
+          features: data.features,
+          summary: data.summary,
+          generatedBy,
+          status: 'ACTIVE',
+        },
       })
     } catch (error) {
       if (
@@ -273,9 +518,9 @@ export async function computeFusion(
   const includeManual = options.includeManual !== false
   const assessment = includeManual
     ? assessmentId
-      ? await db.abilityAssessment.findUnique({ where: { id: assessmentId } })
+      ? await db.abilityAssessment.findUnique({ where: { id: assessmentId, learnerId, isDemo: false } })
       : await db.abilityAssessment.findFirst({
-          where: { learnerId },
+          where: { learnerId, isDemo: false },
           orderBy: { createdAt: 'desc' },
         })
     : null
@@ -285,12 +530,14 @@ export async function computeFusion(
     where: { learnerId, status: 'ACTIVE' },
     orderBy: { createdAt: 'asc' },
   })
-  const rows: FusionInputRow[] = evidences.map((row) => ({
+  const rows: FusionInputRow[] = evidences
+    .filter(isCurrentProfileEvidence)
+    .map((row) => ({
     source: row.source as EvidenceSource,
     dimensionKey: row.dimensionKey as FusionDimensionKey,
     score: row.score,
     confidence: row.confidence,
-    weight: row.weight > 0 ? row.weight : undefined,
+    features: row.features,
     evidenceId: row.id,
     createdAt: row.createdAt,
     // fuseScores 内部按小写 'active' 过滤，这里显式归一化
@@ -313,7 +560,7 @@ export async function computeFusion(
       configHash: result.configHash,
       trigger,
       previousFusionId: previousFusionId ?? null,
-      sourceEvidenceIds: sourceEvidenceIds ?? [],
+      sourceEvidenceIds: sourceEvidenceIds ?? [...new Set(result.dimensions.flatMap((item) => item.evidenceRefs))],
       evidenceCount: result.evidenceCount,
       insufficientCount: result.insufficientCount,
       conflictCount: result.conflictCount,
@@ -347,6 +594,12 @@ export async function applyOverride(
   })
   if (!fusion) throw notFound('未找到对应的融合记录')
 
+  const current = readCurrentFusion(fusion.dimensionScores)
+  const original = current?.dimensions.find((item) => item.key === input.dimensionKey)
+  if (!original || !hasFusionScore(original) || !input.reason.trim()) {
+    throw badRequest('校正评分须有原始评分依据，并填写校正原因')
+  }
+
   const override = await db.fusionOverride.upsert({
     where: {
       fusionId_dimensionKey: {
@@ -379,7 +632,7 @@ export async function applyOverride(
     input.fusionId,
     fusion.sourceEvidenceIds,
     fusion.assessmentId ?? undefined,
-    { overrides, tauDays },
+    { includeManual: fusion.assessmentId !== null, overrides, tauDays },
   )
   return { override, fusion: recomputed }
 }
@@ -390,6 +643,7 @@ export async function createInteractionEvidence(
   db: Db,
   input: InteractionEvidenceCreateInput,
 ) {
+  await requireLearner(db, input.learnerId)
   const idempotencyKey = input.idempotencyKey ?? `auto:${randomUUID()}`
   const existing = await db.interactionEvidence.findUnique({
     where: { idempotencyKey },

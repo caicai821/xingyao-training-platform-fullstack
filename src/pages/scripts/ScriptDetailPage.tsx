@@ -1,5 +1,5 @@
-import { useCallback, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   Box,
   CheckCircle2,
@@ -18,8 +18,10 @@ import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { GoalSourceContent, ProfileSourceContent } from '@/components/domain/ScriptSourceContent'
+import { DeleteTrainingScriptDialog } from '@/components/domain/DeleteTrainingScriptDialog'
+import { currentMonthlyDescriptions } from '../../../server/src/config/monthlyDimensionInsights'
 import {
-  Avatar,
   Button,
   ConfirmDialog,
   EmptyState,
@@ -34,17 +36,16 @@ import {
 } from '@/components/ui'
 import { Badge, PageSkeleton, SkeletonCard } from '@/components/ui/feedback'
 import {
-  GoalStatusBadge,
-  ProfileStatusBadge,
   ScriptStatusBadge,
   TaskStatusBadge,
 } from '@/components/domain/StatusBadges'
-import { latestProfileFor, tasksForScript, assetsForScript } from '@/lib/selectors'
+import { isSceneOnlyScript, latestProfileFor, tasksForScript, assetsForScript } from '@/lib/selectors'
 import { formatDate, formatDateTime, relativeTime, uid } from '@/lib/utils'
 import type { ScriptStep, TrainingScript } from '@/types'
 
 export default function ScriptDetailPage() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const {
     scripts,
     learners,
@@ -67,6 +68,7 @@ export default function ScriptDetailPage() {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [regenerateOpen, setRegenerateOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
   // 版本历史不再随列表下发（含完整 steps 快照，体积大），打开弹窗时按需取详情。
   const [history, setHistory] = useState<TrainingScript['history'] | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -86,6 +88,19 @@ export default function ScriptDetailPage() {
   }, [id, services])
 
   const script = scripts.find((item) => item.id === id)
+  const sceneOnly = isSceneOnlyScript(script)
+  const [sourceRecord, setSourceRecord] = useState<{ id: string; script: TrainingScript | null; failed?: boolean }>()
+  const [sourceAttempt, setSourceAttempt] = useState(0)
+
+  useEffect(() => {
+    if (!id || !sceneOnly) return
+    let active = true
+    void services.scripts.get(id).then(
+      (full) => { if (active) setSourceRecord({ id, script: full }) },
+      () => { if (active) setSourceRecord({ id, script: null, failed: true }) },
+    )
+    return () => { active = false }
+  }, [id, sceneOnly, services, sourceAttempt])
 
   if (!script) {
     if (loading || !initialized) {
@@ -112,7 +127,19 @@ export default function ScriptDetailPage() {
 
   const learner = learners.find((item) => item.id === script.learnerId)
   const goal = goals.find((item) => item.id === script.goalId)
-  const learnerProfile = learner ? latestProfileFor(profiles, learner.id) : undefined
+  const source = sourceRecord?.id === script.id ? sourceRecord : undefined
+  const sourceDetails = source?.script?.sourceDetails
+  const sourcePending = sceneOnly && !source
+  const learnerProfile = learner ? latestProfileFor(profiles.filter((item) => !item.isDemo), learner.id) : undefined
+  const canReadProfile = script.source === 'profile' && !sourceDetails && !sourcePending && !source?.failed
+  const windowEnd = script.profileWindowEnd ? new Date(script.profileWindowEnd) : undefined
+  const originalDescriptions = canReadProfile && windowEnd
+    ? currentMonthlyDescriptions(learnerProfile?.monthlyDimensionInsights, windowEnd)
+    : []
+  const profileDescriptions = sourceDetails?.kind === 'profile' ? sourceDetails.descriptions
+    : originalDescriptions.length ? originalDescriptions
+      : canReadProfile ? currentMonthlyDescriptions(learnerProfile?.monthlyDimensionInsights, new Date()) : []
+  const goalDetails = sourceDetails?.kind === 'goal' ? sourceDetails : goal
   const relatedTasks = tasksForScript(tasks, script.id).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   )
@@ -291,8 +318,10 @@ export default function ScriptDetailPage() {
         ]}
         meta={
           <>
-            <ScriptStatusBadge status={script.status} />
-            <Badge tone="neutral">v{script.version}</Badge>
+            {sceneOnly && script.status === 'confirmed' ? (
+              <Badge tone="success">可生成场景</Badge>
+            ) : <ScriptStatusBadge status={script.status} />}
+            {!sceneOnly && <Badge tone="neutral">v{script.version}</Badge>}
             {editing && (
               <Badge tone={dirty ? 'warning' : 'neutral'} dot>
                 {dirty ? '有未保存更改' : '尚未修改'}
@@ -312,532 +341,460 @@ export default function ScriptDetailPage() {
             </>
           ) : (
             <>
-              <IconButton label="复制脚本" variant="outline" onClick={copyScript}>
-                <Copy />
-              </IconButton>
-              <IconButton
-                label="历史版本"
-                variant="outline"
-                onClick={() => {
-                  setHistoryOpen(true)
-                  void loadHistory()
-                }}
-              >
-                <History />
-              </IconButton>
-              <Button variant="outline" icon={<Pencil />} onClick={startEditing}>
-                编辑内容
+              <Button variant="outline" icon={<Trash2 />} onClick={() => setDeleteOpen(true)}>
+                删除脚本
               </Button>
-              <Button
-                variant="outline"
-                icon={<RefreshCw />}
-                onClick={() => setRegenerateOpen(true)}
-              >
-                重新生成
-              </Button>
-              {script.status === 'confirmed' &&
-                (trainingAsset?.planJson ? (
-                  <Link to={`/training/asset/${trainingAsset.id}`}>
-                    <Button icon={<Play />}>开始训练</Button>
-                  </Link>
-                ) : relatedAssets[0] ? (
-                  <Link to={`/assets/${relatedAssets[0].id}`}>
-                    <Button variant="outline" icon={<ListChecks />}>
-                      编排场景
-                    </Button>
-                  </Link>
-                ) : null)}
+              {!sceneOnly && (
+                <>
+                  <IconButton label="复制脚本" variant="outline" onClick={copyScript}>
+                    <Copy />
+                  </IconButton>
+                  <IconButton
+                    label="历史版本"
+                    variant="outline"
+                    onClick={() => {
+                      setHistoryOpen(true)
+                      void loadHistory()
+                    }}
+                  >
+                    <History />
+                  </IconButton>
+                  <Button variant="outline" icon={<Pencil />} onClick={startEditing}>
+                    编辑内容
+                  </Button>
+                  <Button
+                    variant="outline"
+                    icon={<RefreshCw />}
+                    onClick={() => setRegenerateOpen(true)}
+                  >
+                    重新生成
+                  </Button>
+                  {script.status === 'confirmed' &&
+                    (trainingAsset?.planJson ? (
+                      <Link to={`/training/asset/${trainingAsset.id}`}>
+                        <Button icon={<Play />}>开始训练</Button>
+                      </Link>
+                    ) : relatedAssets[0] ? (
+                      <Link to={`/assets/${relatedAssets[0].id}`}>
+                        <Button variant="outline" icon={<ListChecks />}>
+                          编排场景
+                        </Button>
+                      </Link>
+                    ) : null)}
+                </>
+              )}
               {script.status === 'confirmed' ? (
                 <Link to={`/scenes/script/${script.id}`}>
-                  <Button icon={<Box />}>生成对应 3D 场景</Button>
+                  <Button icon={<Box />}>生成 3D 场景</Button>
                 </Link>
-              ) : (
+              ) : !sceneOnly && script.status !== 'archived' ? (
                 <Button icon={<CheckCircle2 />} onClick={() => setConfirmOpen(true)}>
                   确认脚本
                 </Button>
-              )}
+              ) : null}
             </>
           )
         }
       />
 
-      <SectionCard title="脚本概览" icon={<FileText />}>
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
-          <div className="space-y-4">
-            {editing && form ? (
-              <>
-                <Field label="脚本名称" required>
-                  <Input
-                    value={form.name}
-                    onChange={(event) => updateForm({ name: event.target.value })}
-                  />
-                </Field>
-                <Field label="训练目标说明">
-                  <Textarea
-                    value={form.objective}
-                    onChange={(event) => updateForm({ objective: event.target.value })}
-                  />
-                </Field>
-                <Field label="情境说明">
-                  <Textarea
-                    value={form.scenarioSummary}
-                    onChange={(event) => updateForm({ scenarioSummary: event.target.value })}
-                  />
-                </Field>
-              </>
-            ) : (
-              <>
-                <div>
-                  <p className="text-caption font-medium text-ink-400">训练目标</p>
-                  <p className="mt-1 text-label leading-7 text-ink-700">{script.objective}</p>
-                </div>
-                <div>
-                  <p className="text-caption font-medium text-ink-400">情境说明</p>
-                  <p className="mt-1 text-label leading-7 text-ink-600">
-                    {script.scenarioSummary}
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
-          <div className="border-t border-line pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-            <InfoGrid
-              columns={2}
-              items={[
-                {
-                  label: '关联学员',
-                  value: learner ? (
-                    <Link
-                      to={`/learners/${learner.id}`}
-                      className="font-medium text-brand-600 hover:text-brand-700"
-                    >
-                      {learner.name}（{learner.code}）
-                    </Link>
-                  ) : (
-                    '—'
-                  ),
-                },
-                {
-                  label: '关联训练目标',
-                  value: goal ? (
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      {goal.title}
-                      <GoalStatusBadge status={goal.status} />
-                    </span>
-                  ) : (
-                    '—'
-                  ),
-                },
-                { label: '脚本编号', value: script.code },
-                { label: '当前版本', value: `v${script.version}` },
-                { label: '创建时间', value: formatDateTime(script.createdAt) },
-                { label: '最近更新', value: formatDateTime(script.updatedAt) },
-              ]}
-            />
-          </div>
-        </div>
-      </SectionCard>
-
-      <SectionCard title="训练准备与环境元素">
-        <div className="grid gap-5 md:grid-cols-2">
-          <div className="min-w-0">
-            <p className="text-caption font-medium text-ink-400">训练准备</p>
-            <div className="mt-2">
-              {editing && form ? (
-                <TagInput
-                  value={form.preparation}
-                  onChange={(value) => updateForm({ preparation: value })}
-                  placeholder="添加训练准备事项"
-                />
-              ) : script.preparation.length ? (
-                <ol className="space-y-2">
-                  {script.preparation.map((item, index) => (
-                    <li key={item} className="flex gap-2.5 text-label leading-5 text-ink-600">
-                      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-brand-50 text-caption font-medium text-brand-700">
-                        {index + 1}
-                      </span>
-                      {item}
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="text-label text-ink-300">未填写</p>
-              )}
-            </div>
-          </div>
-          <div className="min-w-0 md:border-l md:border-line md:pl-5">
-            <p className="text-caption font-medium text-ink-400">环境元素</p>
-            <div className="mt-2">
-              {editing && form ? (
-                <TagInput
-                  value={form.environmentElements}
-                  onChange={(value) => updateForm({ environmentElements: value })}
-                  placeholder="添加环境元素"
-                />
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {script.environmentElements.length ? (
-                    script.environmentElements.map((item) => (
-                      <Badge key={item} tone="neutral">
-                        {item}
-                      </Badge>
-                    ))
-                  ) : (
-                    <p className="text-label text-ink-300">未填写</p>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        title="训练步骤"
-        description={`共 ${displaySteps.length} 个步骤，包含触发条件、引导语、预期行为与完成条件。`}
-        actions={
-          editing ? (
-            <Button size="sm" variant="outline" icon={<Plus />} onClick={addStep}>
-              添加步骤
-            </Button>
-          ) : (
-            <Badge tone="brand">当前 v{script.version}</Badge>
-          )
-        }
-        contentClassName="p-5 sm:p-6"
-      >
-        <div className="grid gap-3 xl:grid-cols-2">
-          {displaySteps.map((step, index) => (
-            <div
-              key={step.id}
-              className="flex min-w-0 flex-col rounded-xl border border-line bg-white"
-            >
-              <div className="flex items-center justify-between gap-3 border-b border-line/80 px-4 py-3">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-600 text-[11px] font-medium text-white">
-                    {index + 1}
-                  </span>
-                  {editing && form ? (
-                    <Input
-                      value={step.title}
-                      onChange={(event) => updateStep(index, { title: event.target.value })}
-                      className="h-8 text-label"
-                    />
-                  ) : (
-                    <h3 className="truncate text-label font-medium text-ink-800">
-                      {step.title}
-                    </h3>
-                  )}
-                </div>
-                {editing && form && (
-                  <IconButton
-                    label="删除步骤"
-                    size="sm"
-                    onClick={() => removeStep(index)}
-                    disabled={form.steps.length <= 1}
-                    className="text-danger-500 hover:bg-danger-50 hover:text-danger-600"
-                  >
-                    <Trash2 />
-                  </IconButton>
-                )}
-              </div>
-              <div className="flex-1 p-4">
-                {editing && form ? (
-                  <div className="space-y-3">
-                    <Field label="触发条件">
-                      <Input
-                        value={step.trigger}
-                        onChange={(event) => updateStep(index, { trigger: event.target.value })}
-                        placeholder="何时进入该步骤"
-                      />
-                    </Field>
-                    <Field label="引导语或提示语">
-                      <Textarea
-                        value={step.prompt}
-                        onChange={(event) => updateStep(index, { prompt: event.target.value })}
-                        className="min-h-[64px]"
-                      />
-                    </Field>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <Field label="预期行为">
-                        <Textarea
-                          value={step.expectedBehavior}
-                          onChange={(event) =>
-                            updateStep(index, { expectedBehavior: event.target.value })
-                          }
-                          className="min-h-[64px]"
-                        />
-                      </Field>
-                      <Field label="完成条件">
-                        <Textarea
-                          value={step.completion}
-                          onChange={(event) =>
-                            updateStep(index, { completion: event.target.value })
-                          }
-                          className="min-h-[64px]"
-                        />
-                      </Field>
-                    </div>
-                    <Field label="观察要点">
-                      <TagInput
-                        value={step.observationPoints}
-                        onChange={(value) =>
-                          updateStep(index, { observationPoints: value })
-                        }
-                        placeholder="添加观察要点"
-                      />
-                    </Field>
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <p className="text-caption text-ink-400">触发条件</p>
-                        <p className="mt-0.5 text-label leading-5 text-ink-600">
-                          {step.trigger || '—'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-caption text-ink-400">完成条件</p>
-                        <p className="mt-0.5 text-label leading-5 text-ink-600">
-                          {step.completion || '—'}
-                        </p>
-                      </div>
-                    </div>
-                    {step.prompt && (
-                      <div className="mt-3 rounded-lg border-l-2 border-brand-300 bg-brand-50/40 px-3 py-2 text-label leading-6 text-ink-700">
-                        {step.prompt}
-                      </div>
-                    )}
-                    <div className="mt-3">
-                      <p className="text-caption text-ink-400">预期行为</p>
-                      <p className="mt-0.5 text-label leading-5 text-ink-600">
-                        {step.expectedBehavior || '—'}
-                      </p>
-                    </div>
-                    {step.observationPoints.length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {step.observationPoints.map((item) => (
-                          <span
-                            key={item}
-                            className="rounded-md bg-ink-50 px-2 py-0.5 text-caption text-ink-500"
-                          >
-                            观察：{item}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      </SectionCard>
-
-      <SectionCard title="场景适配与注意事项">
-        <div className="grid gap-5 md:grid-cols-2">
-          <div className="min-w-0">
-            <p className="text-caption font-medium text-ink-400">场景适配说明</p>
-            <div className="mt-2">
-              {editing && form ? (
-                <Textarea
-                  value={form.sceneAdaptation}
-                  onChange={(event) => updateForm({ sceneAdaptation: event.target.value })}
-                  className="min-h-[110px]"
-                />
-              ) : (
-                <p className="text-label leading-6 text-ink-600">
-                  {script.sceneAdaptation || '未填写'}
-                </p>
-              )}
-            </div>
-          </div>
-          <div className="min-w-0 md:border-l md:border-line md:pl-5">
-            <p className="text-caption font-medium text-ink-400">特别注意事项</p>
-            <div className="mt-2">
-              {editing && form ? (
-                <TagInput
-                  value={form.cautions}
-                  onChange={(value) => updateForm({ cautions: value })}
-                  placeholder="添加注意事项"
-                />
-              ) : script.cautions.length ? (
-                <ul className="space-y-2">
-                  {script.cautions.map((item) => (
-                    <li key={item} className="flex gap-2 text-label leading-5 text-ink-600">
-                      <span className="mt-2 size-1 shrink-0 rounded-full bg-warning-500" />
-                      {item}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-label text-ink-300">未填写</p>
-              )}
-            </div>
-          </div>
-        </div>
-      </SectionCard>
-
-      <div className="flex flex-wrap gap-4">
-        {learner && (
-          <SectionCard
-            title="关联学员与目标"
-            className="flex min-w-[260px] flex-1 flex-col"
-            contentClassName="flex flex-1 flex-col p-3.5 sm:p-4"
-            headerClassName="px-4 py-2.5 sm:px-4"
-          >
-            <div className="flex items-start gap-2.5">
-              <Avatar name={learner.name} size="md" />
-              <div className="min-w-0 flex-1">
-                <Link
-                  to={`/learners/${learner.id}`}
-                  className="text-body font-semibold text-ink-900 hover:text-brand-700"
-                >
-                  {learner.name}
-                </Link>
-                <p className="mt-0.5 text-caption text-ink-400">
-                  {learner.code} · {learner.ageGroup}
-                </p>
-                <div className="mt-1.5">
-                  <ProfileStatusBadge status={learnerProfile?.status ?? 'none'} />
-                </div>
-              </div>
-            </div>
-            {goal && (
-              <div className="mt-3 rounded-lg border border-line bg-ink-50/50 p-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-caption text-ink-400">训练目标</span>
-                  <GoalStatusBadge status={goal.status} />
-                </div>
-                <p className="mt-1 text-label font-medium leading-5 text-ink-700">
-                  {goal.title}
-                </p>
-                {goal.targetDate && (
-                  <p className="mt-1 text-caption text-ink-400">
-                    目标日期 {formatDate(goal.targetDate)}
-                  </p>
-                )}
-              </div>
-            )}
-            <div className="mt-auto flex flex-wrap gap-2 pt-3">
-              <Link to={`/profiles/${learner.id}`}>
-                <Button size="sm" variant="outline">
-                  查看能力画像
-                </Button>
-              </Link>
-              <Link to={`/learners/${learner.id}`}>
-                <Button size="sm" variant="ghost">
-                  学员档案
-                </Button>
-              </Link>
-            </div>
-          </SectionCard>
-        )}
-
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
         <SectionCard
-          title="场景生成配置"
-          className="min-w-[260px] flex-1"
-          contentClassName="p-3.5 sm:p-4"
-          headerClassName="px-4 py-2.5 sm:px-4"
+          title={script.source === 'profile' ? '能力画像分析描述' : '训练目标输入'}
+          icon={<FileText />}
+          className="min-w-0"
+          headerClassName="min-h-[72px]"
+          description={sourcePending || source?.failed
+            ? undefined
+            : sourceDetails ? '生成时使用的信息'
+              : script.source === 'profile'
+                ? (originalDescriptions.length ? '原周期内可读取的画像描述' : profileDescriptions.length ? '当前近一个月的画像描述' : undefined)
+                : (goalDetails ? '关联目标的当前记录' : undefined)}
         >
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-label">
-            {[
-              ['场景类型', script.sceneConfig.sceneType],
-              ['复杂程度', script.sceneConfig.complexity],
-              ['步骤数量', `${script.sceneConfig.stepCount} 个`],
-              ['训练时长', `${script.sceneConfig.duration} 分钟`],
-              ['提示方式', script.sceneConfig.promptStyle],
-              ['训练主题', script.sceneConfig.theme],
-            ].map(([label, value]) => (
-              <div key={label} className={label === '训练主题' ? 'col-span-2' : ''}>
-                <dt className="text-caption text-ink-400">{label}</dt>
-                <dd className="mt-0.5 leading-5 text-ink-700">{value}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="mt-3 border-t border-line pt-2.5">
-            <p className="text-caption text-ink-400">环境偏好</p>
-            <div className="mt-0.5 flex flex-wrap gap-1">
-              {script.sceneConfig.environmentPrefs.length ? (
-                script.sceneConfig.environmentPrefs.map((item) => (
-                  <Badge key={item} tone="neutral">
-                    {item}
-                  </Badge>
-                ))
-              ) : (
-                <span className="text-caption text-ink-300">未设置</span>
-              )}
-            </div>
-          </div>
-          <div className="mt-2">
-            <p className="text-caption text-ink-400">需要避免</p>
-            <div className="mt-0.5 flex flex-wrap gap-1">
-              {script.sceneConfig.avoidElements.length ? (
-                script.sceneConfig.avoidElements.map((item) => (
-                  <Badge key={item} tone="warning">
-                    {item}
-                  </Badge>
-                ))
-              ) : (
-                <span className="text-caption text-ink-300">未设置</span>
-              )}
-            </div>
-          </div>
-        </SectionCard>
-
-        <SectionCard
-          title="关联场景任务"
-          actions={
-            <span className="text-caption text-ink-400">{relatedTasks.length} 个任务</span>
-          }
-          className="flex min-w-[260px] flex-1 flex-col"
-          contentClassName="flex flex-1 flex-col p-0"
-          headerClassName="px-4 py-2.5 sm:px-4"
-        >
-          {relatedTasks.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center px-4 py-5 text-center">
-              <p className="text-label text-ink-400">还没有关联场景任务</p>
-              {script.status === 'confirmed' && (
-                <Link to={`/scenes/script/${script.id}`}>
-                  <Button size="sm" variant="outline" className="mt-2">
-                    创建对应场景
-                  </Button>
-                </Link>
-              )}
-            </div>
-          ) : (
-            <>
-              {relatedTasks.map((task) => (
-                <Link
-                  key={task.id}
-                  to={`/scenes/tasks/${task.id}`}
-                  className="flex items-center gap-2 border-b border-line/70 px-4 py-2.5 last:border-0 hover:bg-ink-50/60"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-label text-ink-700">
-                      {task.sceneName}
-                    </span>
-                    <span className="block text-caption text-ink-400">{task.code}</span>
-                  </span>
-                  <TaskStatusBadge status={task.status} />
-                </Link>
-              ))}
-              {relatedAssets.length > 0 && (
-                <Link
-                  to="/assets"
-                  className="mt-auto flex items-center justify-between border-t border-line bg-ink-50/40 px-4 py-2 text-caption text-ink-500 hover:text-brand-700"
-                >
-                  <span>关联场景资产</span>
-                  <span className="tnum font-medium text-ink-700">
-                    {relatedAssets.length} 个
-                  </span>
-                </Link>
-              )}
-            </>
+          {sourcePending ? <SkeletonCard /> : source?.failed ? (
+            <Button variant="outline" onClick={() => {
+              setSourceRecord(undefined)
+              setSourceAttempt((attempt) => attempt + 1)
+            }}>重新加载来源信息</Button>
+          ) : script.source === 'profile' ? (
+            profileDescriptions.length ? <ProfileSourceContent descriptions={profileDescriptions} /> : (
+              <p className="text-body text-ink-500">这份脚本未保存当时的画像描述，当前也暂无可用的月度描述。</p>
+            )
+          ) : goalDetails ? <GoalSourceContent {...goalDetails} /> : (
+            <p className="whitespace-pre-wrap break-words text-body text-ink-600">{script.objective || '暂无关联训练目标。'}</p>
           )}
         </SectionCard>
+        <SectionCard title="脚本信息" icon={<ListChecks />} className="min-w-0" headerClassName="min-h-[72px]">
+          <InfoGrid columns={2} items={[
+            { label: '生成方式', value: script.source === 'profile' ? '按能力画像生成' : script.source === 'goal' ? '按训练目标生成' : '历史训练脚本' },
+            { label: '学员', value: learner ? <Link className="text-brand-700 hover:underline" to={`/learners/${learner.id}`}>{learner.name}</Link> : '—' },
+            { label: '生成时间', value: formatDateTime(script.createdAt) },
+            script.source === 'profile'
+              ? { label: '画像周期', value: `${formatDate(script.profileWindowStart)} 至 ${formatDate(script.profileWindowEnd)}` }
+              : { label: '脚本编号', value: script.code },
+          ]} />
+        </SectionCard>
       </div>
+
+      <SectionCard title="关联场景" actions={relatedTasks.length ? <Badge tone="neutral">{relatedTasks.length} 个任务</Badge> : undefined}>
+        {!relatedTasks.length && !relatedAssets.length && <p className="text-body text-ink-500">暂无关联场景。</p>}
+        <ul className="divide-y divide-line">
+          {relatedTasks.map((task) => (
+            <li key={task.id}>
+              <Link to={`/scenes/tasks/${task.id}`} className="flex items-center justify-between gap-2 py-2.5 text-body hover:text-brand-700">
+                <span className="min-w-0 break-words">{task.sceneName}</span>
+                <TaskStatusBadge status={task.status} />
+              </Link>
+            </li>
+          ))}
+          {relatedAssets.map((asset) => (
+            <li key={asset.id}>
+              <Link to={`/assets/${asset.id}`} className="flex items-center justify-between gap-2 py-2.5 text-body hover:text-brand-700">
+                <span className="min-w-0 break-words">{asset.name}</span>
+                <span className="shrink-0 text-caption text-ink-500">场景资产</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </SectionCard>
+
+      {!sceneOnly && (
+        <details open={editing || undefined} className="rounded-card border border-line bg-white px-4 py-3">
+          <summary className="cursor-pointer text-body font-medium text-ink-800">原有训练设置与执行内容</summary>
+          <div className="mt-4 space-y-4">
+            <SectionCard title="训练情境">
+                <div className="space-y-4">
+                  {editing && form ? (
+                    <>
+                      <Field label="脚本名称" required>
+                        <Input
+                          value={form.name}
+                          onChange={(event) => updateForm({ name: event.target.value })}
+                        />
+                      </Field>
+                      <Field label="训练目标说明">
+                        <Textarea
+                          value={form.objective}
+                          onChange={(event) => updateForm({ objective: event.target.value })}
+                        />
+                      </Field>
+                      <Field label="情境说明">
+                        <Textarea
+                          value={form.scenarioSummary}
+                          onChange={(event) => updateForm({ scenarioSummary: event.target.value })}
+                        />
+                      </Field>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <p className="text-caption font-medium text-ink-400">训练目标</p>
+                        <p className="mt-1 text-label leading-7 text-ink-700">{script.objective}</p>
+                      </div>
+                      <div>
+                        <p className="text-caption font-medium text-ink-400">情境说明</p>
+                        <p className="mt-1 text-label leading-7 text-ink-600">
+                          {script.scenarioSummary}
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+            </SectionCard>
+
+            <SectionCard title="训练准备与环境元素">
+              <div className="grid gap-5 md:grid-cols-2">
+                <div className="min-w-0">
+                  <p className="text-caption font-medium text-ink-400">训练准备</p>
+                  <div className="mt-2">
+                    {editing && form ? (
+                      <TagInput
+                        value={form.preparation}
+                        onChange={(value) => updateForm({ preparation: value })}
+                        placeholder="添加训练准备事项"
+                      />
+                    ) : script.preparation.length ? (
+                      <ol className="space-y-2">
+                        {script.preparation.map((item, index) => (
+                          <li key={item} className="flex gap-2.5 text-label leading-5 text-ink-600">
+                            <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-brand-50 text-caption font-medium text-brand-700">
+                              {index + 1}
+                            </span>
+                            {item}
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-label text-ink-300">未填写</p>
+                    )}
+                  </div>
+                </div>
+                <div className="min-w-0 md:border-l md:border-line md:pl-5">
+                  <p className="text-caption font-medium text-ink-400">环境元素</p>
+                  <div className="mt-2">
+                    {editing && form ? (
+                      <TagInput
+                        value={form.environmentElements}
+                        onChange={(value) => updateForm({ environmentElements: value })}
+                        placeholder="添加环境元素"
+                      />
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {script.environmentElements.length ? (
+                          script.environmentElements.map((item) => (
+                            <Badge key={item} tone="neutral">
+                              {item}
+                            </Badge>
+                          ))
+                        ) : (
+                          <p className="text-label text-ink-300">未填写</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </SectionCard>
+
+            <SectionCard
+              title="训练步骤"
+              description={`共 ${displaySteps.length} 个步骤，包含触发条件、引导语、预期行为与完成条件。`}
+              actions={
+                editing ? (
+                  <Button size="sm" variant="outline" icon={<Plus />} onClick={addStep}>
+                    添加步骤
+                  </Button>
+                ) : (
+                  <Badge tone="brand">当前 v{script.version}</Badge>
+                )
+              }
+              contentClassName="p-5 sm:p-6"
+            >
+              <div className="grid gap-3 xl:grid-cols-2">
+                {displaySteps.map((step, index) => (
+                  <div
+                    key={step.id}
+                    className="flex min-w-0 flex-col rounded-xl border border-line bg-white"
+                  >
+                    <div className="flex items-center justify-between gap-3 border-b border-line/80 px-4 py-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-600 text-[11px] font-medium text-white">
+                          {index + 1}
+                        </span>
+                        {editing && form ? (
+                          <Input
+                            value={step.title}
+                            onChange={(event) => updateStep(index, { title: event.target.value })}
+                            className="h-8 text-label"
+                          />
+                        ) : (
+                          <h3 className="truncate text-label font-medium text-ink-800">
+                            {step.title}
+                          </h3>
+                        )}
+                      </div>
+                      {editing && form && (
+                        <IconButton
+                          label="删除步骤"
+                          size="sm"
+                          onClick={() => removeStep(index)}
+                          disabled={form.steps.length <= 1}
+                          className="text-danger-500 hover:bg-danger-50 hover:text-danger-600"
+                        >
+                          <Trash2 />
+                        </IconButton>
+                      )}
+                    </div>
+                    <div className="flex-1 p-4">
+                      {editing && form ? (
+                        <div className="space-y-3">
+                          <Field label="触发条件">
+                            <Input
+                              value={step.trigger}
+                              onChange={(event) => updateStep(index, { trigger: event.target.value })}
+                              placeholder="何时进入该步骤"
+                            />
+                          </Field>
+                          <Field label="引导语或提示语">
+                            <Textarea
+                              value={step.prompt}
+                              onChange={(event) => updateStep(index, { prompt: event.target.value })}
+                              className="min-h-[64px]"
+                            />
+                          </Field>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <Field label="预期行为">
+                              <Textarea
+                                value={step.expectedBehavior}
+                                onChange={(event) =>
+                                  updateStep(index, { expectedBehavior: event.target.value })
+                                }
+                                className="min-h-[64px]"
+                              />
+                            </Field>
+                            <Field label="完成条件">
+                              <Textarea
+                                value={step.completion}
+                                onChange={(event) =>
+                                  updateStep(index, { completion: event.target.value })
+                                }
+                                className="min-h-[64px]"
+                              />
+                            </Field>
+                          </div>
+                          <Field label="观察要点">
+                            <TagInput
+                              value={step.observationPoints}
+                              onChange={(value) =>
+                                updateStep(index, { observationPoints: value })
+                              }
+                              placeholder="添加观察要点"
+                            />
+                          </Field>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div>
+                              <p className="text-caption text-ink-400">触发条件</p>
+                              <p className="mt-0.5 text-label leading-5 text-ink-600">
+                                {step.trigger || '—'}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-caption text-ink-400">完成条件</p>
+                              <p className="mt-0.5 text-label leading-5 text-ink-600">
+                                {step.completion || '—'}
+                              </p>
+                            </div>
+                          </div>
+                          {step.prompt && (
+                            <div className="mt-3 rounded-lg border-l-2 border-brand-300 bg-brand-50/40 px-3 py-2 text-label leading-6 text-ink-700">
+                              {step.prompt}
+                            </div>
+                          )}
+                          <div className="mt-3">
+                            <p className="text-caption text-ink-400">预期行为</p>
+                            <p className="mt-0.5 text-label leading-5 text-ink-600">
+                              {step.expectedBehavior || '—'}
+                            </p>
+                          </div>
+                          {step.observationPoints.length > 0 && (
+                            <div className="mt-3 flex flex-wrap gap-1.5">
+                              {step.observationPoints.map((item) => (
+                                <span
+                                  key={item}
+                                  className="rounded-md bg-ink-50 px-2 py-0.5 text-caption text-ink-500"
+                                >
+                                  观察：{item}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </SectionCard>
+
+            <SectionCard title="场景适配与注意事项">
+              <div className="grid gap-5 md:grid-cols-2">
+                <div className="min-w-0">
+                  <p className="text-caption font-medium text-ink-400">场景适配说明</p>
+                  <div className="mt-2">
+                    {editing && form ? (
+                      <Textarea
+                        value={form.sceneAdaptation}
+                        onChange={(event) => updateForm({ sceneAdaptation: event.target.value })}
+                        className="min-h-[110px]"
+                      />
+                    ) : (
+                      <p className="text-label leading-6 text-ink-600">
+                        {script.sceneAdaptation || '未填写'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="min-w-0 md:border-l md:border-line md:pl-5">
+                  <p className="text-caption font-medium text-ink-400">特别注意事项</p>
+                  <div className="mt-2">
+                    {editing && form ? (
+                      <TagInput
+                        value={form.cautions}
+                        onChange={(value) => updateForm({ cautions: value })}
+                        placeholder="添加注意事项"
+                      />
+                    ) : script.cautions.length ? (
+                      <ul className="space-y-2">
+                        {script.cautions.map((item) => (
+                          <li key={item} className="flex gap-2 text-label leading-5 text-ink-600">
+                            <span className="mt-2 size-1 shrink-0 rounded-full bg-warning-500" />
+                            {item}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-label text-ink-300">未填写</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </SectionCard>
+
+              <SectionCard
+                title="场景生成配置"
+                className="min-w-[260px] flex-1"
+                contentClassName="p-3.5 sm:p-4"
+                headerClassName="px-4 py-2.5 sm:px-4"
+              >
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-label">
+                  {[
+                    ['场景类型', script.sceneConfig.sceneType],
+                    ['复杂程度', script.sceneConfig.complexity],
+                    ['步骤数量', `${script.sceneConfig.stepCount} 个`],
+                    ['训练时长', `${script.sceneConfig.duration} 分钟`],
+                    ['提示方式', script.sceneConfig.promptStyle],
+                    ['训练主题', script.sceneConfig.theme],
+                  ].map(([label, value]) => (
+                    <div key={label} className={label === '训练主题' ? 'col-span-2' : ''}>
+                      <dt className="text-caption text-ink-400">{label}</dt>
+                      <dd className="mt-0.5 leading-5 text-ink-700">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="mt-3 border-t border-line pt-2.5">
+                  <p className="text-caption text-ink-400">环境偏好</p>
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    {script.sceneConfig.environmentPrefs?.length ? (
+                      script.sceneConfig.environmentPrefs.map((item) => (
+                        <Badge key={item} tone="neutral">
+                          {item}
+                        </Badge>
+                      ))
+                    ) : (
+                      <span className="text-caption text-ink-300">未设置</span>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-2">
+                  <p className="text-caption text-ink-400">需要避免</p>
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    {script.sceneConfig.avoidElements?.length ? (
+                      script.sceneConfig.avoidElements.map((item) => (
+                        <Badge key={item} tone="warning">
+                          {item}
+                        </Badge>
+                      ))
+                    ) : (
+                      <span className="text-caption text-ink-300">未设置</span>
+                    )}
+                  </div>
+                </div>
+              </SectionCard>
+          </div>
+        </details>
+      )}
 
       <Modal
         open={historyOpen}
@@ -889,6 +846,11 @@ export default function ScriptDetailPage() {
         </div>
       </Modal>
 
+      <DeleteTrainingScriptDialog
+        script={deleteOpen ? script : null}
+        onClose={() => setDeleteOpen(false)}
+        onDeleted={() => navigate('/scripts', { replace: true })}
+      />
       <ConfirmDialog
         open={confirmOpen}
         title="确认训练脚本"

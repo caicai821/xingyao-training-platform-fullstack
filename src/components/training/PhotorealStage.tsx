@@ -1,10 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import * as THREE from 'three'
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
-import { AlertCircle, Loader2, Move3d, ScanLine, Video } from 'lucide-react'
+import { AlertCircle, Loader2, Move3d, RotateCcw, ScanLine, Video } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import type { CameraAnchor, SceneHotspot, SceneRepresentation } from '@/types/training'
+import { enableSceneWalking } from './sceneWalking'
+
+export interface PhotorealStageControls {
+  focus: () => void
+  resetView: () => void
+}
 
 interface PhotorealStageProps {
   representation?: SceneRepresentation
@@ -13,10 +19,16 @@ interface PhotorealStageProps {
   reducedMotion?: boolean
   hotspots?: SceneHotspot[]
   onHotspotClick?: (hotspot: SceneHotspot) => void
+  onReady?: (ready: boolean) => void
+  browseMode?: boolean
+  walkSpeed?: number
+  controlsRef?: Ref<PhotorealStageControls>
   actorUrl?: string
   className?: string
   /** preview 用于资产卡片/详情预览，降低渲染分辨率；training 用于正式训练 */
   quality?: 'preview' | 'training'
+  /** 资产缩略图使用固定视角，卡片保留点击导航。 */
+  thumbnail?: boolean
   /** 场景模型朝向修正，单位：度 */
   sceneRotation?: [number, number, number]
   /** 旋转围绕的世界坐标点；缺省为原点 */
@@ -105,9 +117,14 @@ export function PhotorealStage({
   reducedMotion = false,
   hotspots = [],
   onHotspotClick,
+  onReady,
+  browseMode,
+  walkSpeed,
+  controlsRef,
   actorUrl,
   className,
   quality = 'training',
+  thumbnail = false,
   sceneRotation,
   scenePivot,
 }: PhotorealStageProps) {
@@ -116,7 +133,7 @@ export function PhotorealStage({
       return (
         <StageMessage
           title="场景还没有可预览的全景图"
-          detail="请先在场景资产页确认生成结果，或改用实景重建场景包。"
+          detail="请在场景资产页确认资源是否可用。"
         />
       )
     }
@@ -146,7 +163,7 @@ export function PhotorealStage({
       return (
         <StageMessage
           title="场景包缺少 3DGS 文件"
-          detail="请在实景重建页登记 scene.spz / scene.sog，并把文件放到 public/scenes/<id>/。"
+          detail="请检查场景包是否已关联可用的 3DGS 文件。"
         />
       )
     }
@@ -157,9 +174,14 @@ export function PhotorealStage({
         reducedMotion={reducedMotion}
         hotspots={hotspots}
         onHotspotClick={onHotspotClick}
+        onReady={onReady}
+        browseMode={browseMode}
+        walkSpeed={walkSpeed}
+        controlsRef={controlsRef}
         actorUrl={actorUrl}
         className={className}
         quality={quality}
+        thumbnail={thumbnail}
         sceneRotation={sceneRotation}
         scenePivot={scenePivot}
       />
@@ -202,9 +224,14 @@ function SplatStage({
   reducedMotion,
   hotspots,
   onHotspotClick,
+  onReady,
+  browseMode,
+  walkSpeed,
+  controlsRef,
   actorUrl,
   className,
   quality,
+  thumbnail,
   sceneRotation,
   scenePivot,
 }: {
@@ -213,9 +240,14 @@ function SplatStage({
   reducedMotion: boolean
   hotspots: SceneHotspot[]
   onHotspotClick?: (hotspot: SceneHotspot) => void
+  onReady?: (ready: boolean) => void
+  browseMode?: boolean
+  walkSpeed?: number
+  controlsRef?: Ref<PhotorealStageControls>
   actorUrl?: string
   className?: string
   quality: 'preview' | 'training'
+  thumbnail: boolean
   sceneRotation?: [number, number, number]
   scenePivot?: [number, number, number]
 }) {
@@ -232,8 +264,18 @@ function SplatStage({
   const momentumRef = useRef(0)
   const animRef = useRef(0)
   const renderRef = useRef<() => void>(() => {})
+  const resetViewRef = useRef<() => void>(() => {})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  useImperativeHandle(controlsRef, () => ({
+    focus: () => containerRef.current?.focus({ preventScroll: true }),
+    resetView: () => resetViewRef.current(),
+  }), [])
+
+  useEffect(() => {
+    onReady?.(!loading && !error)
+  }, [loading, error, onReady])
 
   useEffect(() => {
     const container = containerRef.current
@@ -244,10 +286,14 @@ function SplatStage({
     let renderFrame = 0
     let renderPending = false
     // 高斯泼溅不需要 MSAA；关闭抗锯齿能明显降低填充压力。
-    const renderer = new THREE.WebGLRenderer({
-      antialias: false,
-      powerPreference: 'high-performance',
-    })
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' })
+    } catch {
+      setLoading(false)
+      setError('此设备暂时无法开启 3D 预览')
+      return
+    }
     // 3DGS 的关键瓶颈在填充率：固定 1x 像素比，再按品质缩放绘制缓冲。
     renderer.setPixelRatio(1)
     renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -335,7 +381,7 @@ function SplatStage({
           : center.clone()
       const fov = targetAnchor?.fov ?? 60
 
-      const temp = new THREE.Object3D()
+      const temp = new THREE.PerspectiveCamera()
       temp.position.copy(position)
       temp.lookAt(lookAt)
       const euler = new THREE.Euler().setFromQuaternion(temp.quaternion, 'YXZ')
@@ -426,6 +472,7 @@ function SplatStage({
 
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return
+      if (walkSpeed) container.focus({ preventScroll: true })
       stopMomentum()
       velocityRef.current = { yaw: 0, pitch: 0 }
       dragRef.current = { active: true, x: event.clientX, y: event.clientY }
@@ -459,16 +506,25 @@ function SplatStage({
       const v = velocityRef.current
       if (Math.abs(v.yaw) + Math.abs(v.pitch) > 0.0015) startMomentum()
     }
-    const onDoubleClick = () => {
+    const stopCameraAnimation = () => {
       stopMomentum()
+      cancelAnimationFrame(animRef.current)
+    }
+    const walking = walkSpeed
+      ? enableSceneWalking(container, camera, walkSpeed, () => Boolean(boxRef.current), stopCameraAnimation, scheduleRender)
+      : undefined
+    const resetView = () => {
+      walking?.stop()
+      stopCameraAnimation()
       velocityRef.current = { yaw: 0, pitch: 0 }
       setCameraFromAnchor(anchor, false)
     }
+    resetViewRef.current = resetView
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
     renderer.domElement.addEventListener('pointermove', onPointerMove)
     renderer.domElement.addEventListener('pointerup', endDrag)
     renderer.domElement.addEventListener('pointercancel', endDrag)
-    renderer.domElement.addEventListener('dblclick', onDoubleClick)
+    renderer.domElement.addEventListener('dblclick', resetView)
 
     const observer = new ResizeObserver(measure)
     observer.observe(container)
@@ -484,6 +540,8 @@ function SplatStage({
       cancelAnimationFrame(renderFrame)
       cancelAnimationFrame(momentumRef.current)
       renderRef.current = () => {}
+      resetViewRef.current = () => {}
+      walking?.dispose()
       observer.disconnect()
       window.removeEventListener('resize', measure)
       document.removeEventListener('visibilitychange', onVisibility)
@@ -491,7 +549,7 @@ function SplatStage({
       renderer.domElement.removeEventListener('pointermove', onPointerMove)
       renderer.domElement.removeEventListener('pointerup', endDrag)
       renderer.domElement.removeEventListener('pointercancel', endDrag)
-      renderer.domElement.removeEventListener('dblclick', onDoubleClick)
+      renderer.domElement.removeEventListener('dblclick', resetView)
       splat?.dispose()
       spark.dispose?.()
       renderer.dispose()
@@ -505,7 +563,7 @@ function SplatStage({
     }
     // anchor 在另一个 effect 里切换，避免每次锚点变化都重建 WebGL 上下文。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [environmentUrl, quality])
+  }, [environmentUrl, quality, walkSpeed])
 
   // 角度面板拖动时只更新模型变换，不重建 WebGL 场景。
   useEffect(() => {
@@ -542,7 +600,7 @@ function SplatStage({
       anchor?.lookAt != null ? new THREE.Vector3(...anchor.lookAt) : center.clone()
     const fov = anchor?.fov ?? 60
 
-    const temp = new THREE.Object3D()
+    const temp = new THREE.PerspectiveCamera()
     temp.position.copy(position)
     temp.lookAt(lookAt)
     const euler = new THREE.Euler().setFromQuaternion(temp.quaternion, 'YXZ')
@@ -599,18 +657,47 @@ function SplatStage({
     reducedMotion,
   ])
 
+  if (thumbnail) {
+    const message = error ? '场景预览加载失败' : '正在加载场景…'
+    return (
+      <div className={cn('relative h-full w-full overflow-hidden bg-ink-950', className)}>
+        <div ref={containerRef} className="pointer-events-none h-full w-full" />
+        {(loading || error) && (
+          <div
+            role="status"
+            title={message}
+            className="absolute inset-0 flex items-center justify-center gap-2 bg-ink-950 text-caption text-white/75"
+          >
+            {error ? (
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+            )}
+            <span className="sr-only @min-[10rem]:not-sr-only">{message}</span>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   if (error) {
     return (
       <StageMessage
         title="3DGS 场景加载失败"
-        detail={`${error}。请检查 ${environmentUrl} 是否存在、格式是否为 SPZ/SOG/PLY，或回到实景重建页重新检测文件。`}
+        detail={`${error}。请检查 ${environmentUrl} 是否存在、格式是否为 SPZ/SOG/PLY。`}
       />
     )
   }
 
   return (
     <div className={cn('relative isolate overflow-hidden bg-ink-950', className)}>
-      <div ref={containerRef} className="h-full w-full" />
+      <div
+        ref={containerRef}
+        tabIndex={walkSpeed && !loading ? 0 : undefined}
+        role={walkSpeed ? 'region' : undefined}
+        aria-label={walkSpeed ? '场景漫游，拖动环视，方向键或 WASD 移动' : undefined}
+        className="h-full w-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-400"
+      />
       {loading && (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-ink-950 text-white/70">
           <Loader2 className="size-6 animate-spin" />
@@ -620,12 +707,29 @@ function SplatStage({
       )}
       <div className="pointer-events-none absolute left-4 top-4 z-20 flex items-center gap-1.5 rounded-full bg-ink-950/60 px-3 py-1.5 text-[11px] text-white/85 backdrop-blur-sm">
         <ScanLine className="size-3.5" />
-        3DGS 实景 · 拖动看四周
+        {walkSpeed
+          ? '拖动环视 · 点击画面后用方向键或 WASD 移动'
+          : browseMode ? '拖动查看四周' : '3DGS 实景 · 拖动看四周'}
       </div>
-      <div className="pointer-events-none absolute bottom-4 left-4 z-20 flex items-center gap-1.5 rounded-full bg-ink-950/55 px-2.5 py-1 text-[10px] text-white/65 backdrop-blur-sm">
-        <Move3d className="size-3.5" />
-        镜头锁定当前锚点 · 不做自由 WASD
-      </div>
+      {walkSpeed && !loading && (
+        <button
+          type="button"
+          onClick={() => {
+            resetViewRef.current()
+            containerRef.current?.focus({ preventScroll: true })
+          }}
+          className="absolute bottom-4 right-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-ink-950/75 px-3 py-1.5 text-caption text-white transition hover:bg-ink-950"
+        >
+          <RotateCcw className="size-3.5" aria-hidden="true" />
+          回到起点
+        </button>
+      )}
+      {!browseMode && !walkSpeed && (
+        <div className="pointer-events-none absolute bottom-4 left-4 z-20 flex items-center gap-1.5 rounded-full bg-ink-950/55 px-2.5 py-1 text-[10px] text-white/65 backdrop-blur-sm">
+          <Move3d className="size-3.5" />
+          镜头锁定当前锚点 · 不做自由 WASD
+        </div>
+      )}
       <HotspotOverlay
         hotspots={hotspots}
         anchorId={anchor?.id}

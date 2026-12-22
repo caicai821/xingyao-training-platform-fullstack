@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import mimetypes
@@ -32,7 +33,9 @@ from fastapi import FastAPI, Header, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from backends import generate_with_backend
+from backends import (BackendError, JobCancelled, adaptive_gpu_enabled, allowed_reference_url,
+                      generate_with_backend)
+from gpu_slots import GpuSlots, PANORAMA_FREE_MIB
 from studio import STUDIO_HTML
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -44,7 +47,16 @@ PUBLIC_BASE_URL = os.getenv('PUBLIC_BASE_URL', 'auto').rstrip('/')
 OUTPUT_DIR = Path(os.getenv('OUTPUT_DIR', './outputs')).resolve()
 # 私有状态目录：作业索引 + 参考图上传都放这里，绝不通过 /files 对外暴露
 STATE_DIR = Path(os.getenv('STATE_DIR') or str(OUTPUT_DIR.parent / 'state')).resolve()
-MAX_WORKERS = int(os.getenv('MAX_WORKERS', '1'))          # 单卡建议 1，避免显存被打爆
+MAX_WORKERS = int(os.getenv('MAX_WORKERS', '1'))
+GPU_DEVICES = tuple(value.strip() for value in os.getenv('GPU_WORKER_DEVICES', '').split(',') if value.strip())
+if GPU_DEVICES and (len(GPU_DEVICES) != MAX_WORKERS or len(set(GPU_DEVICES)) != len(GPU_DEVICES)
+                    or not all(re.fullmatch(r'[0-9]+|GPU-[0-9a-fA-F-]+', value) for value in GPU_DEVICES)):
+    raise ValueError('GPU_WORKER_DEVICES 需为与 MAX_WORKERS 数量一致且不重复的显卡编号或 UUID')
+ADAPTIVE_GPU = bool(GPU_DEVICES and adaptive_gpu_enabled())
+GPU_MIN_FREE_MIB = int(os.getenv('GPU_WORKER_MIN_FREE_MIB', str(PANORAMA_FREE_MIB if ADAPTIVE_GPU else 0)))
+GPU_QUEUE_TIMEOUT_S = int(os.getenv('GPU_WORKER_QUEUE_TIMEOUT_S', '1200'))
+if GPU_MIN_FREE_MIB < 0 or GPU_QUEUE_TIMEOUT_S <= 0 or (GPU_MIN_FREE_MIB and not GPU_DEVICES):
+    raise ValueError('显存检查需要配置显卡列表、非负的显存门槛和正数排队时限')
 GENERATION_TIMEOUT_S = int(os.getenv('GENERATION_TIMEOUT_S', '900'))
 ROUTE_PREFIX = os.getenv('ROUTE_PREFIX', '/api/v1')       # 与 SCENE_PROVIDER_URL 的路径保持一致
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
@@ -64,6 +76,7 @@ _lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
 _idempotency: dict[str, str] = {}          # Idempotency-Key -> jobId
 _executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+_gpu_slots = GpuSlots(GPU_DEVICES, GPU_MIN_FREE_MIB)
 
 
 def _load_jobs() -> None:
@@ -141,30 +154,54 @@ def _public_base(request: Request | None = None) -> str:
     return f'{proto.split(",")[0].strip()}://{host}'.rstrip('/')
 
 
-def _update(job_id: str, **fields: Any) -> None:
+def _check_cancelled(job_id: str) -> None:
+    with _lock:
+        if _jobs[job_id]['status'] == 'cancelled':
+            raise JobCancelled()
+
+
+def _update(job_id: str, **fields: Any) -> bool:
     with _lock:
         job = _jobs.get(job_id)
-        if not job:
-            return
+        if not job or job['status'] == 'cancelled':
+            return False
+        if all(job.get(key) == value for key, value in fields.items()):
+            return True
         job.update(fields)
         job['updatedAt'] = time.time()
         _save_jobs()
+        return True
 
 
 def _run(job_id: str) -> None:
     """后台线程：下载参考图 → 调模型 → 落盘 → 回填结果。"""
     with _lock:
         job = dict(_jobs[job_id])
+        if job['status'] == 'cancelled':
+            return
     workdir = OUTPUT_DIR / job_id
-    workdir.mkdir(parents=True, exist_ok=True)
 
     started = time.time()
 
     def report(progress: int, status: str = 'generating') -> None:
-        _update(job_id, status=status, progress=max(0, min(99, progress)))
+        if not _update(job_id, status=status, progress=max(0, min(99, progress))):
+            raise JobCancelled()
 
+    def check_cancelled() -> None:
+        _check_cancelled(job_id)
+
+    gpu_device = None
     try:
+        if GPU_DEVICES:
+            try:
+                gpu_device = _gpu_slots.acquire(check_cancelled, GPU_QUEUE_TIMEOUT_S)
+            except TimeoutError as exc:
+                raise BackendError(str(exc), 'GPU_QUEUE_TIMEOUT') from exc
+            except RuntimeError as exc:
+                raise BackendError(str(exc), 'MODEL_CONFIG_ERROR') from exc
+            log.info('job %s assigned to GPU %s', job_id, gpu_device)
         report(5)
+        workdir.mkdir(parents=True, exist_ok=True)
         result = generate_with_backend(
             job=job,
             workdir=workdir,
@@ -172,6 +209,9 @@ def _run(job_id: str) -> None:
             route_prefix=ROUTE_PREFIX,
             report=report,
             timeout_s=GENERATION_TIMEOUT_S,
+            check_cancelled=check_cancelled,
+            gpu_device=gpu_device,
+            gpu_slots=_gpu_slots if ADAPTIVE_GPU else None,
         )
         elapsed = round(time.time() - started, 1)
         raw_result = {
@@ -184,28 +224,47 @@ def _run(job_id: str) -> None:
             'previewSeed': f'hunyuan:{job_id}',
         }
         # 只保留有值的字段：平台 schema 不接受 null，字段缺省才是「未提供」
-        _update(
+        finished = _update(
             job_id,
             status='succeeded',
             progress=100,
             result={k: v for k, v in raw_result.items() if v not in (None, '')},
             error=None,
         )
-        log.info('job %s succeeded in %ss', job_id, elapsed)
+        if finished:
+            log.info('job %s succeeded in %ss', job_id, elapsed)
+    except JobCancelled:
+        log.info('job %s stopped after cancellation', job_id)
     except Exception as exc:  # noqa: BLE001
-        log.exception('job %s failed', job_id)
+        script_job = job['sourceType'] == 'script'
+        if isinstance(exc, BackendError):
+            code = exc.code
+        elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            code = 'RESULT_STORAGE_FULL'
+        elif isinstance(exc, PermissionError):
+            code = 'RESULT_WRITE_FAILED'
+        else:
+            code = 'GENERATION_FAILED'
+        if script_job:
+            log.warning('script job %s failed (%s / %s)', job_id, code, type(exc).__name__)
+        else:
+            log.exception('job %s failed', job_id)
         _update(
             job_id,
             status='failed',
             error={
-                'code': getattr(exc, 'code', 'GENERATION_FAILED'),
-                'message': str(exc)[:300] or '生成失败',
+                'code': code,
+                'message': '场景生成失败，请通过错误代码定位失败阶段。' if script_job else str(exc)[:300] or '生成失败',
             },
         )
 
     finally:
+        if gpu_device is not None:
+            _gpu_slots.release(gpu_device)
         with _lock:
-            _jobs[job_id].pop('payload', None)
+            job = _jobs.get(job_id)
+            if job is not None:
+                job.pop('payload', None)
             _save_jobs()
 
 
@@ -229,7 +288,7 @@ def _safe_artifact_path(path: str) -> Path | None:
     for part in parts[1:]:
         if not part or part in ('.', '..') or part.startswith('.'):
             return None
-        if part in ('jobs.json', '_uploads'):
+        if part in ('jobs.json', '_uploads') or part.lower().endswith('.log'):
             return None
     try:
         target = (OUTPUT_DIR / path).resolve()
@@ -237,7 +296,7 @@ def _safe_artifact_path(path: str) -> Path | None:
         target.relative_to((OUTPUT_DIR / job_id).resolve())  # 且必须在该作业目录内
     except (ValueError, OSError):
         return None
-    if not target.is_file():
+    if not target.is_file() or target.suffix.lower() == '.log':
         return None
     return target
 
@@ -337,12 +396,18 @@ async def upload_image(request: Request, filename: str = 'image.png',
 @app.get('/healthz')
 async def healthz(request: Request) -> dict[str, Any]:
     """连通性自检：平台侧先用 curl 打这个地址。"""
+    with _lock:
+        pending = sum(1 for j in _jobs.values() if j['status'] in ('queued', 'generating', 'pending'))
     return {
         'status': 'ok',
         'backend': os.getenv('HUNYUAN_BACKEND', 'mock'),
         'publicBaseUrl': _public_base(request),
         'studio': '/studio',
-        'pending': sum(1 for j in _jobs.values() if j['status'] not in ('succeeded', 'failed')),
+        'pending': pending,
+        'workers': MAX_WORKERS,
+        'gpuWorkers': len(GPU_DEVICES),
+        'adaptiveGpu': ADAPTIVE_GPU,
+        'gpuMinFreeMiB': GPU_MIN_FREE_MIB,
     }
 
 
@@ -357,6 +422,8 @@ async def create_job(request: Request, authorization: str | None = Header(defaul
     except Exception:  # noqa: BLE001
         return JSONResponse({'error': {'code': 'INVALID_INPUT', 'message': '请求体不是合法 JSON'}}, 400)
 
+    if not isinstance(body, dict):
+        return JSONResponse({'error': {'code': 'INVALID_INPUT', 'message': '请求体必须为 JSON 对象'}}, 400)
     task_id = str(body.get('taskId') or '')
     attempt = body.get('attempt')
     source_type = str(body.get('sourceType') or '')
@@ -365,29 +432,30 @@ async def create_job(request: Request, authorization: str | None = Header(defaul
             {'error': {'code': 'INVALID_INPUT', 'message': 'taskId / attempt / sourceType 缺失或不受支持'}},
             400,
         )
-    if source_type in ('image',) and not body.get('imageUrls') and not body.get('uploadIds'):
-        # 图像场景必须有参考图；文字/脚本场景允许走文生图或纯文生 3D
-        return JSONResponse(
-            {'error': {'code': 'INVALID_INPUT', 'message': 'image 场景缺少 imageUrls'}},
-            400,
-        )
+    image_urls = body.get('imageUrls', [])
+    upload_ids = body.pop('uploadIds', [])
+    if ('localImages' in body or not isinstance(image_urls, list) or not isinstance(upload_ids, list)
+            or len(image_urls) + len(upload_ids) > 5 or not all(map(allowed_reference_url, image_urls))):
+        return JSONResponse({'error': {'code': 'INVALID_INPUT', 'message': '参考图来源无效'}}, 400)
 
-    # 页面直传的图片：转成服务器本地绝对路径，避免适配器再绕一圈公网下载自己。
-    # uploadId 只允许是私有 UPLOAD_DIR 内的纯文件名，拒绝任何路径成分。
+    # 本地路径只能由私有上传目录中的已登记文件生成。
     local_images: list[str] = []
-    for upload_id in body.get('uploadIds') or []:
-        name = str(upload_id)
-        if not name or name != Path(name).name or name.startswith('.'):
-            continue
+    for name in upload_ids:
+        if not isinstance(name, str) or not re.fullmatch(r'[a-f0-9]{16}\.(?:jpg|jpeg|png|webp|bmp)', name):
+            return JSONResponse({'error': {'code': 'INVALID_INPUT', 'message': '无效的参考图上传标识'}}, 400)
         candidate = UPLOAD_DIR / name
-        if candidate.is_file():
-            local_images.append(str(candidate))
-    if local_images:
-        body['localImages'] = local_images
+        if candidate.is_symlink() or not candidate.is_file():
+            return JSONResponse({'error': {'code': 'INVALID_INPUT', 'message': '找不到已上传的参考图'}}, 400)
+        local_images.append(str(candidate))
+    if source_type == 'image' and not (local_images or image_urls):
+        return JSONResponse({'error': {'code': 'INVALID_INPUT', 'message': '图像场景缺少参考图'}}, 400)
+    body['localImages'] = local_images
 
     key = idempotency_key or f'{task_id}:{attempt}'
     with _lock:
         existing = _idempotency.get(key)
+        if existing == 'cancelled':
+            return JSONResponse({'error': {'code': 'JOB_CANCELLED', 'message': '这次提交已取消'}}, 409)
         if existing and existing in _jobs:
             log.info('idempotent hit %s -> %s', key, existing)
             return {'jobId': existing, 'idempotent': True}
@@ -412,6 +480,33 @@ async def create_job(request: Request, authorization: str | None = Header(defaul
 
     _executor.submit(_run, job_id)
     return {'jobId': job_id}
+
+
+@app.delete(f'{ROUTE_PREFIX}/jobs')
+async def cancel_job(authorization: str | None = Header(default=None),
+                     idempotency_key: str | None = Header(default=None, alias='Idempotency-Key')):
+    if not _check_token(authorization):
+        return JSONResponse({'error': {'code': 'UNAUTHORIZED', 'message': 'Token 校验失败'}}, 401)
+    if not idempotency_key or len(idempotency_key) > 200:
+        return JSONResponse({'error': {'code': 'INVALID_INPUT', 'message': '缺少有效的作业提交键'}}, 400)
+
+    with _lock:
+        job = _jobs.get(_idempotency.get(idempotency_key, ''))
+        if not job:
+            # 同一个提交可能仍在网络中，记录取消决定，拦住迟到的创建请求。
+            _idempotency[idempotency_key] = 'cancelled'
+            _save_jobs()
+            return {'stopped': True}
+        if job['status'] == 'cancelled':
+            return {'stopped': job.get('cancellationConfirmed', True)}
+        if job['status'] in ('succeeded', 'failed'):
+            return {'stopped': True}
+
+        stopped = job['status'] != 'generating' or os.getenv('HUNYUAN_BACKEND', 'mock') != 'http'
+        job.update(status='cancelled', updatedAt=time.time(), cancellationConfirmed=stopped)
+        job.pop('payload', None)
+        _save_jobs()
+        return {'stopped': stopped}
 
 
 @app.get(f'{ROUTE_PREFIX}/jobs/{{job_id}}')

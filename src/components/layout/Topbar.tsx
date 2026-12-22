@@ -13,7 +13,6 @@ import {
   Search,
   Settings,
   Sparkles,
-  Sun,
   Target,
   UserPlus,
   UserRound,
@@ -41,6 +40,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   const isLive = settings.apiMode === 'live'
   const displayName = isLive ? (user?.displayName ?? '未登录') : '星耀童行管理员'
   const roleName = isLive ? (user ? roleLabel[user.role] : '') : '系统管理员'
+  const showRole = roleName && roleName !== displayName
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -127,7 +127,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   }
 
   return (
-    <header className="sticky top-0 z-30 flex h-[4.5rem] items-center gap-3 border-b border-line bg-surface px-6 lg:px-8">
+    <header className="workspace-topbar sticky top-0 z-30 flex h-[4.5rem] items-center gap-3 border-b border-line px-5 lg:px-6">
       <IconButton label="打开导航" className="lg:hidden" onClick={onOpenSidebar}>
         <Menu />
       </IconButton>
@@ -148,34 +148,25 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
       </IconButton>
 
       <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
-        <Link
-          to="/settings"
-          className="mr-1 hidden h-8 items-center gap-1.5 rounded-full border border-warning-100 bg-warning-50/90 px-3 text-caption font-medium text-warning-600 transition hover:border-warning-200 hover:bg-warning-50 sm:inline-flex"
-          aria-label="前往接口配置"
-        >
-          <Sun className="size-3.5" strokeWidth={1.8} />
-          <span className="size-1.5 rounded-full bg-warning-500" />
-          {settings.apiMode === 'mock' ? '演示模式' : '真实 API'}
-          <ChevronDown className="size-3 opacity-60" />
-        </Link>
-
-        <div className="relative">
+        <div className="sm:relative">
           <IconButton
             label="通知"
+            aria-expanded={notificationsOpen}
+            className="glass-action"
             onClick={() => {
               setNotificationsOpen((open) => !open)
               setMenuOpen(false)
             }}
           >
-            <Bell />
+            <Bell className="glass-action-glyph" strokeWidth={1.8} aria-hidden="true" />
             {activeTasks > 0 && (
-              <span className="absolute right-2 top-2 size-1.5 rounded-full bg-danger-500 ring-2 ring-white" />
+              <span className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-starlight-gold ring-2 ring-surface" aria-hidden="true" />
             )}
           </IconButton>
           {notificationsOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setNotificationsOpen(false)} />
-              <div className="absolute right-0 top-full z-50 mt-2 w-[21rem] origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop animate-dropdown-enter">
+              <div className="absolute top-full right-4 z-50 mt-2 w-[21rem] max-w-[calc(100vw-2rem)] origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop animate-dropdown-enter sm:right-0">
                 <div className="flex items-center justify-between border-b border-line/70 bg-ink-50/40 px-4 py-3">
                   <p className="text-label font-semibold text-ink-900">最近动态</p>
                   {activeTasks > 0 && <Badge tone="brand" className="tnum">{activeTasks} 个任务进行中</Badge>}
@@ -216,27 +207,33 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           <span className="ml-1 hidden sm:inline-flex">
             <Button
               size="md"
-              icon={<Plus />}
+              variant="ghost"
+              className="glass-action pl-2"
+              aria-expanded={menuOpen}
               onClick={() => {
                 setMenuOpen((open) => !open)
                 setNotificationsOpen(false)
                 setAccountOpen(false)
               }}
             >
-              新建
+              <span className="glass-action-icon size-6" aria-hidden="true">
+                <Plus className="size-3.5" strokeWidth={2} />
+              </span>
+              <span>新建</span>
               <ChevronDown className={cn('size-3 transition', menuOpen && 'rotate-180')} />
             </Button>
           </span>
           <IconButton
             label="新建"
-            className="ml-1 sm:hidden"
+            aria-expanded={menuOpen}
+            className="glass-action ml-1 sm:hidden"
             onClick={() => {
               setMenuOpen((open) => !open)
               setNotificationsOpen(false)
               setAccountOpen(false)
             }}
           >
-            <Plus />
+            <Plus className="glass-action-glyph" strokeWidth={2} aria-hidden="true" />
           </IconButton>
           {menuOpen && (
             <>
@@ -282,14 +279,14 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               setMenuOpen(false)
               setNotificationsOpen(false)
             }}
-            className="flex items-center gap-2 rounded-xl p-1 pr-1 transition hover:bg-white/80 sm:pr-2"
+            className="glass-action flex h-9 items-center gap-2 px-1 sm:h-10 sm:pr-2.5"
           >
-            <span className="flex size-8 items-center justify-center rounded-full bg-violet-50 text-violet-600 ring-1 ring-violet-100">
+            <span className="glass-action-icon size-7 sm:size-8" aria-hidden="true">
               <UserRound className="size-[0.9375rem]" strokeWidth={1.8} />
             </span>
             <span className="hidden min-w-0 sm:block">
               <span className="block text-caption font-medium leading-4 text-ink-800">{displayName}</span>
-              <span className="block text-caption leading-4 text-ink-400">{roleName}</span>
+              {showRole && <span className="block text-caption leading-4 text-ink-400">{roleName}</span>}
             </span>
             <ChevronDown
               className={cn('hidden size-3 text-ink-400 transition sm:block', accountOpen && 'rotate-180')}
@@ -300,14 +297,12 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               <div className="fixed inset-0 z-40" onClick={() => setAccountOpen(false)} />
               <div className="absolute right-0 top-full z-50 mt-2 w-64 origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop animate-dropdown-enter">
                 <div className="flex items-center gap-2.5 border-b border-line/70 bg-ink-50/40 px-4 py-3">
-                  <span className="flex size-9 items-center justify-center rounded-full bg-violet-50 text-violet-600 ring-1 ring-violet-100">
+                  <span className="ui-section-icon flex size-9 items-center justify-center rounded-full">
                     <UserRound className="size-4" strokeWidth={1.8} />
                   </span>
                   <div className="min-w-0">
                     <p className="text-caption font-semibold text-ink-900">{displayName}</p>
-                    <p className="mt-0.5 text-caption text-ink-400">
-                      {isLive ? roleName : '系统管理员'}
-                    </p>
+                    {showRole && <p className="mt-0.5 text-caption text-ink-400">{roleName}</p>}
                   </div>
                 </div>
                 <div className="py-1.5">
@@ -345,15 +340,6 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
                     退出登录
                   </button>
                 </div>
-                <div className="flex items-center gap-2 border-t border-line/70 px-4 py-2.5 text-caption text-ink-400">
-                  <span
-                    className={cn(
-                      'size-1.5 rounded-full',
-                      isLive ? 'bg-success-500' : 'bg-warning-500',
-                    )}
-                  />
-                  {isLive ? '真实 API 模式' : '演示模式'}
-                </div>
               </div>
             </>
           )}
@@ -367,7 +353,6 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           setQuery('')
         }}
         title="全局搜索"
-        description="搜索学员档案、训练脚本、场景任务与场景资产"
         size="lg"
       >
         <div className="relative">

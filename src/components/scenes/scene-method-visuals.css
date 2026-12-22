@@ -1,4 +1,4 @@
-/* 场景生成入口的三套浅色科技可视化。不使用位图，全部由 HTML / SVG / CSS 绘制。 */
+/* 场景生成入口共用的浅色网格与面板。 */
 
 .smv {
   position: relative;
@@ -23,6 +23,11 @@
   background-size: 20px 20px;
   mask-image: radial-gradient(ellipse at 55% 45%, #000 20%, transparent 78%);
   pointer-events: none;
+}
+
+.smv--match {
+  position: absolute;
+  inset: 0;
 }
 
 .smv-glow {
@@ -978,21 +983,6 @@
   .smv-prompt-code {
     font-size: 5.8px;
   }
-}
-
-.smv-capture-badge {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  z-index: 2;
-  border: 1px solid rgba(74, 140, 172, 0.28);
-  border-radius: 4px;
-  padding: 3px 6px;
-  background: rgba(255, 255, 255, 0.78);
-  color: #3b7ba2;
-  font-size: 6.2px;
-  letter-spacing: 0.04em;
-  backdrop-filter: blur(6px);
 }
 
 @media (prefers-reduced-motion: reduce) {

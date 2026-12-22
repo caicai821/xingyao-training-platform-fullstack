@@ -14,7 +14,9 @@ import {
   archiveScript,
   confirmScript,
   createScript,
+  deleteScript,
   duplicateScript,
+  generatePromptScript,
   generateScript,
   getScript,
   listScriptVersions,
@@ -49,7 +51,7 @@ export async function scriptRoutes(app: FastifyInstance, deps: RouteDeps) {
         q: request.query.q,
         ...pagination,
       })
-      return sendData(reply, items.map(serializeScript), buildPaginationMeta(total, pagination))
+      return sendData(reply, items.map((script) => serializeScript(script)), buildPaginationMeta(total, pagination))
     },
   )
 
@@ -60,14 +62,16 @@ export async function scriptRoutes(app: FastifyInstance, deps: RouteDeps) {
         tags: ['训练脚本'],
         summary: '生成训练脚本',
         description:
-          '通过配置的脚本生成 Provider 生成。默认使用内置 mock Provider；真实 Provider 未配置时返回 PROVIDER_NOT_CONFIGURED。',
+          '根据训练目标或近一个月能力画像生成可用于 3D 场景的训练脚本。',
         body: scriptGenerateSchema,
       },
       preHandler: deps.requireAuth,
     },
     async (request, reply) => {
       const actor = currentUser(request)
-      const script = await generateScript(deps.prisma, deps.providers, request.body, actor.id)
+      const script = request.body.source
+        ? await generatePromptScript(deps.prisma, deps.providers, request.body, actor.id, deps.config.guardianConsentRequired)
+        : await generateScript(deps.prisma, deps.providers, request.body, actor.id)
       return sendCreated(reply, serializeScript(script))
     },
   )
@@ -101,7 +105,20 @@ export async function scriptRoutes(app: FastifyInstance, deps: RouteDeps) {
     },
     async (request, reply) => {
       const script = await getScript(deps.prisma, request.params.id)
-      return sendData(reply, serializeScript(script))
+      return sendData(reply, serializeScript(script, true))
+    },
+  )
+
+  server.delete(
+    '/training-scripts/:id',
+    {
+      schema: { tags: ['训练脚本'], summary: '删除训练脚本', params: idParamsSchema },
+      preHandler: deps.requireAuth,
+    },
+    async (request, reply) => {
+      const actor = currentUser(request)
+      await deleteScript(deps.prisma, request.params.id, actor.id)
+      return reply.code(204).send()
     },
   )
 

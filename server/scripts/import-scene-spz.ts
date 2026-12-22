@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { stageSceneLibraryFiles } from '../src/services/sceneLibraryFiles.js'
 import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -321,6 +322,17 @@ async function main() {
 
   const prisma = new PrismaClient()
   try {
+    const libraryAssetId = arg('library-asset')
+    if (libraryAssetId) {
+      const asset = await prisma.sceneAsset.findUnique({ where: { id: libraryAssetId } })
+      if (!asset || asset.archivedAt || asset.isDemo || asset.representation !== '3dgs') {
+        throw new Error('请指定已登记、未归档的真实 3DGS 场景资产')
+      }
+      const uploadDir = path.resolve(process.cwd(), process.env.UPLOAD_DIR ?? './uploads')
+      await stageSceneLibraryFiles(uploadDir, asset.id, file, arg('thumbnail') || undefined)
+      console.log(`已准备上架文件，请在 /assets/${asset.id} 核验并发布`)
+      return
+    }
     const baseScript = await resolveScript(prisma)
     const sceneConfig = (baseScript.sceneConfig ?? {}) as Record<string, unknown>
     const sceneType =

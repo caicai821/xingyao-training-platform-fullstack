@@ -107,7 +107,7 @@ export async function archiveAsset(
   return prisma.$transaction(async (tx) => {
     const asset = await tx.sceneAsset.update({
       where: { id },
-      data: { archivedAt: new Date() },
+      data: { archivedAt: new Date(), libraryStatus: 'WITHDRAWN' },
       include: { previewFile: true },
     })
     await addActivity(tx, {

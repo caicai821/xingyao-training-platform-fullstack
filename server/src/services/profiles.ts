@@ -11,6 +11,7 @@ import { addActivity, requireLearner, type Db } from './activities.js'
 import {
   focusDimensions,
   fuseScores,
+  hasFusionScore,
   manualScoresFromAssessment,
   strengthDimensions,
 } from './fusion.js'
@@ -50,7 +51,7 @@ export async function listAssessments(
   learnerId: string | undefined,
   page: PageParams,
 ) {
-  const where = learnerId ? { learnerId } : undefined
+  const where = { isDemo: false, ...(learnerId ? { learnerId } : {}) }
   const [total, items] = await Promise.all([
     prisma.abilityAssessment.count({ where }),
     prisma.abilityAssessment.findMany({
@@ -135,10 +136,10 @@ export async function generateProfile(
   const learner = await requireLearner(prisma, learnerId)
   const assessment = input.assessmentId
     ? await prisma.abilityAssessment.findFirst({
-        where: { id: input.assessmentId, learnerId },
+        where: { id: input.assessmentId, learnerId, isDemo: false },
       })
     : await prisma.abilityAssessment.findFirst({
-        where: { learnerId },
+        where: { learnerId, isDemo: false },
         orderBy: { createdAt: 'desc' },
       })
   if (!assessment) throw notFound('请先完成本次能力信息录入')
@@ -177,7 +178,7 @@ export async function generateProfile(
     },
     extraNotes: input.extraNotes,
     fusion: {
-      dimensions: fusionResult.dimensions.map((dimension) => ({
+      dimensions: fusionResult.dimensions.filter(hasFusionScore).map((dimension) => ({
         key: dimension.key,
         score: dimension.score,
         confidence: dimension.confidence,
@@ -221,7 +222,7 @@ export async function generateProfile(
     await appendRevision(tx, profile.id, 'generated', profile, actorId, '首次生成')
     await addActivity(tx, {
       type: 'PROFILE',
-      title: isDemo ? '能力画像已生成' : '能力画像已生成',
+      title: '能力画像已生成',
       detail: `${learner.name} · 待确认`,
       link: `/profiles/${learner.id}`,
       actorId,

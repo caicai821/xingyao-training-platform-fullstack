@@ -1,3 +1,4 @@
+import type { HandwritingContext } from '../../server/src/config/profileBasis'
 import type {
   AbilityAssessment,
   AbilityEvidence,
@@ -17,6 +18,7 @@ import type {
   Learner,
   LearnerInput,
   MediaUploadResult,
+  MultimodalAssetKind,
   ObservationKind,
   ObservationSample,
   ObservationScore,
@@ -26,11 +28,22 @@ import type {
   SceneGenerationInput,
   SceneTask,
   SceneTaskSubmitOptions,
+  PromptScriptGenerationInput,
   ScriptGenerationInput,
   TrainingGoal,
   TrainingGoalInput,
   TrainingScript,
 } from '@/types'
+import type {
+  SceneCandidate,
+  SceneLibraryAdmin,
+  SceneLibrarySearch,
+  SceneSearchGroup,
+  SceneLibrarySelectionInput,
+  SceneLibraryUpdate,
+  SceneSelection,
+  SelectedScene,
+} from '@/types/sceneLibrary'
 
 export interface LearnerService {
   list(): Promise<Learner[]>
@@ -76,11 +89,12 @@ export interface TrainingGoalService {
 export interface TrainingScriptService {
   list(): Promise<TrainingScript[]>
   get(id: string): Promise<TrainingScript | null>
-  generate(input: ScriptGenerationInput): Promise<TrainingScript>
+  generate(input: ScriptGenerationInput | PromptScriptGenerationInput): Promise<TrainingScript>
   update(id: string, patch: Partial<TrainingScript>, versionNote?: string): Promise<TrainingScript>
   confirm(id: string): Promise<TrainingScript>
   regenerate(id: string, overrides?: Partial<SceneConfigInput>): Promise<TrainingScript>
   duplicate(id: string): Promise<TrainingScript>
+  delete(id: string): Promise<void>
 }
 
 export type SceneConfigInput = {
@@ -96,16 +110,25 @@ export type SceneConfigInput = {
 
 export interface SceneTaskService {
   list(): Promise<SceneTask[]>
+  listByIds(ids: readonly string[]): Promise<SceneTask[]>
   get(id: string): Promise<SceneTask | null>
   create(input: SceneGenerationInput, options: SceneTaskSubmitOptions): Promise<SceneTask>
   submit(id: string): Promise<SceneTask>
   retry(id: string): Promise<SceneTask>
+  cancel(id: string): Promise<SceneTask>
   sync(): Promise<void>
 }
 
 export interface SceneAssetService {
   list(): Promise<SceneAsset[]>
   get(id: string): Promise<SceneAsset | null>
+  searchOptions(signal?: AbortSignal): Promise<SceneSearchGroup[]>
+  search(input: SceneLibrarySearch, signal?: AbortSignal): Promise<SceneCandidate[]>
+  getLibrary(id: string): Promise<SceneLibraryAdmin>
+  updateLibrary(id: string, input: SceneLibraryUpdate): Promise<SceneLibraryAdmin>
+  select(id: string, input: SceneLibrarySelectionInput): Promise<SceneSelection>
+  getSelection(id: string, signal?: AbortSignal): Promise<SelectedScene>
+  listTaskSelections(taskId: string, signal?: AbortSignal): Promise<SceneSelection[]>
   update(
     id: string,
     patch: Partial<
@@ -141,7 +164,21 @@ export interface SampleUploadInput {
   kind: ObservationKind
   guardianConsent: boolean
   assessmentId?: string
+  handwritingContext?: HandwritingContext
   /** 取消上传：abort 后请求终止并抛出 UPLOAD_CANCELLED */
+  signal?: AbortSignal
+}
+
+/** 多模态联合样本：一次携带 2–3 个不同模态的文件。 */
+export interface MultimodalSampleAssetInput {
+  kind: MultimodalAssetKind
+  file: File
+}
+
+export interface MultimodalSampleInput {
+  learnerId: string
+  guardianConsent: boolean
+  assessmentId?: string
   signal?: AbortSignal
 }
 
@@ -187,6 +224,11 @@ export interface QuestionnaireSyncResult {
   applied?: boolean
 }
 
+export interface SampleAnalysisResult extends AnalyzerResult {
+  profileId?: string
+  profileWarning?: string
+}
+
 /**
  * 多模态证据 / 融合评分 / 交互反馈。
  * 数据不进入全局 AppDataContext，由页面按需懒加载调用。
@@ -199,8 +241,14 @@ export interface EvidenceService {
     input: SampleUploadInput,
     onProgress?: (progress: number) => void,
   ): Promise<ObservationSample>
-  /** 分析样本；画像自动更新失败时通过 profileWarning 透出，不阻断分析结果 */
-  analyzeSample(sampleId: string): Promise<AnalyzerResult & { profileWarning?: string }>
+  /** 联合样本：逐个上传 2–3 个模态文件，再创建一条多模态样本 */
+  uploadMultimodalSample(
+    assets: MultimodalSampleAssetInput[],
+    input: MultimodalSampleInput,
+    onProgress?: (progress: number) => void,
+  ): Promise<ObservationSample>
+  /** 评分和画像的更新状态分别返回。 */
+  analyzeSample(sampleId: string): Promise<SampleAnalysisResult>
   createEvidence(input: EvidenceInput): Promise<AbilityEvidence>
   /** 提交测试题参考评分：写入问卷证据、重算融合并自动更新十二维画像 */
   submitQuestionnaire(input: QuestionnaireResultInput): Promise<QuestionnaireSyncResult>

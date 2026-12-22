@@ -14,24 +14,23 @@ import {
   FUSION_DIMENSIONS,
 } from '@/lib/constants'
 import { cn } from '@/lib/utils'
-import type { EvidenceSource } from '@/types'
 
-const SOURCES: EvidenceSource[] = [
-  'manual',
+const SOURCES = [
   'questionnaire',
+  'multimodal',
   'handwriting',
   'speech',
   'motion',
   'interaction',
-]
+] as const
 
-const SOURCE_SHORT_LABELS: Record<EvidenceSource, string> = {
-  manual: '人工',
+const SOURCE_SHORT_LABELS: Record<(typeof SOURCES)[number], string> = {
   questionnaire: '问卷',
   handwriting: '手写',
   speech: '语音',
   motion: '视频',
   interaction: '交互',
+  multimodal: '多模态',
 }
 
 export function FusionWeightsTable({
@@ -49,7 +48,7 @@ export function FusionWeightsTable({
 
   return (
     <div className="flex h-full flex-col">
-      <DataTable minWidth={compact ? 260 : 760}>
+      <DataTable minWidth={compact ? 300 : 840}>
         <THead>
           <TH className={cn(compact && 'px-1.5 py-2 text-[12px] sm:px-1.5 sm:py-2')}>
             融合维度
@@ -89,7 +88,9 @@ export function FusionWeightsTable({
                         'px-1.5 py-2 text-center text-[13px] sm:px-1.5 sm:py-2',
                     )}
                   >
-                    {weight ? weight.toFixed(1) : <span className="text-ink-300">—</span>}
+                    {source === 'multimodal' && weight
+                      ? <span title="取实际参与评分的适用模态的最高基础权重">随模态</span>
+                      : weight ? weight.toFixed(1) : <span className="text-ink-300">—</span>}
                   </TD>
                 )
               })}
@@ -97,6 +98,9 @@ export function FusionWeightsTable({
           ))}
         </TBody>
       </DataTable>
+      <p className="mt-2 text-caption leading-5 text-ink-500">
+        1.0 直接观察 · 0.6 部分可核对 · 0.3 问卷参考。融合时按置信度和时间调整，人工参考单列。
+      </p>
       <Pagination
         page={page}
         pageSize={size}

@@ -4,7 +4,7 @@ import type { AbilityProfile, Learner, TrainingScript } from '@/types'
 import { Avatar, SectionCard } from '@/components/ui'
 import { Badge } from '@/components/ui/feedback'
 import { ScriptStatusBadge } from '@/components/domain/StatusBadges'
-import { latestProfileFor } from '@/lib/selectors'
+import { isSceneOnlyScript, latestProfileFor } from '@/lib/selectors'
 import { relativeTime } from '@/lib/utils'
 
 export function SecondaryPanels({
@@ -45,7 +45,7 @@ export function SecondaryPanels({
                   {script.name}
                 </span>
                 <span className="tnum mt-0.5 block truncate text-caption text-ink-400">
-                  v{script.version} · {script.steps.length} 个步骤 · {relativeTime(script.updatedAt)}
+                  {isSceneOnlyScript(script) ? (script.source === 'profile' ? '按能力画像生成' : '按训练目标生成') : `v${script.version} · ${script.steps.length} 个步骤`} · {relativeTime(script.updatedAt)}
                 </span>
               </span>
               <ScriptStatusBadge status={script.status} />

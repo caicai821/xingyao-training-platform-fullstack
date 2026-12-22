@@ -1,21 +1,27 @@
 import { randomUUID } from 'node:crypto'
 import { Prisma, ScriptStatus, type PrismaClient } from '@prisma/client'
 import { SCENE_ELEMENT_VOCAB } from '../config/fusionConfig.js'
+import { currentMonthlyDescriptions, monthlyDescriptionsNeedRefresh, monthlyObservationStart } from '../config/monthlyDimensionInsights.js'
 import type { Providers } from '../providers/index.js'
 import type {
   ProfileSnapshotForScript,
   ScriptSceneConfig,
 } from '../providers/types.js'
 import type {
+  PromptScriptGenerateInput,
   ScriptCreateInput,
   ScriptGenerateInput,
   ScriptUpdateInput,
 } from '../schemas/index.js'
-import { conflict, notFound } from '../utils/errors.js'
+import { AppError, conflict, notFound } from '../utils/errors.js'
 import { nextSequentialCode } from '../utils/codes.js'
 import { addActivity, requireLearner } from './activities.js'
+import { formatGoalBrief } from './goals.js'
+import { refreshMonthlyDimensionInsights } from './monthlyDimensionInsights.js'
 import {
   focusDimensions,
+  hasFusionScore,
+  readCurrentFusion,
   strengthDimensions,
   type FuseResult,
 } from './fusion.js'
@@ -91,12 +97,12 @@ export async function loadProfileSnapshot(
       orderBy: { createdAt: 'desc' },
     })
   }
-  if (!profile) return null
+  if (!profile || profile.generatedBy === 'seed') return null
 
   let result: FuseResult | null = null
   let fusionId = profile.fusionId ?? undefined
   if (profile.fusionSnapshot) {
-    result = profile.fusionSnapshot as unknown as FuseResult
+    result = readCurrentFusion(profile.fusionSnapshot)
   } else {
     try {
       const fusion = await prisma.assessmentFusion.findFirst({
@@ -104,7 +110,7 @@ export async function loadProfileSnapshot(
         orderBy: { createdAt: 'desc' },
       })
       if (fusion) {
-        result = fusion.dimensionScores as unknown as FuseResult
+        result = readCurrentFusion(fusion.dimensionScores)
         fusionId = fusion.id
       }
     } catch {
@@ -123,7 +129,7 @@ export async function loadProfileSnapshot(
     recommendations: profile.recommendations,
     focusDimensions: focusDimensions(result, 3),
     strengthDimensions: strengthDimensions(result, 2),
-    dimensionScores: result.dimensions.map((dimension) => ({
+    dimensionScores: result.dimensions.filter(hasFusionScore).map((dimension) => ({
       key: dimension.key,
       score: dimension.score,
       confidence: dimension.confidence,
@@ -225,6 +231,122 @@ export async function getScript(prisma: PrismaClient, id: string) {
   return findScriptWithVersions(prisma, id)
 }
 
+export async function generatePromptScript(
+  prisma: PrismaClient,
+  providers: Providers,
+  input: PromptScriptGenerateInput,
+  actorId: string,
+  requireConsent: boolean,
+) {
+  const learner = await requireLearner(prisma, input.learnerId)
+  const goal = input.source === 'goal' ? await assertGoal(prisma, learner.id, input.goalId) : null
+  if (goal?.status === 'ARCHIVED') throw conflict('请选择未归档的训练目标')
+  let asOf = new Date()
+  const identities = [learner.name, learner.nickname, learner.code]
+    .map((value) => value?.trim())
+    .filter((value): value is string => Boolean(value))
+    .sort((a, b) => b.length - a.length)
+  const anonymize = (text: string) => identities.reduce((result, value) => result.replaceAll(value, '学员'), text)
+  let brief: string
+  let sourceDetails: Prisma.InputJsonObject
+  if (goal) {
+    brief = anonymize(goal.generationBrief || formatGoalBrief(goal))
+    sourceDetails = {
+      kind: 'goal',
+      title: goal.title,
+      category: goal.category,
+      description: goal.description,
+      successCriteria: goal.successCriteria,
+      relatedDimensions: goal.relatedDimensions,
+      ...(goal.sceneOptions ? { sceneOptions: goal.sceneOptions } : {}),
+    }
+  } else {
+    const profile = await prisma.abilityProfile.findFirst({
+      where: { learnerId: learner.id, isDemo: false },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, monthlyDimensionInsights: true, fusionId: true },
+    })
+    let insights = profile?.monthlyDimensionInsights
+    if (profile && monthlyDescriptionsNeedRefresh(insights, asOf, profile.fusionId)) {
+      try {
+        await refreshMonthlyDimensionInsights(prisma, providers.monthlyDimensions, {
+          learnerId: learner.id, profileId: profile.id, requireConsent,
+        })
+      } catch {
+        throw new AppError(502, 'MONTHLY_PROFILE_REFRESH_FAILED', '近一个月的能力画像描述更新失败，请稍后重试')
+      }
+      const fresh = await prisma.abilityProfile.findUniqueOrThrow({
+        where: { id: profile.id }, select: { monthlyDimensionInsights: true, fusionId: true },
+      })
+      insights = fresh.monthlyDimensionInsights
+      asOf = new Date()
+      if (monthlyDescriptionsNeedRefresh(insights, asOf, fresh.fusionId)) {
+        throw conflict('能力画像刚有更新，请重新生成训练脚本')
+      }
+    }
+    const descriptions = currentMonthlyDescriptions(insights, asOf)
+      .map(({ name, text }) => ({ name, text: anonymize(text) }))
+    if (!descriptions.length) {
+      throw new AppError(409, 'PROFILE_MONTHLY_DATA_REQUIRED', '近一个月暂无可用的能力画像描述，请补充采集分析或选择训练目标')
+    }
+    brief = ['近一个月能力画像', ...descriptions.map(({ name, text }) => `${name}：${text}`)].join('\n')
+    sourceDetails = { kind: 'profile', descriptions }
+  }
+
+  const scenePrompt = await providers.sceneScript(brief)
+  const name = goal ? `${goal.title} · 训练脚本` : '能力画像训练脚本'
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const code = await nextSequentialCode(prisma.trainingScript, `JB-${asOf.getFullYear()}`)
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const script = await tx.trainingScript.create({
+          data: {
+            code,
+            name,
+            learnerId: learner.id,
+            goalId: goal?.id,
+            source: goal ? 'GOAL' : 'PROFILE',
+            scenePrompt,
+            sourceDetails,
+            profileWindowStart: goal ? null : monthlyObservationStart(asOf),
+            profileWindowEnd: goal ? null : asOf,
+            steps: [],
+            sceneConfig: {
+              theme: '',
+              sceneType: '其他自定义',
+              complexity: '适中',
+              stepCount: 0,
+              duration: 0,
+              promptStyle: '',
+              environmentPrefs: [],
+              avoidElements: [],
+            },
+            status: 'CONFIRMED',
+            confirmedAt: new Date(),
+            generatedBy: 'api',
+            isDemo: false,
+            createdById: actorId,
+          },
+          include: { versions: true },
+        })
+        await addActivity(tx, {
+          type: 'SCRIPT',
+          title: '训练脚本已生成',
+          detail: `${learner.name} · ${script.name}`,
+          link: `/scripts/${script.id}`,
+          actorId,
+        })
+        return script
+      })
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') continue
+      throw error
+    }
+  }
+  throw conflict('训练脚本编号生成失败，请稍后重试')
+}
+
 export async function generateScript(
   prisma: PrismaClient,
   providers: Providers,
@@ -286,7 +408,7 @@ export async function generateScript(
         await appendVersion(tx, script, '首次生成', actorId)
         await addActivity(tx, {
           type: 'SCRIPT',
-          title: isDemo ? '训练脚本已生成' : '训练脚本已生成',
+          title: '训练脚本已生成',
           detail: `${learner.name} · ${script.name}`,
           link: `/scripts/${script.id}`,
           actorId,
@@ -373,6 +495,7 @@ export async function updateScript(
   return prisma.$transaction(async (tx) => {
     await lockScriptRow(tx, id)
     const existing = await findScriptWithVersions(tx, id)
+    if (existing.source !== 'LEGACY') throw conflict('请根据来源重新创建训练脚本')
     if (existing.status === 'ARCHIVED') {
       throw conflict('训练脚本已归档，无法继续修改')
     }
@@ -483,6 +606,7 @@ export async function regenerateScript(
     throw conflict('训练脚本已归档，无法重新生成')
   }
   const learner = await requireLearner(prisma, existing.learnerId)
+  if (existing.source !== 'LEGACY' || !existing.goalId) throw conflict('请根据来源重新创建训练脚本')
   const goal = await prisma.trainingGoal.findUnique({ where: { id: existing.goalId } })
   if (!goal) throw notFound('未找到关联的训练目标')
 
@@ -575,6 +699,7 @@ export async function duplicateScript(
   actorId: string,
 ) {
   const source = await findScriptWithVersions(prisma, id)
+  if (source.source !== 'LEGACY') throw conflict('请根据来源重新创建训练脚本')
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const code = await nextSequentialCode(prisma.trainingScript, `JB-${new Date().getFullYear()}`)
@@ -647,6 +772,17 @@ export async function archiveScript(
       where: { id },
       include: { versions: true },
     })
+  })
+}
+
+export async function deleteScript(prisma: PrismaClient, id: string, actorId: string) {
+  return prisma.$transaction(async (tx) => {
+    const script = await tx.trainingScript.findUnique({ where: { id }, select: { name: true } })
+    if (!script || (await tx.trainingScript.deleteMany({ where: { id } })).count === 0) {
+      throw notFound('未找到对应的训练脚本')
+    }
+    await tx.activity.updateMany({ where: { link: `/scripts/${id}` }, data: { link: null } })
+    await addActivity(tx, { type: 'SCRIPT', title: '训练脚本已删除', detail: script.name, actorId })
   })
 }
 

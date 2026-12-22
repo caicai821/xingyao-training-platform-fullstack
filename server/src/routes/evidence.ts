@@ -9,7 +9,9 @@ import {
   fusionOverrideSchema,
   idParamsSchema,
   interactionEvidenceCreateSchema,
+  multimodalSampleCreateSchema,
   observationKindSchema,
+  handwritingContextSchema,
   paginationQuery,
   questionnaireResultCreateSchema,
 } from '../schemas/index.js'
@@ -18,6 +20,7 @@ import {
   applyOverride,
   createEvidence,
   createInteractionEvidence,
+  createMultimodalSample,
   createSample,
   listEvidences,
   listFusions,
@@ -26,6 +29,7 @@ import {
 } from '../services/evidence.js'
 import { applyInteractionFeedback } from '../services/profileFeedback.js'
 import { refreshProfileFromFusion } from '../services/profilePipeline.js'
+import { refreshMonthlyDimensionInsights } from '../services/monthlyDimensionInsights.js'
 import { applyQuestionnaireResult } from '../services/questionnaire.js'
 import { saveEvidenceUpload } from '../services/uploads.js'
 import { badRequest } from '../utils/errors.js'
@@ -47,6 +51,14 @@ const learnerQuerySchema = z.object({
 })
 
 const learnerPageQuerySchema = z.object({ ...paginationQuery })
+
+const SAMPLE_LABEL = {
+  handwriting: '手写样本',
+  speech: '语音样本',
+  motion: '动作视频',
+  interaction: '交互样本',
+  multimodal: '联合样本',
+} as const
 
 /** 读取第一个文件分片之前已解析的表单字段 */
 function readFormFields(part: MultipartFile): Record<string, string> {
@@ -159,6 +171,14 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
         part.file.resume()
         throw badRequest('请提供 learnerId')
       }
+      const handwritingContext = kind.data === 'handwriting_image' &&
+        (fields.handwritingTask || fields.handwritingSupport)
+        ? handwritingContextSchema.safeParse({ task: fields.handwritingTask, support: fields.handwritingSupport })
+        : undefined
+      if (handwritingContext && !handwritingContext.success) {
+        part.file.resume()
+        throw badRequest('请核对手写任务要求和完成情况')
+      }
       const actor = currentUser(request)
       const guardianConsent = fields.guardianConsent === 'true'
       const file = await saveEvidenceUpload(
@@ -177,7 +197,32 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
           kind: kind.data,
           fileId: file.id,
           guardianConsent,
+          handwritingContext: handwritingContext?.data,
         },
+      )
+      return sendCreated(reply, serializeObservationSample(sample))
+    },
+  )
+
+  server.post(
+    '/observation-samples/multimodal',
+    {
+      schema: {
+        tags: ['多模态证据'],
+        summary: '创建多模态联合样本（2–3 个已上传的媒体资产）',
+        description:
+          '先通过 POST /uploads（purpose=EVIDENCE）逐个上传文件，再用 fileId 创建联合样本；分析仍走 /observation-samples/:id/analyze。',
+        body: multimodalSampleCreateSchema,
+      },
+      preHandler: deps.requireAuth,
+    },
+    async (request, reply) => {
+      const actor = currentUser(request)
+      const sample = await createMultimodalSample(
+        deps.prisma,
+        deps.config,
+        actor.id,
+        request.body,
       )
       return sendCreated(reply, serializeObservationSample(sample))
     },
@@ -195,30 +240,46 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
     },
     async (request, reply) => {
       const actor = currentUser(request)
-      const { sample, result } = await analyzeSample(
+      const { config, providers } = deps
+      const { sample, kind, result, evidenceChanged } = await analyzeSample(
         deps.prisma,
-        deps.providers,
-        deps.config,
+        providers,
+        config,
         request.params.id,
       )
       let profileId: string | undefined
       let profileWarning: string | undefined
-      if (result.status === 'succeeded') {
+      if (evidenceChanged) {
         try {
           const profile = await refreshProfileFromFusion(
             deps.prisma,
-            deps.providers,
             sample.learnerId,
             {
               trigger: 'AUTO',
               actorId: actor.id,
-              tauDays: deps.config.fusionDecayTauDays,
+              tauDays: config.fusionDecayTauDays,
+              revisionNote: `这次的${SAMPLE_LABEL[kind]}评分已计入画像。`,
+              activityDetail: `已计入${SAMPLE_LABEL[kind]}评分`,
             },
           )
           profileId = profile.id
         } catch (error) {
-          profileWarning =
-            error instanceof Error ? error.message : '能力画像自动更新失败'
+          request.log.warn({ err: error, sampleId: sample.id }, '样本评分已保存，画像更新失败')
+          profileWarning = '画像暂未更新，样本的分数和依据可以在样本记录里查看。'
+        }
+      }
+      if (profileId) {
+        try {
+          await refreshMonthlyDimensionInsights(deps.prisma, providers.monthlyDimensions, {
+            learnerId: sample.learnerId,
+            profileId,
+            sampleId: sample.id,
+            kind,
+            requireConsent: config.guardianConsentRequired,
+          })
+        } catch {
+          request.log.warn({ profileId }, '近一个月的个性化描述生成失败')
+          profileWarning = '近一个月的表现小结暂未更新，可以先看本次观察和评分。'
         }
       }
       return sendData(reply, {
@@ -294,14 +355,23 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
       )
       const result = await applyInteractionFeedback(
         deps.prisma,
-        deps.providers,
         evidence.id,
         actor.id,
         deps.config.fusionDecayTauDays,
       )
+      if (result.applied && result.profileId) {
+        // 月度描述慢于记录保存，生成脚本时也会检查当前融合版本并补算。
+        void refreshMonthlyDimensionInsights(deps.prisma, deps.providers.monthlyDimensions, {
+          learnerId: result.evidence.learnerId,
+          profileId: result.profileId,
+          requireConsent: deps.config.guardianConsentRequired,
+        }).catch(() => {
+          request.log.warn({ profileId: result.profileId }, '交互记录已保存，近一个月的个性化描述暂未更新')
+        })
+      }
       return sendCreated(reply, {
         evidence: serializeInteractionEvidence(result.evidence),
-        feedback: serializeProfileFeedback(result.feedback),
+        feedback: result.feedback ? serializeProfileFeedback(result.feedback) : null,
       })
     },
   )
@@ -323,7 +393,6 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
       const actor = currentUser(request)
       const result = await applyQuestionnaireResult(
         deps.prisma,
-        deps.providers,
         request.params.id,
         request.body,
         actor.id,

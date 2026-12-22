@@ -41,6 +41,12 @@ enum GoalPriority {
   LOW
 }
 
+enum ScriptSource {
+  LEGACY
+  GOAL
+  PROFILE
+}
+
 enum ScriptStatus {
   DRAFT
   GENERATED
@@ -54,6 +60,12 @@ enum SceneSourceType {
   SCRIPT
 }
 
+enum SceneLibraryStatus {
+  DRAFT
+  PUBLISHED
+  WITHDRAWN
+}
+
 enum SceneTaskStatus {
   DRAFT
   PENDING
@@ -61,6 +73,7 @@ enum SceneTaskStatus {
   GENERATING
   SUCCEEDED
   FAILED
+  CANCELLED
 }
 
 enum ActivityType {
@@ -96,6 +109,7 @@ model User {
   scriptVersions      ScriptVersion[]         @relation("ScriptVersionCreator")
   tasks               SceneTask[]             @relation("TaskCreator")
   assets              SceneAsset[]            @relation("AssetCreator")
+  sceneAssetSelections SceneAssetSelection[]
   uploads             UploadFile[]
   activities          Activity[]
 
@@ -163,6 +177,7 @@ model AbilityAssessment {
   id           String   @id @default(cuid())
   learnerId    String
   author       String   @default("")
+  isDemo       Boolean  @default(false)
   scores       Json
   generalNotes String   @default("")
   createdById  String?
@@ -186,6 +201,7 @@ model AbilityProfile {
   developmentAreas     String[]      @default([])
   recommendations      String[]      @default([])
   dimensionInsights    Json
+  monthlyDimensionInsights Json?
   observationSnapshot  String        @default("")
   generatedBy          String        @default("mock")
   isDemo               Boolean       @default(true)
@@ -238,6 +254,8 @@ model TrainingGoal {
   category           String       @default("")
   description        String       @default("")
   successCriteria    String       @default("")
+  generationBrief    String?
+  sceneOptions       Json?
   relatedDimensions  String[]     @default([])
   priority           GoalPriority @default(MEDIUM)
   status             GoalStatus   @default(PLANNING)
@@ -263,7 +281,12 @@ model TrainingScript {
   id                  String       @id @default(cuid())
   code                String       @unique
   learnerId           String
-  goalId              String
+  goalId              String?
+  source              ScriptSource @default(LEGACY)
+  scenePrompt         String?
+  sourceDetails       Json?
+  profileWindowStart  DateTime?
+  profileWindowEnd    DateTime?
   name                String
   objective           String       @default("")
   scenarioSummary     String       @default("")
@@ -287,7 +310,7 @@ model TrainingScript {
   profileFusionId     String?
 
   learner     Learner         @relation(fields: [learnerId], references: [id], onDelete: Restrict)
-  goal        TrainingGoal    @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  goal        TrainingGoal?   @relation(fields: [goalId], references: [id], onDelete: Restrict)
   createdBy   User?           @relation("ScriptCreator", fields: [createdById], references: [id], onDelete: SetNull)
   confirmedBy User?           @relation("ScriptConfirmer", fields: [confirmedById], references: [id], onDelete: SetNull)
   versions    ScriptVersion[]
@@ -329,6 +352,7 @@ model SceneTask {
   sceneName        String
   scenePurpose     String          @default("")
   prompt           String          @default("")
+  verbatimPrompt   Boolean         @default(false)
   learnerId        String?
   trainingGoalId   String?
   scriptId         String?
@@ -347,6 +371,7 @@ model SceneTask {
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
   submittedAt      DateTime?
+  lastProgressAt   DateTime?
   completedAt      DateTime?
 
   learner   Learner?     @relation(fields: [learnerId], references: [id], onDelete: SetNull)
@@ -355,6 +380,7 @@ model SceneTask {
   createdBy User?        @relation("TaskCreator", fields: [createdById], references: [id], onDelete: SetNull)
   files     SceneTaskFile[]
   asset     SceneAsset?
+  assetSelections SceneAssetSelection[]
 
   @@index([status, updatedAt])
   @@index([createdAt])
@@ -395,6 +421,12 @@ model SceneAsset {
   representation String          @default("panorama")
   /** 训练编排计划：锚点、热区、步骤映射；为空表示尚未编排 */
   planJson       Json?
+  libraryStatus      SceneLibraryStatus @default(DRAFT)
+  libraryVersion     Int                @default(0)
+  libraryDraft       Json?
+  libraryMetadata    Json?
+  libraryResourceKey String?
+  libraryPublishedAt DateTime?
   isDemo         Boolean         @default(true)
   note           String          @default("")
   archivedAt     DateTime?
@@ -412,8 +444,30 @@ model SceneAsset {
   @@index([createdAt])
   @@index([learnerId])
   @@index([scriptId])
+  selections SceneAssetSelection[]
+
   @@index([archivedAt])
+  @@index([libraryStatus, archivedAt])
   @@map("scene_assets")
+}
+
+model SceneAssetSelection {
+  id           String   @id @default(cuid())
+  assetId      String
+  assetVersion Int
+  sceneTaskId  String?
+  actorId      String
+  requestId    String
+  description  String   @default("")
+  createdAt    DateTime @default(now())
+
+  asset     SceneAsset @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  sceneTask SceneTask? @relation(fields: [sceneTaskId], references: [id], onDelete: SetNull)
+  actor     User       @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@unique([actorId, requestId])
+  @@index([sceneTaskId, actorId, createdAt])
+  @@map("scene_asset_selections")
 }
 
 model UploadFile {
@@ -471,6 +525,8 @@ model ObservationSample {
   learnerId       String
   assessmentId    String?
   fileId          String?
+  /// 多模态联合样本的资产列表：[{ fileId, kind, fileName, mimeType, size }]；单模态样本为空
+  assets          Json?
   kind            String
   status          String    @default("PENDING")
   analyzerMode    String    @default("mock")
@@ -553,8 +609,8 @@ model AssessmentFusion {
   learnerId          String
   assessmentId       String?
   dimensionScores    Json
-  overallScore       Float
-  legacyOverallScore Float
+  overallScore       Float?
+  legacyOverallScore Float?
   algorithmVersion   String   @default("fusion-v1")
   configHash         String
   trigger            String   @default("INITIAL")

@@ -1,15 +1,11 @@
+import { round1 } from '../src/services/fusion.js'
 import 'dotenv/config'
 import { PrismaClient } from '@prisma/client'
 import type { Prisma } from '@prisma/client'
 import {
-  DIMENSION_SOURCE_WEIGHTS,
-  FUSION_ALGORITHM_VERSION,
-  FUSION_DECAY_TAU_DAYS,
-  FUSION_DIMENSION_KEYS,
   FUSION_DIMENSION_LABELS,
   LEGACY_DIMENSION_KEYS,
 } from '../src/config/fusionConfig.js'
-import { fusionConfigHash, round1 } from '../src/services/fusion.js'
 
 const prisma = new PrismaClient()
 
@@ -201,7 +197,6 @@ async function main() {
   let createdProfiles = 0
   let createdTasks = 0
   let createdAssets = 0
-  let createdEvidences = 0
 
   for (let index = 0; index < NAMES.length; index += 1) {
     const code = `XS-2026-${String(41 + index).padStart(3, '0')}`
@@ -252,67 +247,10 @@ async function main() {
           learnerId: learner.id,
           author: pick(['班主任', '个训教师', '资源教师', '家长+教师联合']),
           scores: scores as Prisma.InputJsonValue,
+          isDemo: true,
           generalNotes: '结合近两周课堂、家庭与个训观察汇总，建议按月更新。',
           createdById: adminId,
           createdAt: assessmentAt,
-        },
-      })
-
-      const fusionDimensions = FUSION_DIMENSION_KEYS.map((key) => {
-        const manual = (scores as Record<string, { score?: number }>)[key]?.score
-        const score = manual ?? randScore(2.2, 4.2)
-        return {
-          key,
-          score,
-          baseScore: score,
-          confidence: round1(0.55 + rand() * 0.35),
-          coverage: round1(0.5 + rand() * 0.5),
-          insufficient: false,
-          conflict: false,
-          evidenceRefs: [] as string[],
-        }
-      })
-      const overallScore = round1(
-        fusionDimensions.reduce((sum, item) => sum + item.score, 0) / fusionDimensions.length,
-      )
-      const legacyDimensions = fusionDimensions.filter((item) =>
-        (LEGACY_DIMENSION_KEYS as string[]).includes(item.key),
-      )
-      const legacyOverallScore = round1(
-        legacyDimensions.reduce((sum, item) => sum + item.score, 0) / legacyDimensions.length,
-      )
-      const fusionSnapshot = {
-        id: `preview-${learner.id}`,
-        learnerId: learner.id,
-        assessmentId: assessment.id,
-        dimensions: fusionDimensions,
-        overallScore,
-        legacyOverallScore,
-        algorithmVersion: FUSION_ALGORITHM_VERSION,
-        configHash: fusionConfigHash(FUSION_DECAY_TAU_DAYS),
-        trigger: 'INITIAL',
-        sourceEvidenceIds: [] as string[],
-        evidenceCount: 0,
-        insufficientCount: 0,
-        conflictCount: 0,
-        createdAt: profileAt.toISOString(),
-      }
-
-      const fusion = await tx.assessmentFusion.create({
-        data: {
-          learnerId: learner.id,
-          assessmentId: assessment.id,
-          dimensionScores: fusionDimensions as unknown as Prisma.InputJsonValue,
-          overallScore,
-          legacyOverallScore,
-          algorithmVersion: FUSION_ALGORITHM_VERSION,
-          configHash: fusionConfigHash(FUSION_DECAY_TAU_DAYS),
-          trigger: 'INITIAL',
-          sourceEvidenceIds: [],
-          evidenceCount: 0,
-          insufficientCount: 0,
-          conflictCount: 0,
-          createdAt: profileAt,
         },
       })
 
@@ -342,15 +280,13 @@ async function main() {
             }),
           ) as Prisma.InputJsonValue,
           observationSnapshot: `${pick(['近两周', '近一个月', '本阶段'])}共记录 ${randInt(4, 12)} 次观察，整体状态平稳，提示后任务完成度较好。`,
-          generatedBy: 'fusion',
-          isDemo: false,
+          generatedBy: 'seed',
+          isDemo: true,
           createdById: adminId,
           confirmedById: adminId,
           confirmedAt: profileAt,
           createdAt: profileAt,
           updatedAt: goalAt,
-          fusionId: fusion.id,
-          fusionSnapshot: fusionSnapshot as unknown as Prisma.InputJsonValue,
           feedbackCount: randInt(0, 2),
         },
       })
@@ -401,15 +337,29 @@ async function main() {
         completion: step.completion,
         observationPoints: ['参与度与停留时间', '提示次数与回应方式'],
       }))
-      const sceneConfig = {
+      const sceneComplexity = pick(['简洁', '适中', '丰富'])
+      // 场景任务使用 SceneConfig（visualStyle/sensoryPrefs/keyElements），
+      // 训练脚本使用 ScriptSceneConfig（stepCount/duration/promptStyle/environmentPrefs），
+      // 两者字段不同，不能共用同一份配置对象。
+      const taskSceneConfig = {
         theme: scene.theme,
         sceneType: scene.type,
-        complexity: pick(['简洁', '适中', '丰富']),
+        complexity: sceneComplexity,
         visualStyle: scene.visual,
         sensoryPrefs: scene.sensory,
         keyElements: scene.elements,
         avoidElements: ['突发噪音', '拥挤的人群'],
         characters: '保留教师与学员角色，位置与环境保持自然、简洁。',
+      }
+      const scriptSceneConfig = {
+        theme: scene.theme,
+        sceneType: scene.type,
+        complexity: sceneComplexity,
+        stepCount: steps.length,
+        duration: steps.length * 4,
+        promptStyle: '口头提示',
+        environmentPrefs: scene.elements,
+        avoidElements: ['突发噪音', '拥挤的人群'],
       }
       const scriptName = `${goalDef.title} · ${scene.type}情境`
       const script = await tx.trainingScript.create({
@@ -418,7 +368,7 @@ async function main() {
           learnerId: learner.id,
           goalId: goal.id,
           name: scriptName,
-          objective: `在${scene.type}情境中完成 4 个连续步骤的练习。`,
+          objective: `在${scene.type}情境中完成 ${steps.length} 个连续步骤的练习。`,
           scenarioSummary: `以${goalDef.title}为主题布置${scene.type}，通过流程卡与环境提示支持学员完成练习。`,
           status: 'CONFIRMED',
           version: 1,
@@ -427,7 +377,7 @@ async function main() {
           steps: steps as unknown as Prisma.InputJsonValue,
           sceneAdaptation: '场景元素保持固定布局，提示卡置于学员视线范围内。',
           cautions: ['避免突然提高音量', '任务失败时先安抚再重试'],
-          sceneConfig: sceneConfig as Prisma.InputJsonValue,
+          sceneConfig: scriptSceneConfig as Prisma.InputJsonValue,
           generatedBy: 'pipeline',
           isDemo: false,
           createdById: adminId,
@@ -435,7 +385,6 @@ async function main() {
           confirmedAt: scriptAt,
           createdAt: scriptAt,
           updatedAt: scriptAt,
-          profileFusionId: fusion.id,
         },
       })
 
@@ -465,7 +414,7 @@ async function main() {
           trainingGoalId: goal.id,
           scriptId: script.id,
           imageReferences: [],
-          sceneConfig: sceneConfig as Prisma.InputJsonValue,
+          sceneConfig: taskSceneConfig as Prisma.InputJsonValue,
           status: 'SUCCEEDED',
           progress: 100,
           result: {
@@ -517,7 +466,7 @@ async function main() {
           learnerId: learner.id,
           trainingGoalId: goal.id,
           imageReferences: [],
-          sceneConfig: sceneConfig as Prisma.InputJsonValue,
+          sceneConfig: taskSceneConfig as Prisma.InputJsonValue,
           status: chance(0.25) ? 'DRAFT' : 'SUCCEEDED',
           progress: 0,
           result: null,
@@ -528,33 +477,6 @@ async function main() {
           updatedAt: new Date(taskAt.getTime() + 3600 * 1000),
         },
       })
-
-      const sources = ['questionnaire', 'handwriting', 'speech', 'motion', 'interaction'] as const
-      const evidences: Prisma.AbilityEvidenceCreateManyInput[] = []
-      for (let n = 0; n < 6; n += 1) {
-        const source = pick([...sources])
-        const dimensionKey = pick([...FUSION_DIMENSION_KEYS])
-        const weight =
-          (DIMENSION_SOURCE_WEIGHTS[dimensionKey as keyof typeof DIMENSION_SOURCE_WEIGHTS]?.[
-            source as 'manual'
-          ] as number | undefined) ?? 0.4
-        evidences.push({
-          learnerId: learner.id,
-          assessmentId: assessment.id,
-          source,
-          dimensionKey,
-          score: randScore(2.2, 4.5),
-          confidence: round1(0.55 + rand() * 0.37),
-          weight: round1(weight),
-          features: { origin: source, batch: `b-${index}-${n}` } as Prisma.InputJsonValue,
-          summary: `基于${source === 'handwriting' ? '手写样本' : source === 'speech' ? '语音样本' : source === 'motion' ? '动作样本' : source === 'interaction' ? '场景交互' : '问卷结果'}的${FUSION_DIMENSION_LABELS[dimensionKey as keyof typeof FUSION_DIMENSION_LABELS]}维度观察。`,
-          generatedBy: 'provider',
-          status: 'ACTIVE',
-          createdAt: daysAgo(randInt(1, 20), randInt(8, 18)),
-        })
-      }
-      await tx.abilityEvidence.createMany({ data: evidences })
-      createdEvidences += evidences.length
 
       for (let n = 0; n < 2; n += 1) {
         const kind = pick(['handwriting', 'speech', 'motion'])
@@ -628,7 +550,7 @@ async function main() {
   }
 
   console.log(
-    `完成：学员 ${createdLearners}，画像 ${createdProfiles}，任务 ${createdTasks}，资产 ${createdAssets}，证据 ${createdEvidences}`,
+    `完成：学员 ${createdLearners}，画像 ${createdProfiles}，任务 ${createdTasks}，资产 ${createdAssets}`,
   )
 }
 

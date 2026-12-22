@@ -26,11 +26,14 @@ import { evidenceRoutes } from './routes/evidence.js'
 import { goalRoutes } from './routes/goals.js'
 import { healthRoutes } from './routes/health.js'
 import { learnerRoutes } from './routes/learners.js'
+import { modelSettingsRoutes } from './routes/modelSettings.js'
 import { profileRoutes } from './routes/profiles.js'
 import { sceneRoutes } from './routes/scenes.js'
 import { scriptRoutes } from './routes/scripts.js'
 import { uploadRoutes } from './routes/uploads.js'
 import { startTaskRunner, type RunnerLogger } from './services/taskRunner.js'
+import { ModelSettings } from './services/modelSettings.js'
+import { reweightStoredProfiles } from './services/profilePipeline.js'
 import {
   AppError,
   forbidden,
@@ -98,6 +101,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
   }
 
   const providers = options.providers ?? createProviders(config)
+  // 桌面版由 Electron 主进程管理模型配置，通过环境变量传给本地后端。
+  const modelSettings = process.env.ELECTRON_RUN_AS_NODE === '1' ? undefined : new ModelSettings({ config, providers })
   const allowedOrigins = new Set(config.corsOrigins)
   try {
     allowedOrigins.add(new URL(config.publicBaseUrl).origin)
@@ -121,6 +126,10 @@ export async function buildApp(options: BuildAppOptions = {}) {
     bodyLimit: 2 * 1024 * 1024,
     trustProxy: config.trustProxy,
   })
+  if (ownsPrisma) {
+    const updated = await reweightStoredProfiles(prisma, config.fusionDecayTauDays)
+    if (updated) app.log.info({ updated }, '已按新版来源权重重算当前画像')
+  }
 
   app.setValidatorCompiler(validatorCompiler)
   app.setSerializerCompiler(serializerCompiler)
@@ -149,6 +158,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
               'default-src': ["'self'"],
               'script-src': [
                 "'self'",
+                // Spark 在同源 Worker 中编译 WebAssembly 用于读取 SPZ。
+                "'wasm-unsafe-eval'",
                 "'sha256-+be/zlAuL79xNtieVvyjQ+ySLWXc8BYYP5s+Qe5NDjc='",
               ],
               'style-src': ["'self'", "'unsafe-inline'"],
@@ -279,8 +290,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   const deps: RouteDeps = {
     prisma,
-    config,
-    providers,
+    get config() { return modelSettings?.runtime.config ?? config },
+    get providers() { return modelSettings?.runtime.providers ?? providers },
     requireAuth: createRequireAuth(prisma, config),
     requireAdminRole: requireRole('ADMIN'),
   }
@@ -411,7 +422,10 @@ export async function buildApp(options: BuildAppOptions = {}) {
   ]
 
   for (const plugin of routePlugins) {
-    await app.register(plugin, { prefix: '/api/v1', ...deps })
+    await app.register(async (scope) => plugin(scope, deps), { prefix: '/api/v1' })
+  }
+  if (modelSettings) {
+    await app.register(async (scope) => modelSettingsRoutes(scope, deps, modelSettings), { prefix: '/api/v1' })
   }
 
   let stopRunner: (() => Promise<void>) | undefined

@@ -96,3 +96,19 @@ npm test
    `mode=llm`、`configured=true`、`speech.asrConfigured=true`。
 4. 手写图片直接送 `deepseek-flash` 视觉；语音经 ffmpeg 转 16k WAV 后走 ASR
    再评分；视频经服务端抽 8 帧后走多图视觉。分析结果会写入能力证据并自动刷新画像，标注为“大模型生成，仅供教学参考”。
+
+## 上架已有场景
+
+在启用真实 API 的环境中，用管理员账号打开「场景资产库」。进入已登记的 3DGS 资产，打开预览核验，再在「场景上架」填写已确认的信息并发布。通过「场景生成」的第四个入口「个性化匹配」，可以查找并选用已发布场景。
+
+当前部署可直接发布已有的本地 `/scenes/<目录>/scene.spz` 资产。若需为已登记资产准备文件或真实缩略图，从 `server/` 运行：
+
+```sh
+npx tsx scripts/import-scene-spz.ts --library-asset <资产ID> --file <SPZ路径> --thumbnail <图片路径>
+```
+
+缩略图参数可省略。用该命令准备文件时，`DATABASE_URL` 和 `UPLOAD_DIR` 需与目标后端一致。发布版本存放在 `UPLOAD_DIR/scene-library`，随该部署的数据一起备份。
+
+## 能力画像科研依据
+
+12 个观察维度的来源、采集与交互规则见[能力画像科研依据](./docs/ability-profile-research-basis.md)。

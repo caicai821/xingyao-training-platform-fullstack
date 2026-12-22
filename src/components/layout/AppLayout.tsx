@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
-import { RefreshCw, ShieldCheck } from 'lucide-react'
+import { ChevronsLeft, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useTheme } from '@/context/ThemeContext'
 import { BrandMark } from '@/components/brand/BrandMark'
@@ -22,11 +22,14 @@ export function AppLayout() {
   const { loading, initialized, error, refreshAll, updateSettings, settings } = useAppData()
   const location = useLocation()
   const { theme, setTheme } = useTheme()
-  const [mobileOpen, setMobileOpen] = useState(false)
+  const [mobileNav, setMobileNav] = useState<'unopened' | 'open' | 'closed'>('unopened')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
+  const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
+  const mobileOpen = mobileNav === 'open'
+  const closeMobile = () => setMobileNav('closed')
 
   useEffect(() => {
-    setMobileOpen(false)
+    setMobileNav((current) => (current === 'open' ? 'closed' : current))
   }, [location.pathname])
 
   useEffect(() => {
@@ -103,53 +106,97 @@ export function AppLayout() {
   }
 
   return (
-    <div className="min-h-screen bg-canvas">
-      <aside
-        className={cn(
-          'fixed inset-y-0 left-0 z-40 hidden p-2.5 transition-[width] duration-200 lg:block',
-          sidebarCollapsed ? 'w-[5.75rem]' : 'w-[17rem]',
-        )}
-      >
-        <Sidebar
-          pathname={location.pathname}
-          theme={theme}
-          collapsed={sidebarCollapsed}
-          onToggleCollapse={() => setSidebarCollapsed((value) => !value)}
-          onThemeChange={setTheme}
-        />
+    <div
+      data-sidebar-collapsed={sidebarCollapsed}
+      className={cn(
+        'workspace-shell group/workspace min-h-screen bg-canvas lg:grid',
+        'grid-cols-[var(--sidebar-full-width)_minmax(0,1fr)] data-[sidebar-collapsed=true]:grid-cols-[var(--sidebar-rail-width)_minmax(0,1fr)]',
+        'lg:motion-safe:transition-[grid-template-columns] lg:motion-safe:duration-[var(--sb-duration)] lg:motion-safe:ease-[var(--sb-ease)]',
+      )}
+    >
+      <aside className="pointer-events-none fixed inset-y-0 left-0 z-40 hidden w-(--sidebar-full-width) p-2.5 lg:block">
+        <div className="h-full [clip-path:inset(0_-1rem_0_0_round_20px_0_0_20px)]">
+          <div
+            className="sb-desktop-track relative h-full overflow-clip rounded-r-[20px]"
+            data-collapsed={sidebarCollapsed}
+            data-theme={theme}
+          >
+            <div id="desktop-sidebar-navigation" className="sb-desktop-content absolute inset-y-0 left-0">
+              <Sidebar
+                className="sb-desktop-menu"
+                pathname={location.pathname}
+                theme={theme}
+                inactive={sidebarCollapsed}
+                onThemeChange={setTheme}
+              />
+              <Sidebar
+                className="sb-desktop-menu"
+                pathname={location.pathname}
+                theme={theme}
+                collapsed
+                inactive={!sidebarCollapsed}
+                onThemeChange={setTheme}
+              />
+            </div>
+            <button
+              type="button"
+              aria-controls="desktop-sidebar-navigation"
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarLabel}
+              title={sidebarLabel}
+              onClick={() => setSidebarCollapsed((value) => !value)}
+              className="sb-collapse sb-desktop-toggle pointer-events-auto absolute z-10 flex size-7 items-center justify-center rounded-full"
+            >
+              <ChevronsLeft className="size-3.5" strokeWidth={1.8} />
+            </button>
+          </div>
+        </div>
       </aside>
 
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+      {mobileNav !== 'unopened' && (
+        <div
+          inert={!mobileOpen}
+          className={cn(
+            'fixed inset-0 z-50 overflow-clip motion-safe:transition-[visibility] motion-safe:duration-[var(--sb-duration)] lg:hidden',
+            !mobileOpen && 'invisible pointer-events-none',
+          )}
+        >
           <div
-            className="absolute inset-0 bg-black/40 animate-fade-in"
-            onClick={() => setMobileOpen(false)}
+            aria-hidden="true"
+            className={cn(
+              'absolute inset-0 bg-black/40 motion-safe:transition-opacity motion-safe:duration-200',
+              mobileOpen ? 'opacity-100 motion-safe:starting:opacity-0' : 'opacity-0',
+            )}
+            onClick={closeMobile}
           />
-          <div className="absolute inset-y-0 left-0 w-[18rem] max-w-[90vw] p-2.5 animate-slide-in">
+          <div
+            className={cn(
+              'absolute inset-y-0 left-0 w-[18rem] max-w-[90vw] p-2.5',
+              'motion-safe:transition-transform motion-safe:duration-[var(--sb-duration)] motion-safe:ease-[var(--sb-ease)]',
+              mobileOpen ? 'translate-x-0 motion-safe:starting:-translate-x-full' : '-translate-x-full',
+            )}
+          >
             <Sidebar
               pathname={location.pathname}
               theme={theme}
               onThemeChange={setTheme}
-              onClose={() => setMobileOpen(false)}
-              onNavigate={() => setMobileOpen(false)}
+              onClose={closeMobile}
+              onNavigate={closeMobile}
             />
           </div>
         </div>
       )}
 
-      <div
-        className={cn(
-          'transition-[padding] duration-200',
-          sidebarCollapsed ? 'lg:pl-[5.75rem]' : 'lg:pl-[17rem]',
-        )}
-      >
-        <Topbar onOpenSidebar={() => setMobileOpen(true)} />
+      <div className="lg:col-start-2">
+        <Topbar onOpenSidebar={() => setMobileNav('open')} />
         {loading && initialized && (
           <div className="h-px w-full overflow-hidden bg-brand-50">
             <div className="h-full w-1/3 animate-pulse-soft bg-brand-600" />
           </div>
         )}
-        <main className="mx-auto w-full max-w-page px-5 py-5 lg:px-6 lg:py-6">
+        <main className={cn('mx-auto w-full px-5 py-5 lg:px-6 lg:py-6',
+          location.pathname.replace(/\/+$/, '') !== '/scenes/match' && 'max-w-page',
+        )}>
           {error && (
             <Alert
               tone="danger"

@@ -64,34 +64,47 @@ export default function TextScenePage() {
   const { learners, goals, scripts, profiles, services, refreshAll } = useAppData()
   const { toast } = useToast()
 
-  // 关联外键从上下文自动带入，不再让用户选择
+  // 独立场景仅使用表单内容，常规任务继续从训练上下文带入关联信息。
+  const standalone = searchParams.get('standalone') === '1'
   const queryLearnerId = searchParams.get('learner') ?? ''
   const queryGoalId = searchParams.get('goal') ?? ''
   const queryScriptId = searchParams.get('script') ?? ''
 
   const learner = useMemo(
-    () =>
-      learners.find((item) => item.id === queryLearnerId) ??
-      [...learners].sort(
-        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-      )[0],
-    [learners, queryLearnerId],
+    () => {
+      if (standalone) return undefined
+      return (
+        learners.find((item) => item.id === queryLearnerId) ??
+        [...learners].sort(
+          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        )[0]
+      )
+    },
+    [learners, queryLearnerId, standalone],
   )
   const goal = useMemo(
-    () =>
-      goals.find((item) => item.id === queryGoalId) ??
-      [...goals]
-        .filter((item) => item.learnerId === learner?.id)
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0],
-    [goals, queryGoalId, learner?.id],
+    () => {
+      if (standalone) return undefined
+      return (
+        goals.find((item) => item.id === queryGoalId) ??
+        [...goals]
+          .filter((item) => item.learnerId === learner?.id)
+          .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0]
+      )
+    },
+    [goals, queryGoalId, learner?.id, standalone],
   )
   const script = useMemo(
-    () =>
-      scripts.find((item) => item.id === queryScriptId) ??
-      [...scripts]
-        .filter((item) => item.learnerId === learner?.id && item.status === 'confirmed')
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0],
-    [scripts, queryScriptId, learner?.id],
+    () => {
+      if (standalone) return undefined
+      return (
+        scripts.find((item) => item.id === queryScriptId) ??
+        [...scripts]
+          .filter((item) => item.learnerId === learner?.id && item.status === 'confirmed')
+          .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0]
+      )
+    },
+    [scripts, queryScriptId, learner?.id, standalone],
   )
   const profile = learner ? latestProfileFor(profiles, learner.id) : undefined
   const derived = useMemo(() => profileDerived(profile), [profile?.fusionId])
@@ -175,7 +188,11 @@ export default function TextScenePage() {
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
       <PageHeader
         title="通过文本描述创建场景"
-        description="填写场景名称与文字描述，场景适配信息由能力画像分析自动生成。"
+        description={
+          standalone
+            ? '根据本页填写的场景描述和参数生成独立场景。'
+            : '填写场景名称与文字描述，场景适配信息由能力画像分析自动生成。'
+        }
         breadcrumbs={[
           { label: '3D 场景生成', to: '/scenes' },
           { label: '文本描述创建' },

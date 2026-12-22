@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
+  Bot,
   Boxes,
+  Cloud,
   Database,
   FlaskConical,
   Link2,
@@ -11,9 +13,12 @@ import {
   Settings2,
 } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
+import { useIsAdmin } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { DirectModelSettings } from '@/components/settings/DirectModelSettings'
+import { DesktopGatewaySettings } from '@/components/settings/DesktopGatewaySettings'
 import { DesktopSceneSettings } from '@/components/settings/DesktopSceneSettings'
 import {
   Badge,
@@ -46,15 +51,23 @@ const modules = [
 ]
 
 const TAB_ITEMS = [
-  { key: 'service', label: '服务与接口', icon: <Link2 className="size-3.5" /> },
-  { key: 'model', label: '3D 模型服务', icon: <Boxes className="size-3.5" /> },
+  { key: 'service', label: '3D场景生成服务', icon: <Boxes className="size-3.5" /> },
+  { key: 'ai-model', label: '能力画像分析服务', icon: <Bot className="size-3.5" /> },
   { key: 'debug', label: '演示与调试', icon: <FlaskConical className="size-3.5" /> },
   { key: 'about', label: '接口与系统信息', icon: <Database className="size-3.5" /> },
+  { key: 'gateway', label: 'AI 网关', icon: <Cloud className="size-3.5" /> },
 ]
 
 export default function SettingsPage() {
   const { settings, updateSettings, resetDemoData } = useAppData()
   const { toast } = useToast()
+  const isDesktop = typeof window !== 'undefined' && Boolean(window.xingyao)
+  const isAdmin = useIsAdmin()
+  const tabs = TAB_ITEMS.filter(({ key }) => {
+    if (key === 'ai-model') return isDesktop || isAdmin
+    if (key === 'gateway') return isDesktop
+    return true
+  })
   const [searchParams, setSearchParams] = useSearchParams()
   const [form, setForm] = useState<AppSettings>(settings)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -67,7 +80,7 @@ export default function SettingsPage() {
   }, [settings])
 
   const tabParam = searchParams.get('tab')
-  const activeTab = TAB_ITEMS.some((item) => item.key === tabParam) ? tabParam! : 'service'
+  const activeTab = tabs.find((item) => item.key === tabParam)?.key ?? 'service'
   const selectTab = (key: string) => setSearchParams({ tab: key })
 
   const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
@@ -136,23 +149,25 @@ export default function SettingsPage() {
     <div className="animate-fade-up mx-auto w-full max-w-page space-y-5">
       <PageHeader
         title="系统设置"
-        description="配置服务模式、接口地址与调试行为。页面不直接依赖具体 AI 服务实现，所有请求通过服务层统一处理。"
-        actions={
+        description="管理服务地址、运行模式和调试选项。"
+        actions={activeTab !== 'ai-model' && (
           <div className="flex flex-wrap items-center gap-2">
             <Button icon={<Save />} onClick={save} loading={saving}>
               保存配置
             </Button>
           </div>
-        }
+        )}
       />
 
-      <Tabs items={TAB_ITEMS} value={activeTab} onChange={selectTab} />
+      <Tabs items={tabs} value={activeTab} onChange={selectTab} />
 
       {activeTab === 'service' && (
         <>
+          {isDesktop && <DesktopSceneSettings />}
+
           <SectionCard
-            title="服务模式"
-            description="演示模式与真实 API 模式使用统一的数据接口，切换时页面逻辑保持一致。"
+            title="平台服务模式"
+            description="选择使用本地数据或连接平台后端 API。"
             icon={<Settings2 />}
           >
             <div className="grid gap-3 sm:grid-cols-2">
@@ -226,8 +241,7 @@ export default function SettingsPage() {
           </SectionCard>
 
           <SectionCard
-            title="接口配置"
-            description="服务地址由服务层统一读取，不会硬编码在页面组件中。"
+            title="平台接口配置"
             icon={<Link2 />}
           >
             <div className="grid gap-4 sm:grid-cols-2">
@@ -287,7 +301,8 @@ export default function SettingsPage() {
         </>
       )}
 
-      {activeTab === 'model' && <DesktopSceneSettings />}
+      {activeTab === 'ai-model' && <DirectModelSettings demoMode={settings.apiMode === 'mock'} />}
+      {activeTab === 'gateway' && isDesktop && <DesktopGatewaySettings />}
 
       {activeTab === 'debug' && (
         <>

@@ -1,8 +1,7 @@
+import { isRecordedScore, PROFILE_BASIS } from './profileBasis.js'
+
 /**
- * 融合层常量（后端镜像）。
- * 与 src/lib/constants.ts 中的 FUSION_DIMENSIONS / DIMENSION_SOURCE_WEIGHTS /
- * LEGACY_DIMENSION_KEYS / FUSION_ALGORITHM_VERSION / FUSION_DECAY_TAU_DAYS 一一对应。
- * 修改任意一侧必须同步另一侧，并由 tests/fusion.test.ts 的 golden fixture 对拍。
+ * 评分提示词、来源权重表与画像融合共用的观察规则。
  */
 
 export type FusionDimensionKey =
@@ -26,6 +25,7 @@ export type EvidenceSource =
   | 'speech'
   | 'motion'
   | 'interaction'
+  | 'multimodal'
 
 export const LEGACY_DIMENSION_KEYS: FusionDimensionKey[] = [
   'communication',
@@ -46,56 +46,79 @@ export const FUSION_DIMENSION_KEYS: FusionDimensionKey[] = [
   'peerPlay',
 ]
 
-export const FUSION_DIMENSION_LABELS: Record<FusionDimensionKey, string> = {
-  communication: '语言沟通',
-  social: '社交互动',
-  attention: '注意力',
-  emotion: '情绪表达',
-  adaptation: '环境适应',
-  dailyLiving: '生活技能',
-  cognition: '认知理解',
-  learning: '学习参与',
-  motorCoordination: '运动协调',
-  sensoryPerception: '感知觉',
-  executiveFunction: '执行功能',
-  peerPlay: '同伴游戏',
-}
+export const FUSION_DIMENSION_LABELS = Object.fromEntries(
+  FUSION_DIMENSION_KEYS.map((key) => [key, PROFILE_BASIS[key].shortName]),
+) as Record<FusionDimensionKey, string>
 
-/** 证据来源 → 维度权重。空/0 表示该来源不支撑该维度，也不计入覆盖率分母。 */
-export const DIMENSION_SOURCE_WEIGHTS: Record<
+export const MEDIA_EVIDENCE_SOURCES = ['handwriting', 'speech', 'motion'] as const
+export type MediaEvidenceSource = (typeof MEDIA_EVIDENCE_SOURCES)[number]
+
+const DIRECT = 1
+const PARTIAL = 0.6
+const QUESTIONNAIRE = 0.3
+
+/** 直接行为、部分可核对及测试题参考三级平台规则。空项不计入融合。 */
+const BASE_WEIGHTS: Record<
   FusionDimensionKey,
-  Partial<Record<EvidenceSource, number>>
+  Partial<Record<Exclude<EvidenceSource, 'multimodal'>, number>>
 > = {
-  communication: { manual: 1.0, questionnaire: 0.8, handwriting: 0.2, speech: 0.9, interaction: 0.5 },
-  social: { manual: 1.0, questionnaire: 0.8, speech: 0.5, motion: 0.1, interaction: 0.8 },
-  attention: { manual: 1.0, questionnaire: 0.8, handwriting: 0.4, speech: 0.4, motion: 0.6, interaction: 0.8 },
-  emotion: { manual: 1.0, questionnaire: 0.8, speech: 0.6, motion: 0.2, interaction: 0.7 },
-  adaptation: { manual: 1.0, questionnaire: 0.8, speech: 0.2, motion: 0.3, interaction: 0.8 },
-  dailyLiving: { manual: 1.0, questionnaire: 0.8, handwriting: 0.3, speech: 0.2, motion: 0.4, interaction: 0.5 },
-  cognition: { manual: 1.0, questionnaire: 0.8, handwriting: 0.6, speech: 0.6, motion: 0.2, interaction: 0.5 },
-  learning: { manual: 1.0, questionnaire: 0.8, handwriting: 0.5, speech: 0.5, motion: 0.2, interaction: 0.6 },
-  motorCoordination: { handwriting: 0.9, motion: 0.9, interaction: 0.2 },
-  sensoryPerception: { handwriting: 0.2, speech: 0.2, motion: 0.7, interaction: 0.4 },
-  executiveFunction: { handwriting: 0.4, speech: 0.3, motion: 0.5, interaction: 0.9 },
-  peerPlay: { speech: 0.4, motion: 0.3, interaction: 0.9 },
+  communication: { manual: DIRECT, questionnaire: QUESTIONNAIRE, handwriting: PARTIAL, speech: DIRECT, motion: PARTIAL, interaction: DIRECT },
+  social: { manual: DIRECT, questionnaire: QUESTIONNAIRE, speech: PARTIAL, motion: DIRECT, interaction: DIRECT },
+  attention: { manual: DIRECT, questionnaire: QUESTIONNAIRE, motion: DIRECT, interaction: DIRECT },
+  emotion: { manual: DIRECT, questionnaire: QUESTIONNAIRE, speech: DIRECT, motion: PARTIAL, interaction: DIRECT },
+  adaptation: { manual: DIRECT, questionnaire: QUESTIONNAIRE, motion: DIRECT, interaction: PARTIAL },
+  dailyLiving: { manual: DIRECT, questionnaire: QUESTIONNAIRE, motion: DIRECT, interaction: PARTIAL },
+  cognition: { manual: DIRECT, questionnaire: QUESTIONNAIRE, handwriting: DIRECT, speech: PARTIAL, motion: PARTIAL, interaction: DIRECT },
+  learning: { manual: DIRECT, questionnaire: QUESTIONNAIRE, handwriting: PARTIAL, motion: DIRECT, interaction: DIRECT },
+  motorCoordination: { motion: DIRECT, interaction: PARTIAL },
+  sensoryPerception: { motion: DIRECT, interaction: PARTIAL },
+  executiveFunction: { motion: PARTIAL, interaction: DIRECT },
+  peerPlay: { motion: DIRECT, interaction: DIRECT },
 }
 
-export const FUSION_ALGORITHM_VERSION = 'fusion-v1'
+export const DIMENSION_SOURCE_WEIGHTS = Object.fromEntries(FUSION_DIMENSION_KEYS.map((key) => [
+  key, { ...BASE_WEIGHTS[key], multimodal: Math.max(...MEDIA_EVIDENCE_SOURCES.map((source) => BASE_WEIGHTS[key][source] ?? 0)) },
+])) as Record<FusionDimensionKey, Partial<Record<EvidenceSource, number>>>
+
+export function effectiveSourceWeight(baseWeight: number, confidence: number): number {
+  return baseWeight * (0.35 + 0.65 * confidence)
+}
+
+/** 联合样本沿用实际参与来源的权重，保留来源原分。旧联合记录也可按此计算。 */
+export function jointSourceContribution(key: FusionDimensionKey, features: unknown) {
+  if (!features || typeof features !== 'object' || Array.isArray(features)) return null
+  const values = features as Record<string, unknown>
+  const parts = MEDIA_EVIDENCE_SOURCES.flatMap((source) => {
+    const score = values[`${source}Score`]
+    const confidence = values[`${source}Confidence`]
+    const weight = BASE_WEIGHTS[key]?.[source] ?? 0
+    return weight && isRecordedScore(score) && typeof confidence === 'number' && confidence > 0 && confidence <= 1
+      ? [{ score, confidence, weight, effective: effectiveSourceWeight(weight, confidence) }]
+      : []
+  })
+  if (!parts.length) return null
+  const total = parts.reduce((sum, part) => sum + part.effective, 0)
+  const score = parts.reduce((sum, part) => sum + part.effective * part.score, 0) / total
+  const confidence = parts.reduce((sum, part) => sum + part.effective * part.confidence, 0) / total
+  return {
+    score: Math.round(score * 10) / 10,
+    confidence: Math.round(confidence * 100) / 100,
+    weight: Math.max(...parts.map((part) => part.weight)),
+  }
+}
+
+export function evidenceSourceWeight(key: string, source: string, features: unknown): number {
+  const weights = DIMENSION_SOURCE_WEIGHTS[key as FusionDimensionKey]
+  if (!weights || !Object.hasOwn(weights, source)) return 0
+  return source === 'multimodal'
+    ? jointSourceContribution(key as FusionDimensionKey, features)?.weight ?? 0
+    : weights[source as EvidenceSource] ?? 0
+}
+
+export const FUSION_ALGORITHM_VERSION = 'fusion-v4'
 export const FUSION_DECAY_TAU_DAYS = 90
 
 /** 脚本观察点 → 融合维度 */
-export const OBSERVATION_TO_DIMENSION: Record<string, FusionDimensionKey[]> = {
-  主动表达次数: ['communication', 'social'],
-  同伴轮流次数: ['peerPlay', 'social'],
-  主动发起次数: ['peerPlay', 'social'],
-  等待时的表现: ['attention', 'adaptation'],
-  需要的提示次数: ['attention', 'executiveFunction'],
-  完成步骤的顺序: ['executiveFunction', 'dailyLiving'],
-  情绪变化: ['emotion', 'adaptation'],
-  参与度与停留时间: ['attention', 'learning'],
-  回应时的情绪状态: ['emotion', 'social'],
-  步骤切换: ['executiveFunction', 'adaptation'],
-}
 
 /**
  * 允许注入 3D 场景的中文词，必须全部存在于

@@ -1438,6 +1438,9 @@ const activities: Activity[] = [
   },
 ]
 
+export const seededAssessmentIds = new Set(assessments.map((item) => item.id))
+export const seededProfileIds = new Set(profiles.map((item) => item.id))
+
 export const seedDatabase = (): MockDatabase => ({
   learners,
   assessments,

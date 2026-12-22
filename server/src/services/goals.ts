@@ -1,4 +1,6 @@
+import { selectedGoalSceneOptions, type GoalSceneOptions } from '../config/goalSceneOptions.js'
 import { GoalPriority, GoalStatus, type PrismaClient } from '@prisma/client'
+import { PROFILE_BASIS, type ProfileBasisKey } from '../config/profileBasis.js'
 import { badRequest, conflict, notFound } from '../utils/errors.js'
 import { addActivity, requireLearner } from './activities.js'
 
@@ -35,9 +37,27 @@ interface GoalInput {
   description?: string
   successCriteria?: string
   relatedDimensions?: string[]
+  sceneOptions?: GoalSceneOptions
   priority?: PriorityKey
   status?: StatusKey
   targetDate?: string
+}
+
+export function formatGoalBrief(goal: Pick<GoalInput, 'title' | 'category' | 'description' | 'successCriteria' | 'relatedDimensions'> & { sceneOptions?: unknown }) {
+  const dimensions = Object.keys(PROFILE_BASIS)
+    .filter((key) => goal.relatedDimensions?.includes(key))
+    .map((key) => PROFILE_BASIS[key as ProfileBasisKey].name)
+
+  return [
+    `训练目标：${goal.title?.trim() ?? ''}`,
+    goal.category?.trim() && `训练分类：${goal.category.trim()}`,
+    dimensions.length > 0 && `相关能力：${dimensions.join('、')}`,
+    ...selectedGoalSceneOptions(goal.sceneOptions).map(({ field, text }) => `${field}：${text}`),
+    goal.description?.trim() && `补充要求：${goal.description.trim()}`,
+    goal.successCriteria?.trim() && `完成标准：${goal.successCriteria.trim()}`,
+  ].filter((line): line is string => typeof line === 'string' && Boolean(line))
+    .map((line) => line.replace(/。+$/u, ''))
+    .join('。')
 }
 
 function parseTargetDate(value: string | undefined): Date | null | undefined {
@@ -115,7 +135,9 @@ export async function createGoal(
         category: input.category,
         description: input.description,
         successCriteria: input.successCriteria,
+        generationBrief: formatGoalBrief(input),
         relatedDimensions: input.relatedDimensions,
+        sceneOptions: input.sceneOptions,
         priority: priorityMap[input.priority],
         status: statusMap[input.status],
         targetDate: targetDate ?? null,
@@ -173,6 +195,7 @@ export async function updateGoal(
   if (input.description !== undefined) data.description = input.description
   if (input.successCriteria !== undefined) data.successCriteria = input.successCriteria
   if (input.relatedDimensions !== undefined) data.relatedDimensions = input.relatedDimensions
+  if (input.sceneOptions !== undefined) data.sceneOptions = input.sceneOptions
   if (input.priority !== undefined) data.priority = priorityMap[input.priority]
   if (input.status !== undefined) {
     data.status = statusMap[input.status]
@@ -181,7 +204,11 @@ export async function updateGoal(
   if (input.targetDate !== undefined) data.targetDate = parseTargetDate(input.targetDate) ?? null
 
   return prisma.$transaction(async (tx) => {
-    const goal = await tx.trainingGoal.update({ where: { id }, data })
+    const updated = await tx.trainingGoal.update({ where: { id }, data })
+    const generationBrief = formatGoalBrief(updated)
+    const goal = generationBrief === updated.generationBrief
+      ? updated
+      : await tx.trainingGoal.update({ where: { id }, data: { generationBrief } })
 
     await addActivity(tx, {
       type: 'GOAL',

@@ -32,6 +32,7 @@ const rawSchema = z.object({
   LOGIN_LOCK_MINUTES: z.coerce.number().int().min(1).max(24 * 60).default(15),
 
   UPLOAD_DIR: z.string().default('./uploads'),
+  MODEL_SETTINGS_DIR: z.string().default('./.model-service'),
   MAX_UPLOAD_BYTES: z.coerce.number().int().min(1024).max(50 * 1024 * 1024).default(2 * 1024 * 1024),
   // 前端构建产物目录；设置后后端会在同一端口托管前端，实现单端口同源访问（桌面版）
   WEB_DIST_DIR: z.string().optional(),
@@ -47,6 +48,19 @@ const rawSchema = z.object({
   PROFILE_PROVIDER_TOKEN: z.string().optional(),
   SCENE_PROVIDER_URL: z.string().optional(),
   SCENE_PROVIDER_TOKEN: z.string().optional(),
+  // 网关上传返回 URL，直连适配器上传返回私有文件编号。
+  SCENE_REFERENCE_UPLOAD_MODE: z.enum(['url', 'adapter']).default('url'),
+  SCENE_REFERENCE_UPLOAD_URL: z.preprocess(
+    (value) => typeof value === 'string' ? value.trim() || undefined : value,
+    z.string().url().optional(),
+  ),
+  SCENE_REFERENCE_UPLOAD_TOKEN: z.string().optional(),
+  SCENE_REFERENCE_UPLOAD_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .max(300000)
+    .default(30000),
   PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
   SCENE_TASK_TIMEOUT_MS: z.coerce.number().int().min(60000).max(86400000).default(2400000),
 
@@ -147,6 +161,7 @@ export interface AppConfig {
   loginRateLimitMax: number
   loginLockMs: number
   uploadDir: string
+  modelSettingsDir: string
   maxUploadBytes: number
   webDistDir?: string
   uploadSigningSecret: string
@@ -154,10 +169,15 @@ export interface AppConfig {
   scriptProvider: ProviderConfig
   profileProvider: ProviderConfig
   sceneProvider: ProviderConfig
+  sceneReferenceUploadMode: 'url' | 'adapter'
+  sceneReferenceUploadUrl?: string
+  sceneReferenceUploadToken?: string
+  sceneReferenceUploadTimeoutMs: number
   handwritingProvider: AnalyzerProviderConfig
   speechProvider: AnalyzerProviderConfig
   motionProvider: AnalyzerProviderConfig
   interactionProvider: AnalyzerProviderConfig
+  sharedLlmProvider: AnalyzerProviderConfig
   speechAsr: AsrConfig
   analyzerTimeoutMs: number
   ffmpegPath?: string
@@ -254,6 +274,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
     loginRateLimitMax: env.LOGIN_RATE_LIMIT_MAX,
     loginLockMs: env.LOGIN_LOCK_MINUTES * 60 * 1000,
     uploadDir: path.resolve(process.cwd(), env.UPLOAD_DIR),
+    modelSettingsDir: path.resolve(process.cwd(), env.MODEL_SETTINGS_DIR),
     maxUploadBytes: env.MAX_UPLOAD_BYTES,
     webDistDir: env.WEB_DIST_DIR ? path.resolve(process.cwd(), env.WEB_DIST_DIR) : undefined,
     uploadSigningSecret:
@@ -277,6 +298,11 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
       token: env.SCENE_PROVIDER_TOKEN,
       timeoutMs: env.PROVIDER_TIMEOUT_MS,
     },
+    sceneReferenceUploadMode: env.SCENE_REFERENCE_UPLOAD_MODE,
+    sceneReferenceUploadUrl: env.SCENE_REFERENCE_UPLOAD_URL,
+    sceneReferenceUploadToken:
+      env.SCENE_REFERENCE_UPLOAD_TOKEN?.trim() || undefined,
+    sceneReferenceUploadTimeoutMs: env.SCENE_REFERENCE_UPLOAD_TIMEOUT_MS,
     handwritingProvider: buildAnalyzer(
       env.HANDWRITING_PROVIDER,
       env.HANDWRITING_PROVIDER_URL,
@@ -308,6 +334,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
       model: env.ASR_MODEL?.trim() || undefined,
       timeoutMs: env.ASR_TIMEOUT_MS,
     },
+    sharedLlmProvider: buildAnalyzer('llm', undefined, undefined, undefined),
     analyzerTimeoutMs: env.ANALYZER_TIMEOUT_MS,
     ffmpegPath: env.FFMPEG_PATH?.trim() || undefined,
     maxEvidenceUploadBytes: env.MAX_EVIDENCE_UPLOAD_BYTES,

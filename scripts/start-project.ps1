@@ -1,88 +1,104 @@
-﻿param([switch]$NoBrowser)
+﻿param([switch]$NoBrowser, [switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$serverRoot = Join-Path $root 'server'
+. (Join-Path $PSScriptRoot 'node-runtime.ps1')
 
-Write-Host '=========================================='
-Write-Host '  星耀童行 3D 场景辅助训练系统 - 启动'
-Write-Host '=========================================='
-Write-Host ''
-
-if (-not (Test-Path (Join-Path $root 'package.json'))) {
-  Write-Host "[错误] 未找到项目目录：$root"
-  exit 1
+function Test-RootDependencies {
+  return (Test-Path -LiteralPath (Join-Path $root 'node_modules\vite\bin\vite.js')) -and
+    (Test-Path -LiteralPath (Join-Path $root 'node_modules\react\package.json'))
 }
 
-$npmInfo = Get-Command npm.cmd -ErrorAction SilentlyContinue
-$npm = if ($npmInfo) { $npmInfo.Source } else { 'C:\Program Files\nodejs\npm.cmd' }
-if (-not (Test-Path $npm)) {
-  Write-Host '[错误] 未找到 npm，请确认 Node.js 已安装并加入 PATH。'
-  exit 1
+function Test-ServerDependencies {
+  $tsx = Test-Path -LiteralPath (Join-Path $serverRoot 'node_modules\tsx\dist\cli.mjs')
+  $prismaClient = Test-Path -LiteralPath (Join-Path $serverRoot 'node_modules\@prisma\client\package.json')
+  $postgres = Get-ChildItem -Path (Join-Path $serverRoot 'node_modules\@embedded-postgres') -Filter postgres.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+  return $tsx -and $prismaClient -and [bool]$postgres
 }
 
-Set-Location $root
-if (-not (Test-Path 'logs')) { New-Item -ItemType Directory -Path 'logs' | Out-Null }
-
-function Test-Port([int]$port) {
-  return [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+function Test-PrismaClient {
+  $generated = Join-Path $serverRoot 'node_modules\.prisma\client'
+  return (Test-Path -LiteralPath (Join-Path $generated 'index.js')) -and
+    (Test-Path -LiteralPath (Join-Path $generated 'schema.prisma'))
 }
 
-Write-Host '[1/3] 启动本地数据库（端口 55432）...'
-Push-Location (Join-Path $root 'server')
+function Ensure-EnvFile([string]$Source, [string]$Target) {
+  if (-not (Test-Path -LiteralPath $Target)) {
+    Copy-Item -LiteralPath $Source -Destination $Target
+    Write-Host "[config] Created $Target"
+  }
+}
+
+function Invoke-Npm([string]$NpmPath, [string]$WorkingDirectory, [string[]]$Arguments) {
+  Push-Location $WorkingDirectory
+  try {
+    & $NpmPath @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "npm $($Arguments -join ' ') failed in $WorkingDirectory (exit $LASTEXITCODE)." }
+  } finally {
+    Pop-Location
+  }
+}
+
 try {
-  & $npm run db:start
-} finally {
-  Pop-Location
-}
-Write-Host ''
-
-Write-Host '[2/3] 启动后端 API（端口 4000）...'
-if (-not (Test-Port 4000)) {
-  $runner = Join-Path $root 'logs\run-backend.cmd'
-  $content = "@echo off`r`ncd /d `"$root\server`"`r`n`"$npm`" run dev > `"$root\logs\backend.log`" 2>&1`r`n"
-  Set-Content -LiteralPath $runner -Value $content -Encoding Ascii
-  Start-Process -FilePath $runner -WindowStyle Hidden
-} else {
-  Write-Host '[后端] 已在运行，跳过启动'
-}
-Write-Host ''
-
-Write-Host '[3/3] 启动前端（端口 5173）...'
-if (-not (Test-Port 5173)) {
-  $runner = Join-Path $root 'logs\run-frontend.cmd'
-  $content = "@echo off`r`ncd /d `"$root`"`r`n`"$npm`" run dev > `"$root\logs\frontend.log`" 2>&1`r`n"
-  Set-Content -LiteralPath $runner -Value $content -Encoding Ascii
-  Start-Process -FilePath $runner -WindowStyle Hidden
-} else {
-  Write-Host '[前端] 已在运行，跳过启动'
-}
-Write-Host ''
-
-Write-Host '等待服务就绪...'
-$backendOk = $false
-$frontendOk = $false
-for ($i = 0; $i -lt 30; $i++) {
-  if (-not $backendOk) {
-    try {
-      $response = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:4000/api/v1/health' -TimeoutSec 3
-      if ($response.StatusCode -eq 200) { $backendOk = $true }
-    } catch { }
+  if (-not (Test-Path -LiteralPath (Join-Path $root 'package.json'))) {
+    throw "Project manifest not found: $root"
   }
-  if (-not $frontendOk) {
-    try {
-      $response = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:5173/' -TimeoutSec 3
-      if ($response.StatusCode -eq 200) { $frontendOk = $true }
-    } catch { }
+
+  $runtime = Resolve-NodeRuntime -ProjectRoot $root -AllowDownload:(-not $CheckOnly)
+  $env:Path = "$(Split-Path -Parent $runtime.NodePath);$env:Path"
+  $rootReady = Test-RootDependencies
+  $serverReady = Test-ServerDependencies
+  $prismaReady = Test-PrismaClient
+
+  Write-Host '=========================================='
+  Write-Host '  Xingyao Tongxing - startup preflight'
+  Write-Host '=========================================='
+  Write-Host "[check] Node.js: $($runtime.Version) ($($runtime.Source))"
+  Write-Host "[check] Root dependencies: $(if ($rootReady) { 'ready' } else { 'missing' })"
+  Write-Host "[check] Server dependencies: $(if ($serverReady) { 'ready' } else { 'missing' })"
+  Write-Host "[check] Prisma Client: $(if ($prismaReady) { 'ready' } else { 'missing' })"
+  Write-Host "[check] Root .env: $(if (Test-Path -LiteralPath (Join-Path $root '.env')) { 'present' } else { 'will be created' })"
+  Write-Host "[check] Server .env: $(if (Test-Path -LiteralPath (Join-Path $serverRoot '.env')) { 'present' } else { 'will be created' })"
+
+  if ($CheckOnly) {
+    if (-not $rootReady -or -not $serverReady -or -not $prismaReady) { exit 1 }
+    exit 0
   }
-  if ($backendOk -and $frontendOk) { break }
-  Start-Sleep -Seconds 2
+
+  Ensure-EnvFile (Join-Path $root '.env.example') (Join-Path $root '.env')
+  Ensure-EnvFile (Join-Path $serverRoot '.env.example') (Join-Path $serverRoot '.env')
+
+  $databaseUrlLine = Get-Content -LiteralPath (Join-Path $serverRoot '.env') |
+    Where-Object { $_ -match '^DATABASE_URL=.+' } |
+    Select-Object -First 1
+  if (-not $databaseUrlLine) { throw 'DATABASE_URL is missing from server/.env.' }
+
+  if (-not $rootReady) {
+    Write-Host '[deps] Installing root dependencies with npm ci...'
+    Invoke-Npm $runtime.NpmPath $root @('ci')
+    $rootReady = Test-RootDependencies
+  }
+  if (-not $serverReady) {
+    Write-Host '[deps] Installing server dependencies with npm ci...'
+    Invoke-Npm $runtime.NpmPath $serverRoot @('ci')
+  }
+  if (-not (Test-PrismaClient)) {
+    Write-Host '[deps] Generating Prisma Client...'
+    Invoke-Npm $runtime.NpmPath $serverRoot @('run', 'prisma:generate')
+  }
+
+  $rootReady = Test-RootDependencies
+  $serverReady = Test-ServerDependencies
+  if (-not $rootReady) { throw 'Root dependencies are still incomplete after npm ci.' }
+  if (-not $serverReady) { throw 'Server dependencies are still incomplete after npm ci.' }
+  if (-not (Test-PrismaClient)) { throw 'Prisma Client is still incomplete after prisma generate.' }
+
+  if ($NoBrowser) { $env:XINGYAO_NO_BROWSER = '1' }
+  Write-Host '[start] Launching PostgreSQL, migrations, API and Vite...'
+  & $runtime.NodePath (Join-Path $PSScriptRoot 'start-local.mjs')
+  exit $LASTEXITCODE
+} catch {
+  Write-Host "[error] $($_.Exception.Message)" -ForegroundColor Red
+  Write-Host '[hint] Check network access, free disk space and the messages above. See the handoff document for troubleshooting.'
+  exit 1
 }
-
-if ($backendOk) { Write-Host '[后端] 健康检查通过' } else { Write-Host '[后端] 尚未就绪，请查看 logs\backend.log' }
-if ($frontendOk) { Write-Host '[前端] 页面可访问' } else { Write-Host '[前端] 尚未就绪，请查看 logs\frontend.log' }
-
-Write-Host ''
-Write-Host '打开浏览器：http://localhost:5173'
-if (-not $NoBrowser) { Start-Process 'http://localhost:5173' }
-Write-Host ''
-Write-Host '登录账号：admin / admin'
-Write-Host '关闭本窗口不会停止服务；需要停止请运行「停止项目」脚本。'

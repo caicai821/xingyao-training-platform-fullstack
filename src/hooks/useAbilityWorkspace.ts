@@ -1,32 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { isCurrentProfileEvidence } from '../../server/src/config/profileBasis'
+import { evidenceSourceWeight } from '../../server/src/config/fusionConfig'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
-import { ABILITY_DIMENSIONS, LEGACY_DIMENSION_KEYS } from '@/lib/constants'
 import type { PsychTestResult } from '@/lib/psychTest'
 import { listPsychTestResults } from '@/lib/psychTestStore'
 import { latestAssessmentFor, latestProfileFor } from '@/lib/selectors'
 import type {
-  AbilityDimensionKey,
   AbilityEvidence,
-  AbilityScores,
   ObservationSample,
   ProfileFeedback,
   ProfileRevision,
 } from '@/types'
 
-const emptyEntry = () => ({ description: '', strengths: '', concerns: '', observation: '' })
-
-function scoresFromRatings(ratings: Record<AbilityDimensionKey, number>): AbilityScores {
-  const result = {} as AbilityScores
-  for (const key of LEGACY_DIMENSION_KEYS) {
-    result[key] = { score: ratings[key] ?? 3, ...emptyEntry() }
-  }
-  return result
+export interface AbilityWorkspaceOptions {
+  /** 采集页只需要学员与刷新回调时传 false，跳过证据、反馈和修订列表请求 */
+  includeEvidence?: boolean
+  includeSamples?: boolean
 }
 
-export function useAbilityWorkspace() {
+export function useAbilityWorkspace(options: AbilityWorkspaceOptions = {}) {
+  const { includeEvidence = true, includeSamples = false } = options
   const [searchParams, setSearchParams] = useSearchParams()
   const { learners, assessments, profiles, scripts, services, refreshAll } = useAppData()
   const { toast } = useToast()
@@ -49,36 +45,41 @@ export function useAbilityWorkspace() {
   )
 
   const [evidences, setEvidences] = useState<AbilityEvidence[]>([])
-  const [samples, setSamples] = useState<ObservationSample[]>([])
+  const [sampleHistory, setSampleHistory] = useState<{
+    learnerId: string
+    items: ObservationSample[]
+    error?: string
+  }>()
   const [feedbacks, setFeedbacks] = useState<ProfileFeedback[]>([])
   const [revisions, setRevisions] = useState<ProfileRevision[]>([])
   const [tick, setTick] = useState(0)
   const bump = useCallback(() => setTick((value) => value + 1), [])
 
-  const [savingReference, setSavingReference] = useState(false)
-  const [ratings, setRatings] = useState<Record<AbilityDimensionKey, number>>(() => {
-    const base = {} as Record<AbilityDimensionKey, number>
-    for (const dimension of ABILITY_DIMENSIONS) base[dimension.key] = 3
-    return base
-  })
-
   // 仅依赖派生的 profileId：refreshAll 替换 profiles 数组但画像未变时不重复拉取
   const profileId = latestProfile?.id
+  const loadedLearnerRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!learnerId) return
+    if (!learnerId || !includeEvidence) return
     let alive = true
+    // 切换学员时先清空旧学员数据，避免新请求返回前（或失败时）继续展示串数据
+    if (loadedLearnerRef.current !== learnerId) {
+      loadedLearnerRef.current = learnerId
+      setEvidences([])
+      setFeedbacks([])
+      setRevisions([])
+    }
     void Promise.all([
       services.evidence.listByLearner(learnerId),
-      services.evidence.listSamples(learnerId),
       services.evidence.listFeedbacks(learnerId),
       profileId
         ? services.profiles.listHistory(profileId)
         : Promise.resolve([] as ProfileRevision[]),
     ])
-      .then(([nextEvidences, nextSamples, nextFeedbacks, nextRevisions]) => {
+      .then(([nextEvidences, nextFeedbacks, nextRevisions]) => {
         if (!alive) return
-        setEvidences(nextEvidences)
-        setSamples(nextSamples)
+        setEvidences(nextEvidences.filter((row) =>
+          isCurrentProfileEvidence(row) && evidenceSourceWeight(row.dimensionKey, row.source, row.features) > 0,
+        ))
         setFeedbacks(nextFeedbacks)
         setRevisions(nextRevisions)
       })
@@ -89,17 +90,22 @@ export function useAbilityWorkspace() {
     return () => {
       alive = false
     }
-  }, [learnerId, profileId, services, tick, toast])
+  }, [learnerId, profileId, services, tick, toast, includeEvidence])
 
-  // 参考评分默认跟随最近一次人工记录，仅用于对照
   useEffect(() => {
-    const next = {} as Record<AbilityDimensionKey, number>
-    for (const dimension of ABILITY_DIMENSIONS) {
-      const raw = latestAssessment?.scores[dimension.key]?.score
-      next[dimension.key] = raw && raw >= 1 ? Math.min(5, Math.max(1, Math.round(raw))) : 3
+    if (!includeSamples || !learnerId) return
+    let alive = true
+    void services.evidence.listSamples(learnerId)
+      .then((items) => {
+        if (alive) setSampleHistory({ learnerId, items })
+      })
+      .catch((cause) => {
+        if (alive) setSampleHistory({ learnerId, items: [], error: errorMessage(cause) })
+      })
+    return () => {
+      alive = false
     }
-    setRatings(next)
-  }, [learnerId, latestAssessment?.id])
+  }, [includeSamples, learnerId, services, tick])
 
   const activeEvidenceCount = evidences.filter((item) => item.status === 'active').length
   const psychTests = useMemo(
@@ -155,28 +161,6 @@ export function useAbilityWorkspace() {
     [services, refreshAll, bump],
   )
 
-  const saveReference = async () => {
-    if (!learnerId || savingReference) return
-    setSavingReference(true)
-    try {
-      await services.assessments.save({
-        learnerId,
-        scores: scoresFromRatings(ratings),
-        generalNotes: '人工参考评分',
-      })
-      await refreshAll(true)
-      bump()
-      toast({
-        title: '参考评分已保存',
-        description: '仅作为人工参考，不参与自动画像生成。',
-      })
-    } catch (cause) {
-      toast({ tone: 'error', title: '保存失败', description: errorMessage(cause) })
-    } finally {
-      setSavingReference(false)
-    }
-  }
-
   return {
     learners,
     learnerId,
@@ -185,7 +169,7 @@ export function useAbilityWorkspace() {
     latestAssessment,
     latestProfile,
     evidences,
-    samples,
+    sampleHistory: sampleHistory?.learnerId === learnerId ? sampleHistory : undefined,
     feedbacks,
     revisions,
     activeEvidenceCount,
@@ -193,10 +177,6 @@ export function useAbilityWorkspace() {
     questionnaireEvidences,
     syncedPsychResultIds,
     syncPsychTest,
-    ratings,
-    setRatings,
-    savingReference,
-    saveReference,
     handleChanged,
     changeLearner,
   }

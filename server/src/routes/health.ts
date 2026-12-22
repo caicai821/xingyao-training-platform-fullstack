@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { isAnalyzerConfigured, isAsrConfigured, isProviderConfigured } from '../config/env.js'
+import { resolveProfileTextModel } from '../providers/monthlyDimensions.js'
 import type { RouteDeps } from './types.js'
 
 export async function healthRoutes(app: FastifyInstance, deps: RouteDeps) {
@@ -23,8 +24,8 @@ export async function healthRoutes(app: FastifyInstance, deps: RouteDeps) {
 
       const generation = {
         script: {
-          mode: deps.config.scriptProvider.mode,
-          configured: isProviderConfigured(deps.config.scriptProvider),
+          mode: 'real',
+          configured: Boolean(resolveProfileTextModel(deps.config)),
         },
         profile: {
           mode: deps.config.profileProvider.mode,
@@ -54,6 +55,22 @@ export async function healthRoutes(app: FastifyInstance, deps: RouteDeps) {
           interaction: {
             mode: deps.config.interactionProvider.mode,
             configured: isAnalyzerConfigured(deps.config.interactionProvider),
+          },
+          multimodal: {
+            mode: ((): string => {
+              const modes = [
+                deps.config.handwritingProvider.mode,
+                deps.config.speechProvider.mode,
+                deps.config.motionProvider.mode,
+              ]
+              if (modes.every((mode) => mode === 'mock')) return 'mock'
+              if (modes.includes('llm')) return 'llm'
+              return 'http'
+            })(),
+            configured:
+              isAnalyzerConfigured(deps.config.handwritingProvider) &&
+              isAnalyzerConfigured(deps.config.speechProvider, deps.config.speechAsr) &&
+              isAnalyzerConfigured(deps.config.motionProvider),
           },
         },
       }

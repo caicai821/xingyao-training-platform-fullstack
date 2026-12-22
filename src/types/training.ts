@@ -79,7 +79,7 @@ export interface TrainingStepPlan {
   hotspotIds: string[]
   interaction: InteractionSpec
   promptText: string
-  /** 规范观察点键，必须来自 OBSERVATION_TO_DIMENSION */
+  /** 训练步骤的规范观察点键 */
   observationKeys: string[]
 }
 

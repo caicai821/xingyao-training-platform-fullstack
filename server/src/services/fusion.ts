@@ -1,6 +1,9 @@
+import { isRecordedScore } from '../config/profileBasis.js'
 import type { EvidenceSource, FusionDimensionKey } from '../config/fusionConfig.js'
 import {
   DIMENSION_SOURCE_WEIGHTS,
+  effectiveSourceWeight,
+  jointSourceContribution,
   FUSION_ALGORITHM_VERSION,
   FUSION_DECAY_TAU_DAYS,
   FUSION_DIMENSION_KEYS,
@@ -8,15 +11,14 @@ import {
 } from '../config/fusionConfig.js'
 
 /**
- * 确定性、可解释的多源证据融合评分（后端实现）。
- * 与 src/lib/fusion.ts 逐行镜像；修改时必须同步，并由 golden fixture 对拍。
+ * 前后端共用的确定性多源证据融合。
  */
 
 export interface FusionInputRow {
   source: EvidenceSource
   score: number
   confidence: number
-  weight?: number
+  features?: unknown
   evidenceId?: string
   createdAt?: Date | string
   status?: string
@@ -32,8 +34,8 @@ export interface FuseOptions {
 
 export interface FusionDimensionScore {
   key: FusionDimensionKey
-  score: number
-  baseScore: number
+  score: number | null
+  baseScore: number | null
   confidence: number
   coverage: number
   insufficient: boolean
@@ -44,8 +46,8 @@ export interface FusionDimensionScore {
 
 export interface FuseResult {
   dimensions: FusionDimensionScore[]
-  overallScore: number
-  legacyOverallScore: number
+  overallScore: number | null
+  legacyOverallScore: number | null
   algorithmVersion: string
   configHash: string
   evidenceCount: number
@@ -77,10 +79,6 @@ export function fusionConfigHash(tauDays: number): string {
   )
 }
 
-function effectiveWeight(weight: number, confidence: number): number {
-  return weight * (0.35 + 0.65 * clamp(confidence, 0, 1))
-}
-
 function decayFactor(createdAt: Date | string | undefined, now: number, tauDays: number): number {
   if (!createdAt) return 1
   const timestamp = createdAt instanceof Date ? createdAt.getTime() : new Date(createdAt).getTime()
@@ -98,7 +96,9 @@ export function fuseScores(
   const tauDays = options.tauDays ?? FUSION_DECAY_TAU_DAYS
   const now = options.now ? options.now.getTime() : Date.now()
   const activeRows = rows.filter(
-    (row) => row.source !== 'manual' && (row.status ?? 'active') === 'active',
+    (row) => row.dimensionKey !== undefined && row.source !== 'manual' &&
+      isRecordedScore(row.score) && row.confidence > 0 && row.confidence <= 1 &&
+      (row.status ?? 'active') === 'active',
   )
 
   const dimensions: FusionDimensionScore[] = FUSION_DIMENSION_KEYS.map((key) => {
@@ -110,40 +110,40 @@ export function fuseScores(
     const contributions: Array<{ w: number; score: number; confidence: number; id?: string }> = []
 
     const manualScore = manual[key]
-    if (manualScore && manualScore >= 1 && (weights.manual ?? 0) > 0) {
+    if (isRecordedScore(manualScore) && (weights.manual ?? 0) > 0) {
       present.add('manual')
       contributions.push({ w: weights.manual!, score: manualScore, confidence: 0.85 })
     }
 
     for (const row of activeRows) {
-      const dimensionKey = row.dimensionKey ?? key
-      if (dimensionKey !== key) continue
-      const baseWeight = row.weight ?? weights[row.source] ?? 0
-      if (baseWeight <= 0) continue
+      if (row.dimensionKey !== key) continue
+      const source = row.source === 'multimodal'
+        ? jointSourceContribution(key, row.features)
+        : { score: row.score, confidence: row.confidence, weight: weights[row.source] ?? 0 }
+      if (!source?.weight) continue
       present.add(row.source)
       contributions.push({
-        w: baseWeight * decayFactor(row.createdAt, now, tauDays),
-        score: row.score,
-        confidence: row.confidence,
+        w: source.weight * decayFactor(row.createdAt, now, tauDays),
+        score: source.score,
+        confidence: source.confidence,
         id: row.evidenceId,
       })
     }
 
     const coverage = possible.length ? present.size / possible.length : 0
     const wSum = contributions.reduce(
-      (sum, item) => sum + effectiveWeight(item.w, item.confidence),
+      (sum, item) => sum + effectiveSourceWeight(item.w, item.confidence),
       0,
     )
-    const fallback = manualScore && manualScore >= 1 ? manualScore : 3
-    let score = fallback
+    let score: number | null = null
     let confidence = 0
-    let insufficient = false
+    const insufficient = wSum <= 0
     let conflict = false
 
     if (wSum > 0) {
       score =
         contributions.reduce(
-          (sum, item) => sum + item.score * effectiveWeight(item.w, item.confidence),
+          (sum, item) => sum + item.score * effectiveSourceWeight(item.w, item.confidence),
           0,
         ) / wSum
       const highConfidence = contributions.filter((item) => item.confidence >= 0.6)
@@ -160,15 +160,14 @@ export function fuseScores(
         0,
         1,
       )
-      if (conflict && manualScore && manualScore >= 1) {
+      if (conflict && isRecordedScore(manualScore)) {
         score = 0.6 * score + 0.4 * manualScore
       }
-    } else {
-      insufficient = true
     }
 
-    const baseScore = round1(score)
-    const override = options.overrides?.[key]
+    const baseScore = score === null ? null : round1(score)
+    const requestedOverride = options.overrides?.[key]
+    const override = baseScore !== null && isRecordedScore(requestedOverride) ? requestedOverride : undefined
     const evidenceRefs = contributions
       .map((item) => item.id)
       .filter((id): id is string => Boolean(id))
@@ -186,13 +185,14 @@ export function fuseScores(
     }
   })
 
-  const overallScore = round1(
-    dimensions.reduce((sum, item) => sum + item.score, 0) / dimensions.length,
-  )
-  const legacy = dimensions.filter((item) => LEGACY_DIMENSION_KEYS.includes(item.key))
-  const legacyOverallScore = round1(
-    legacy.reduce((sum, item) => sum + item.score, 0) / legacy.length,
-  )
+  const observed = dimensions.filter((item): item is FusionDimensionScore & { score: number } => item.score !== null)
+  const legacy = observed.filter((item) => LEGACY_DIMENSION_KEYS.includes(item.key))
+  const overallScore = observed.length
+    ? round1(observed.reduce((sum, item) => sum + item.score, 0) / observed.length)
+    : null
+  const legacyOverallScore = legacy.length
+    ? round1(legacy.reduce((sum, item) => sum + item.score, 0) / legacy.length)
+    : null
 
   return {
     dimensions,
@@ -223,15 +223,28 @@ export function manualScoresFromAssessment(scores: unknown): Partial<Record<Fusi
 
 /** 低分维度（升序）/ 优势维度（降序），同分按置信度排序 */
 export function focusDimensions(result: FuseResult, count = 3): FusionDimensionKey[] {
-  return [...result.dimensions]
+  return result.dimensions.filter(hasFusionScore)
     .sort((a, b) => a.score - b.score || b.confidence - a.confidence)
     .slice(0, count)
     .map((item) => item.key)
 }
 
 export function strengthDimensions(result: FuseResult, count = 2): FusionDimensionKey[] {
-  return [...result.dimensions]
+  return result.dimensions.filter(hasFusionScore)
     .sort((a, b) => b.score - a.score || b.confidence - a.confidence)
     .slice(0, count)
     .map((item) => item.key)
+}
+
+export function hasFusionScore(item: FusionDimensionScore): item is FusionDimensionScore & { score: number } {
+  return !item.insufficient && isRecordedScore(item.score)
+}
+
+/** 旧快照按原样留档，当前评分只读取具备本版来源校验的快照。 */
+export function readCurrentFusion(value: unknown): FuseResult | null {
+  if (!value || typeof value !== 'object') return null
+  const result = value as Partial<FuseResult>
+  return result.algorithmVersion === FUSION_ALGORITHM_VERSION && Array.isArray(result.dimensions)
+    ? result as FuseResult
+    : null
 }

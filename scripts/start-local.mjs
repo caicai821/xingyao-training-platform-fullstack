@@ -40,6 +40,7 @@ function readEnvFile(file) {
 const serverEnvFile = readEnvFile(path.join(serverRoot, '.env'))
 const backendPort = Number(serverEnvFile.PORT || 4000)
 const backendHealthUrl = `http://127.0.0.1:${backendPort}/api/v1/health`
+process.env.VITE_API_PROXY_TARGET ||= `http://127.0.0.1:${backendPort}`
 
 fs.mkdirSync(logsDir, { recursive: true })
 
@@ -81,6 +82,7 @@ function runNodeSync(args, cwd, label) {
 }
 
 function openBrowser(url) {
+  if (process.env.XINGYAO_NO_BROWSER === '1') return
   try {
     const child = spawn('explorer.exe', [url], {
       detached: true,
@@ -101,6 +103,12 @@ function spawnLogged(name, args, cwd, logFile) {
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
+  })
+  child.on('error', (error) => {
+    stream.write(`\n===== ${name} 启动失败：${error.message} =====\n`)
+    stream.end()
+    fail(`${name} 进程启动失败：${error.message}`)
+    void cleanup(1)
   })
   const relay = (chunk) => {
     const text = chunk.toString()
@@ -144,6 +152,7 @@ function writeState() {
     JSON.stringify(
       {
         startedAt: new Date().toISOString(),
+        launcherPid: process.pid,
         frontendUrl,
         backendPort,
         frontendPort,
@@ -213,6 +222,8 @@ async function main() {
     log('正在启动内置 PostgreSQL…')
     runNodeSync([path.join(serverRoot, 'scripts', 'local-db.mjs'), 'start'], serverRoot, '启动数据库')
     dbStartedByUs = true
+    // 尽早落状态：启动器中途被强杀时仍能追踪到本次拉起的进程
+    writeState()
   } else {
     log('内置 PostgreSQL 已在运行，复用现有实例。')
   }
@@ -239,6 +250,7 @@ async function main() {
         void cleanup(externalStop ? 0 : 1)
       }
     })
+    writeState()
     await waitForHttp(backendHealthUrl, '后端')
   }
 
@@ -260,12 +272,13 @@ async function main() {
         void cleanup(externalStop ? 0 : 1)
       }
     })
+    writeState()
     await waitForHttp(frontendUrl, '前端')
   }
 
   writeState()
   log(`启动完成：${frontendUrl}`)
-  log('管理员账号：admin / admin（仅建议本地使用）')
+  log('首次使用请在页面创建管理员账号（账号至少 3 位、密码至少 8 位）。')
   log('保持此窗口运行；按 Ctrl+C 停止本次启动的服务。')
   openBrowser(frontendUrl)
 

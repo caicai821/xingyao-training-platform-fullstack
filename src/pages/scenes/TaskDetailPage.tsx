@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
-  AlertCircle,
   Box,
+  CircleX,
   CheckCircle2,
   FileText,
   Image as ImageIcon,
@@ -34,6 +34,7 @@ import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import { previewTextureUrl } from '@/services/http'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 import type { SceneTaskStatus } from '@/types'
+import type { SceneSelection } from '@/types/sceneLibrary'
 
 const pipeline = ['已提交', '排队中', '生成中', '已完成']
 
@@ -48,14 +49,30 @@ export default function TaskDetailPage() {
     services,
     refreshAll,
     refreshTasks,
+    applyTask,
+    taskRefreshError,
     loading,
     initialized,
   } = useAppData()
   const { toast } = useToast()
 
   const [retryOpen, setRetryOpen] = useState(false)
+  const [cancelOpen, setCancelOpen] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [retrying, setRetrying] = useState(false)
+  const [sceneLinks, setSceneLinks] = useState<{ taskId: string; items: SceneSelection[] }>()
+  useEffect(() => {
+    if (!id) return
+    const controller = new AbortController()
+    void services.assets.listTaskSelections(id, controller.signal).then((items) => {
+      if (!controller.signal.aborted) setSceneLinks({ taskId: id, items })
+    }).catch(() => {
+      if (!controller.signal.aborted) setSceneLinks(undefined)
+    })
+    return () => controller.abort()
+  }, [id, services])
+
   const statusRef = useRef<{ id?: string; status?: SceneTaskStatus }>({})
 
   const task = tasks.find((item) => item.id === id)
@@ -73,7 +90,7 @@ export default function TaskDetailPage() {
         toast({
           tone: 'error',
           title: '场景生成失败',
-          description: '任务未能完成，可查看错误信息后重新生成。',
+          description: task.error?.message ?? '任务未能完成，可查看详情后重新生成。',
         })
       }
     }
@@ -108,6 +125,8 @@ export default function TaskDetailPage() {
   const script = task.scriptId ? scripts.find((item) => item.id === task.scriptId) : undefined
   const asset = task.assetId ? assets.find((item) => item.id === task.assetId) : undefined
   const active = ['pending', 'queued', 'generating'].includes(task.status)
+  const endedEarly = task.status === 'failed' || task.status === 'cancelled'
+  const canRetry = endedEarly && task.notice?.code !== 'CANCEL_PENDING'
   const stageIndex =
     task.status === 'pending'
       ? 0
@@ -117,9 +136,7 @@ export default function TaskDetailPage() {
           ? 2
           : task.status === 'succeeded'
             ? 3
-            : task.status === 'failed'
-              ? 2
-              : -1
+            : -1
 
   const submitDraft = async () => {
     if (task.sourceType === 'image' && task.imageReferences.length === 0) {
@@ -132,7 +149,7 @@ export default function TaskDetailPage() {
     }
     setSubmitting(true)
     try {
-      await services.tasks.submit(task.id)
+      applyTask(await services.tasks.submit(task.id))
       await refreshAll(true)
       toast({ title: '任务已提交', description: '场景生成服务正在处理，可在本页查看进度。' })
     } catch (cause) {
@@ -145,7 +162,7 @@ export default function TaskDetailPage() {
   const retry = async () => {
     setRetrying(true)
     try {
-      await services.tasks.retry(task.id)
+      applyTask(await services.tasks.retry(task.id))
       await refreshAll(true)
       setRetryOpen(false)
       toast({ title: '任务已重新提交', description: '正在重新生成场景，请稍候。' })
@@ -153,6 +170,20 @@ export default function TaskDetailPage() {
       toast({ tone: 'error', title: '重新生成失败', description: errorMessage(cause) })
     } finally {
       setRetrying(false)
+    }
+  }
+
+  const cancel = async () => {
+    setCancelling(true)
+    try {
+      applyTask(await services.tasks.cancel(task.id))
+      setCancelOpen(false)
+      toast({ title: '场景任务已取消' })
+    } catch (cause) {
+      toast({ tone: 'error', title: '取消失败', description: errorMessage(cause) })
+      void refreshTasks().catch(() => {})
+    } finally {
+      setCancelling(false)
     }
   }
 
@@ -183,13 +214,28 @@ export default function TaskDetailPage() {
               <Button variant="outline">返回任务列表</Button>
             </Link>
             {active && (
-              <Button
-                variant="outline"
-                icon={<RefreshCw />}
-                onClick={() => void refreshTasks().catch(() => {})}
-              >
-                刷新状态
-              </Button>
+              <>
+                <Button variant="outline" icon={<CircleX />} onClick={() => setCancelOpen(true)}>
+                  取消任务
+                </Button>
+                <Button
+                  variant="outline"
+                  icon={<RefreshCw />}
+                  onClick={() => void refreshTasks().catch((cause) => {
+                    toast({ tone: 'error', title: '刷新失败', description: errorMessage(cause) })
+                  })}
+                >
+                  刷新状态
+                </Button>
+              </>
+            )}
+            {sceneLinks?.taskId === task.id && (
+              <>
+                {task.status === 'draft' && <Link className="text-label font-semibold text-brand-700 hover:underline"
+                  to={`/scenes/match?taskId=${encodeURIComponent(task.id)}`}>匹配场景</Link>}
+                {sceneLinks.items[0] && <Link className="text-label font-semibold text-brand-700 hover:underline"
+                  to={`/scenes/match/selections/${encodeURIComponent(sceneLinks.items[0].id)}`}>打开所选场景</Link>}
+              </>
             )}
             {task.status === 'draft' && (
               <Button
@@ -200,24 +246,15 @@ export default function TaskDetailPage() {
                 提交生成
               </Button>
             )}
-            {task.status === 'failed' && (
+            {canRetry && (
               <Button icon={<RefreshCw />} onClick={() => setRetryOpen(true)}>
                 重新生成
               </Button>
             )}
             {task.status === 'succeeded' && (
-              <>
-                <Button
-                  variant="outline"
-                  icon={<RefreshCw />}
-                  onClick={() => setRetryOpen(true)}
-                >
-                  重新生成
-                </Button>
-                <Link to={`/scenes/tasks/${task.id}/result`}>
-                  <Button icon={<ImageIcon />}>查看结果</Button>
-                </Link>
-              </>
+              <Link to={`/scenes/tasks/${task.id}/result`}>
+                <Button icon={<ImageIcon />}>查看结果</Button>
+              </Link>
             )}
           </>
         }
@@ -237,46 +274,36 @@ export default function TaskDetailPage() {
                 {task.code} · 最近更新 {relativeTime(task.updatedAt)}
               </p>
             </div>
-            <div className="rounded-xl border border-line bg-ink-50/50 px-4 py-3">
+            {!endedEarly && task.status !== 'pending' && <div className="rounded-xl border border-line bg-ink-50/50 px-4 py-3">
               <p className="text-caption text-ink-400">当前进度</p>
               <p className="tnum mt-0.5 text-section font-semibold text-ink-900">{task.progress}%</p>
-            </div>
+            </div>}
           </div>
 
-          <div className="mt-5">
+          {!endedEarly && task.status !== 'pending' && <div className="mt-5">
             <ProgressBar
               value={task.progress}
-              tone={
-                task.status === 'failed'
-                  ? 'danger'
-                  : task.status === 'succeeded'
-                    ? 'success'
-                    : 'brand'
-              }
+              tone={task.status === 'succeeded' ? 'success' : 'brand'}
               animated={active}
             />
-          </div>
+          </div>}
 
-          <div className="mt-5 grid grid-cols-4 gap-2">
+          {!endedEarly && <div className="mt-5 grid grid-cols-4 gap-2">
             {pipeline.map((label, index) => {
               const done = task.status === 'succeeded' || index < stageIndex
-              const current = index === stageIndex && task.status !== 'failed' && task.status !== 'succeeded'
+              const current = index === stageIndex && task.status !== 'succeeded'
               return (
                 <div key={label} className="flex items-center gap-2">
                   <span
                     className={
-                      task.status === 'failed' && index === stageIndex
-                        ? 'flex size-6 shrink-0 items-center justify-center rounded-full bg-danger-50 text-danger-500'
-                        : done
+                      done
                           ? 'flex size-6 shrink-0 items-center justify-center rounded-full bg-success-500 text-white'
                           : current
                             ? 'flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600 ring-2 ring-brand-500/20'
                             : 'flex size-6 shrink-0 items-center justify-center rounded-full bg-ink-100 text-ink-400'
                     }
                   >
-                    {task.status === 'failed' && index === stageIndex ? (
-                      <AlertCircle className="size-3.5" />
-                    ) : done ? (
+                    {done ? (
                       <CheckCircle2 className="size-3.5" />
                     ) : (
                       <span className="text-caption">{index + 1}</span>
@@ -294,14 +321,14 @@ export default function TaskDetailPage() {
                 </div>
               )
             })}
-          </div>
+          </div>}
         </div>
 
         {task.status === 'failed' && (
           <div className="border-t border-line px-5 py-4 sm:px-6">
             <Alert
               tone="danger"
-              title={task.error?.code ?? '生成失败'}
+              title="场景生成失败"
               description={task.error?.message ?? '任务未能完成，请稍后重试。'}
               action={
                 <Button size="sm" variant="outline" onClick={() => setRetryOpen(true)}>
@@ -341,12 +368,16 @@ export default function TaskDetailPage() {
             />
           </div>
         )}
-        {active && (
+        {(active || task.notice) && (
           <div className="border-t border-line px-5 py-4 sm:px-6">
             <Alert
-              tone="info"
-              title="任务正在处理"
-              description="页面会自动刷新任务状态。离开页面后任务仍会继续，可稍后从任务列表返回查看。"
+              tone={taskRefreshError || task.notice?.code === 'CANCEL_UNCONFIRMED' || (active && task.notice) ? 'warning' : 'info'}
+              title={taskRefreshError ? '暂时无法刷新任务状态' : task.status === 'cancelled' ? '取消进度' : '生成状态'}
+              description={taskRefreshError
+                ? `${taskRefreshError}。页面将自动重试，当前显示的是上次获取的状态。`
+                : task.notice?.message ?? (task.status === 'pending'
+                  ? '正在准备任务并等待生成服务接单。'
+                  : task.status === 'queued' ? '生成服务已接单，正在等待计算资源。' : '生成服务正在处理场景。')}
             />
           </div>
         )}
@@ -359,12 +390,14 @@ export default function TaskDetailPage() {
               <p className="text-caption text-ink-400">场景用途</p>
               <p className="mt-1 text-label text-ink-700">{task.scenePurpose || '未填写'}</p>
             </div>
-            <div className="mt-4">
-              <p className="text-caption text-ink-400">场景文字描述</p>
-              <p className="mt-1 whitespace-pre-wrap rounded-lg bg-ink-50/70 px-3.5 py-3 text-label leading-6 text-ink-600">
-                {task.prompt || '未填写场景描述'}
-              </p>
-            </div>
+            {task.sourceType !== 'script' && (
+              <div className="mt-4">
+                <p className="text-caption text-ink-400">场景文字描述</p>
+                <p className="mt-1 whitespace-pre-wrap rounded-lg bg-ink-50/70 px-3.5 py-3 text-label leading-6 text-ink-600">
+                  {task.prompt || '未填写场景描述'}
+                </p>
+              </div>
+            )}
 
             <div className="mt-5 grid gap-x-8 gap-y-4 border-t border-line pt-4 sm:grid-cols-2">
               {[
@@ -507,19 +540,10 @@ export default function TaskDetailPage() {
                   {task.result.notes}
                 </p>
               </div>
-            ) : task.status === 'failed' ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-danger-100 bg-danger-50/40 px-6 py-10 text-center">
-                <span className="flex size-10 items-center justify-center rounded-xl bg-white text-danger-500">
-                  <AlertCircle className="size-5" />
-                </span>
-                <p className="mt-3 text-body font-medium text-ink-800">生成失败</p>
-                <p className="mt-1 max-w-sm text-label leading-5 text-ink-500">
-                  {task.error?.message ?? '任务未能完成，请重新生成。'}
-                </p>
-                <Button size="sm" variant="outline" className="mt-4" onClick={() => setRetryOpen(true)}>
-                  重新生成
-                </Button>
-              </div>
+            ) : endedEarly ? (
+              <EmptyState icon={<Box />} title="暂无生成结果" />
+            ) : task.status === 'pending' ? (
+              <EmptyState icon={<Box />} title="正在等待生成服务接单" />
             ) : task.status === 'draft' ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-ink-50/40 px-6 py-10 text-center">
                 <Box className="size-6 text-ink-300" />
@@ -529,16 +553,11 @@ export default function TaskDetailPage() {
             ) : (
               <Scanning3DStage
                 progress={task.progress}
-                mode={task.sourceType === 'image' ? 'reconstruction' : 'generation'}
                 title={task.sceneName}
                 subtitle={
-                  task.status === 'pending'
-                    ? '任务已登记进入待生成队列，计算节点正准备分配…'
-                    : task.status === 'queued'
-                      ? '已排队进入 3D 渲染与点云重构管线，即将开始计算…'
-                      : task.sourceType === 'image'
-                        ? '正在对参考图像序列进行多视角度点云匹配与辐射场几何优化…'
-                        : '正在通过多模态神经辐射模型生成全景透视空间与交互锚点…'
+                  task.status === 'queued'
+                    ? '已接单，正在等待计算资源。'
+                    : '等待生成服务返回场景结果。'
                 }
               />
             )}
@@ -627,12 +646,23 @@ export default function TaskDetailPage() {
 
       <ConfirmDialog
         open={retryOpen}
-        title={task.status === 'succeeded' ? '重新生成场景' : '重新提交任务'}
-        description="将重置当前任务状态并重新提交至场景生成服务。原有结果会被新的生成结果替换。"
+        title="重新提交任务"
+        description="将开启一次新的场景生成。"
         confirmLabel="重新生成"
         onConfirm={retry}
         onClose={() => setRetryOpen(false)}
         loading={retrying}
+      />
+      <ConfirmDialog
+        open={cancelOpen}
+        title="取消场景任务"
+        description="取消后，本次生成结果将不再保存到场景资产库。"
+        confirmLabel="取消任务"
+        cancelLabel="继续等待"
+        tone="danger"
+        onConfirm={cancel}
+        onClose={() => { if (!cancelling) setCancelOpen(false) }}
+        loading={cancelling}
       />
     </div>
   )

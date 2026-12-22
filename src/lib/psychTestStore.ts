@@ -52,7 +52,7 @@ function readAll(): PsychTestResult[] {
 function writeAll(results: PsychTestResult[]) {
   if (typeof window === 'undefined') return
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(results.slice(0, MAX_RESULTS)))
+    window.localStorage.setItem(storageKey(), JSON.stringify(results.slice(0, MAX_RESULTS)))
   } catch {
     // 存储空间不足或被禁用时，答题结果仍保留在当前页面内。
   }

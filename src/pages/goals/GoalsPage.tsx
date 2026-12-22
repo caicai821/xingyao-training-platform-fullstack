@@ -5,13 +5,13 @@ import { useAppData, useLearnerMap } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { TrainingGoalFields } from '@/components/domain/TrainingGoalFields'
 import {
   Button,
   Card,
   DataTable,
   EmptyState,
   Field,
-  Input,
   Modal,
   Pagination,
   SearchInput,
@@ -21,7 +21,6 @@ import {
   TH,
   THead,
   TR,
-  Textarea,
 } from '@/components/ui'
 import { Badge } from '@/components/ui/feedback'
 import {
@@ -32,12 +31,11 @@ import {
 import {
   ABILITY_DIMENSIONS,
   GOAL_CATEGORIES,
-  GOAL_PRIORITY_LABELS,
   GOAL_STATUS_LABELS,
 } from '@/lib/constants'
-import { cn, formatDate, relativeTime } from '@/lib/utils'
+import { formatDate, relativeTime } from '@/lib/utils'
+import { GoalSceneOptionsSummary } from '@/components/domain/ScriptSourceContent'
 import type {
-  GoalPriority,
   GoalStatus,
   TrainingGoal,
   TrainingGoalInput,
@@ -98,6 +96,7 @@ export default function GoalsPage() {
       description: goal.description,
       successCriteria: goal.successCriteria,
       relatedDimensions: [...goal.relatedDimensions],
+      sceneOptions: goal.sceneOptions,
       priority: goal.priority,
       status: goal.status,
       targetDate: goal.targetDate ?? '',
@@ -122,6 +121,18 @@ export default function GoalsPage() {
         toast({ title: '训练目标已更新' })
       } catch (cause) {
         toast({ tone: 'error', title: '更新失败', description: errorMessage(cause) })
+      }
+    })
+  }
+
+  function changeStatus(goal: TrainingGoal, status: GoalStatus) {
+    void run(async () => {
+      try {
+        await services.goals.update(goal.id, { status })
+        await refreshAll(true)
+        toast({ title: '目标状态已更新' })
+      } catch (error) {
+        toast({ tone: 'error', title: '更新失败', description: errorMessage(error) })
       }
     })
   }
@@ -318,13 +329,13 @@ export default function GoalsPage() {
                           className="flex items-center justify-end gap-1"
                           onClick={(event) => event.stopPropagation()}
                         >
-                          <Link
+                          {goal.status !== 'archived' && <Link
                             to={`/scripts/new?learner=${goal.learnerId}&goal=${goal.id}`}
                             className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-ink-500 transition hover:bg-brand-50 hover:text-brand-700"
                           >
                             <FileText className="size-3.5" />
                             生成脚本
-                          </Link>
+                          </Link>}
                           <button
                             type="button"
                             onClick={() => startEdit(goal)}
@@ -364,9 +375,11 @@ export default function GoalsPage() {
               <Button variant="outline" icon={<Pencil />} onClick={() => startEdit(detailGoal)}>
                 编辑目标
               </Button>
-              <Link to={`/scripts/new?learner=${detailGoal.learnerId}&goal=${detailGoal.id}`}>
-                <Button icon={<FileText />}>生成训练脚本</Button>
-              </Link>
+              {detailGoal.status !== 'archived' && (
+                <Link to={`/scripts/new?learner=${detailGoal.learnerId}&goal=${detailGoal.id}`}>
+                  <Button icon={<FileText />}>生成训练脚本</Button>
+                </Link>
+              )}
             </>
           ) : undefined
         }
@@ -374,9 +387,15 @@ export default function GoalsPage() {
         {detailGoal && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center gap-2">
-              <GoalStatusBadge status={detailGoal.status} />
+              <Field label="目标状态">
+                <Select value={detailGoal.status} disabled={pending} onChange={(event) => changeStatus(detailGoal, event.target.value as GoalStatus)}>
+                  {Object.entries(GOAL_STATUS_LABELS).map(([status, label]) => (
+                    <option key={status} value={status}>{label}</option>
+                  ))}
+                </Select>
+              </Field>
               <PriorityBadge priority={detailGoal.priority} />
-              <Badge tone="neutral">{detailGoal.category}</Badge>
+              {detailGoal.category && <Badge tone="neutral">{detailGoal.category}</Badge>}
               {detailGoal.targetDate && (
                 <Badge tone="brand">
                   <CalendarDays className="size-3" />
@@ -410,6 +429,7 @@ export default function GoalsPage() {
                 )}
               </div>
             </div>
+            <GoalSceneOptionsSummary options={detailGoal.sceneOptions} />
             <div className="grid gap-4 rounded-xl border border-line p-4 sm:grid-cols-2">
               <div>
                 <p className="text-[10px] text-ink-400">关联学员</p>
@@ -488,155 +508,8 @@ export default function GoalsPage() {
           </>
         }
       >
-        {editForm && (
-          <div className="space-y-4">
-            <Field label="关联学员" required>
-              <Select
-                value={editForm.learnerId}
-                onChange={(event) =>
-                  setEditForm((previous) =>
-                    previous ? { ...previous, learnerId: event.target.value } : previous,
-                  )
-                }
-              >
-                {learners.map((learner) => (
-                  <option key={learner.id} value={learner.id}>
-                    {learner.name}（{learner.code}）
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="目标名称" required>
-              <Input
-                value={editForm.title}
-                onChange={(event) =>
-                  setEditForm((previous) =>
-                    previous ? { ...previous, title: event.target.value } : previous,
-                  )
-                }
-              />
-            </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="分类">
-                <Select
-                  value={editForm.category}
-                  onChange={(event) =>
-                    setEditForm((previous) =>
-                      previous ? { ...previous, category: event.target.value } : previous,
-                    )
-                  }
-                >
-                  {GOAL_CATEGORIES.map((category) => (
-                    <option key={category} value={category}>
-                      {category}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="优先级">
-                <Select
-                  value={editForm.priority}
-                  onChange={(event) =>
-                    setEditForm((previous) =>
-                      previous
-                        ? { ...previous, priority: event.target.value as GoalPriority }
-                        : previous,
-                    )
-                  }
-                >
-                  {Object.entries(GOAL_PRIORITY_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="状态">
-                <Select
-                  value={editForm.status}
-                  onChange={(event) =>
-                    setEditForm((previous) =>
-                      previous ? { ...previous, status: event.target.value as GoalStatus } : previous,
-                    )
-                  }
-                >
-                  {Object.entries(GOAL_STATUS_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="目标日期">
-                <Input
-                  type="date"
-                  value={editForm.targetDate ?? ''}
-                  onChange={(event) =>
-                    setEditForm((previous) =>
-                      previous ? { ...previous, targetDate: event.target.value } : previous,
-                    )
-                  }
-                />
-              </Field>
-            </div>
-            <Field label="目标描述">
-              <Textarea
-                value={editForm.description}
-                onChange={(event) =>
-                  setEditForm((previous) =>
-                    previous ? { ...previous, description: event.target.value } : previous,
-                  )
-                }
-              />
-            </Field>
-            <Field label="成功标准">
-              <Textarea
-                value={editForm.successCriteria}
-                onChange={(event) =>
-                  setEditForm((previous) =>
-                    previous ? { ...previous, successCriteria: event.target.value } : previous,
-                  )
-                }
-                className="min-h-[80px]"
-              />
-            </Field>
-            <Field label="相关能力维度">
-              <div className="flex flex-wrap gap-2">
-                {ABILITY_DIMENSIONS.map((dimension) => {
-                  const selected = editForm.relatedDimensions.includes(dimension.key)
-                  return (
-                    <button
-                      key={dimension.key}
-                      type="button"
-                      onClick={() =>
-                        setEditForm((previous) =>
-                          previous
-                            ? {
-                                ...previous,
-                                relatedDimensions: selected
-                                  ? previous.relatedDimensions.filter((key) => key !== dimension.key)
-                                  : [...previous.relatedDimensions, dimension.key],
-                              }
-                            : previous,
-                        )
-                      }
-                      className={cn(
-                        'rounded-lg border px-2.5 py-1.5 text-[11px] transition',
-                        selected
-                          ? 'border-brand-300 bg-brand-50 text-brand-700'
-                          : 'border-line text-ink-500 hover:border-brand-200',
-                      )}
-                    >
-                      {dimension.shortName}
-                    </button>
-                  )
-                })}
-              </div>
-            </Field>
-            <p className="text-[11px] text-ink-400">
-              创建于 {editGoal ? formatDate(editGoal.createdAt) : '—'}，修改后更新时间为当前时间。
-            </p>
-          </div>
+        {editForm && editGoal && (
+          <TrainingGoalFields key={editGoal.id} value={editForm} onChange={setEditForm} disabled={pending} />
         )}
       </Modal>
     </div>

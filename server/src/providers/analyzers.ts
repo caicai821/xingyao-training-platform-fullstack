@@ -1,7 +1,6 @@
 import type { AnalyzerProviderConfig, AppConfig } from '../config/env.js'
-import { FUSION_DIMENSION_LABELS } from '../config/fusionConfig.js'
+import { PROFILE_BASIS_VERSION, SAMPLE_SCORING_VERSION } from '../config/profileBasis.js'
 import { analyzerResultSchema } from '../schemas/index.js'
-import { fnv1a } from '../services/fusion.js'
 import {
   AppError,
   providerError,
@@ -9,9 +8,10 @@ import {
   providerNotConfigured,
   providerTimeout,
 } from '../utils/errors.js'
-import { ANALYZER_DIMENSIONS } from './analyzerDimensions.js'
+import { dimensionLines, normalizeSampleDimension, SAMPLE_DESCRIPTION_INSTRUCTIONS, sampleScoringInstructions, SOURCE_OBSERVATION_LIMITS } from './analyzerPrompts.js'
 import { LlmAnalyzer } from './llmAnalyzers.js'
 import { createMediaTools } from './mediaTools.js'
+import { MultimodalAnalyzer } from './multimodal.js'
 import type {
   AnalyzedDimension,
   AnalyzerKind,
@@ -21,58 +21,19 @@ import type {
   Analyzers,
 } from './types.js'
 
-function seedOf(req: AnalyzerRequest): number {
-  // 纯内存、确定性：同一 (jobId, sampleId, kind) 永远得到同一结果，零出网
-  return parseInt(fnv1a(`${req.jobId}|${req.sampleId}|${req.kind}`), 16)
-}
-
-function hashOf(seed: number, key: string): number {
-  return parseInt(fnv1a(`${seed}|${key}`), 16)
-}
-
-function round1(value: number): number {
-  return Math.round(value * 10) / 10
-}
-
-function round2(value: number): number {
-  return Math.round(value * 100) / 100
-}
-
 class MockAnalyzer implements AnalyzerProvider {
   readonly mode = 'mock' as const
 
   constructor(private readonly kind: AnalyzerKind) {}
 
   async analyze(req: AnalyzerRequest): Promise<AnalyzerResultPayload> {
-    const seed = seedOf(req)
-    const dimensions: AnalyzedDimension[] = ANALYZER_DIMENSIONS[this.kind].map(
-      (key, index) => {
-        const hash = hashOf(seed, key)
-        const score = round1(1 + (hash % 41) / 10) // 1.0 ~ 5.0
-        const confidence = round2(0.4 + (hash % 50) / 100) // 0.40 ~ 0.89
-        const indicators: Record<string, number | boolean | string> = {
-          quality: round2(0.5 + (hash % 50) / 100),
-          samples: 8 + (hash % 60),
-          stable: hash % 5 !== 0,
-          channel: this.kind,
-          order: index,
-        }
-        return {
-          key,
-          score,
-          confidence,
-          indicators,
-          evidenceText: `${this.kind} 分析：${FUSION_DIMENSION_LABELS[key]}观察得分 ${score}。`,
-        }
-      },
-    )
-
     return {
       jobId: req.jobId,
-      analyzerId: `mock-${this.kind}-v1`,
-      analyzerVersion: 'v1',
-      status: 'succeeded',
-      dimensions,
+      analyzerId: `mock-${this.kind}`,
+      analyzerVersion: SAMPLE_SCORING_VERSION,
+      status: 'failed',
+      dimensions: [],
+      error: { code: 'PROVIDER_NOT_CONFIGURED', message: '请配置外接分析模型后重新分析样本。' },
       warnings: [],
       isDemo: true,
       mode: 'mock',
@@ -101,7 +62,16 @@ async function callAnalyzer(
         Authorization: `Bearer ${config.token}`,
         'Idempotency-Key': req.jobId,
       },
-      body: JSON.stringify(req),
+      body: JSON.stringify({
+        ...req,
+        researchBasis: {
+          version: PROFILE_BASIS_VERSION,
+          dimensions: dimensionLines(kind),
+          sourceLimits: SOURCE_OBSERVATION_LIMITS[kind],
+          scoring: sampleScoringInstructions(kind),
+          output: `indicators.observationCode 必须使用对应代码。每个评分包含 ratingBasis，其中包含 method、task 和 rationale。无法评分时提供 unableToScore。${SAMPLE_DESCRIPTION_INSTRUCTIONS}`,
+        },
+      }),
       signal: controller.signal,
     })
     if (!response.ok) {
@@ -142,17 +112,49 @@ class RealAnalyzer implements AnalyzerProvider {
   ) {}
 
   async analyze(req: AnalyzerRequest): Promise<AnalyzerResultPayload> {
-    const parsed = await callAnalyzer(this.config, this.kind, req)
-    return {
-      jobId: parsed.jobId,
-      analyzerId: parsed.analyzerId,
-      analyzerVersion: parsed.analyzerVersion,
-      status: parsed.status,
-      dimensions: parsed.dimensions as AnalyzedDimension[],
-      warnings: parsed.warnings,
-      error: parsed.error,
+    const base = {
+      jobId: req.jobId,
+      analyzerId: `http-${this.kind}`,
+      analyzerVersion: SAMPLE_SCORING_VERSION,
       isDemo: false,
-      mode: 'http',
+      mode: this.mode,
+    }
+    try {
+      const parsed = await callAnalyzer(this.config, this.kind, req)
+      const dimensions: AnalyzedDimension[] = []
+      if (parsed.status === 'succeeded') {
+        for (const item of parsed.dimensions) {
+          dimensions.push(normalizeSampleDimension(this.kind, dimensions, {
+            ...item, observationCode: String(item.indicators.observationCode ?? ''),
+          }, req.handwritingContext))
+        }
+      }
+      const error = parsed.status === 'failed' || !dimensions.length
+        ? parsed.error ?? {
+            code: parsed.unableToScore ? 'SAMPLE_UNSCORABLE' : 'PROVIDER_INVALID_RESPONSE',
+            message: parsed.unableToScore ?? '外接分析服务未返回有依据的样本评分。',
+          }
+        : undefined
+      return {
+        ...base,
+        analyzerId: parsed.analyzerId,
+        status: error ? 'failed' : 'succeeded',
+        dimensions,
+        warnings: parsed.warnings,
+        error,
+        ...(parsed.sampleObservation ? { meta: { sampleObservation: parsed.sampleObservation } } : {}),
+      }
+    } catch (error) {
+      return {
+        ...base,
+        status: 'failed',
+        dimensions: [],
+        warnings: [],
+        error: {
+          code: error instanceof AppError ? error.code : 'PROVIDER_INVALID_RESPONSE',
+          message: error instanceof Error ? error.message : '外接分析服务响应不符合评分要求',
+        },
+      }
     }
   }
 }
@@ -169,10 +171,15 @@ export function createAnalyzers(config: AppConfig): Analyzers {
     return new MockAnalyzer(kind)
   }
 
-  return {
+  const subs = {
     handwriting: build('handwriting', config.handwritingProvider),
     speech: build('speech', config.speechProvider),
     motion: build('motion', config.motionProvider),
     interaction: build('interaction', config.interactionProvider),
+  }
+
+  return {
+    ...subs,
+    multimodal: new MultimodalAnalyzer(subs),
   }
 }

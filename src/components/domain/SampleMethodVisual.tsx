@@ -1,4 +1,5 @@
 import './sample-method-visuals.css'
+import { cn } from '@/lib/utils'
 
 export type SampleVisualKind = 'handwriting' | 'speech' | 'motion'
 
@@ -413,4 +414,66 @@ export function SampleMethodVisual({ kind }: { kind: SampleVisualKind }) {
   if (kind === 'handwriting') return <HandwritingVisual />
   if (kind === 'speech') return <SpeechVisual />
   return <MotionVisual />
+}
+
+const FUSION_NODES = [
+  { label: '手写', tone: 'border-brand-200 text-brand-700', dot: 'bg-brand-500' },
+  { label: '语音', tone: 'border-success-200 text-success-700', dot: 'bg-success-500' },
+  { label: '动作', tone: 'border-warning-200 text-warning-700', dot: 'bg-warning-500' },
+]
+
+const FUSION_BARS = [16, 26, 20, 34, 24, 34, 18, 28]
+
+/** 联合采集入口的过程示意：三种模态汇入跨模态融合节点。 */
+export function MultimodalFusionVisual() {
+  return (
+    <div
+      className="relative flex h-full min-h-[132px] w-full items-center gap-3 overflow-hidden bg-[#f8fbfd] px-4 py-3"
+      aria-hidden="true"
+    >
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          backgroundImage:
+            'linear-gradient(rgba(75,143,196,.08) 1px, transparent 1px), linear-gradient(90deg, rgba(75,143,196,.08) 1px, transparent 1px)',
+          backgroundSize: '18px 18px',
+        }}
+      />
+      <div className="relative flex shrink-0 flex-col gap-1.5">
+        {FUSION_NODES.map((node) => (
+          <span
+            key={node.label}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-md border bg-white/90 px-2 py-1 text-[11px] font-medium leading-4',
+              node.tone,
+            )}
+          >
+            <span className={cn('size-1.5 rounded-full', node.dot)} />
+            {node.label}
+          </span>
+        ))}
+      </div>
+      <svg viewBox="0 0 48 96" className="relative h-[88px] w-10 shrink-0" fill="none">
+        <path d="M2 16 C26 16 22 48 44 48" stroke="#8ab4cf" strokeDasharray="3 3" />
+        <path d="M2 48 H44" stroke="#8ab4cf" strokeDasharray="3 3" />
+        <path d="M2 80 C26 80 22 48 44 48" stroke="#8ab4cf" strokeDasharray="3 3" />
+        <circle cx="45" cy="48" r="3" fill="#3d78ad" />
+      </svg>
+      <div className="relative min-w-0 flex-1">
+        <span className="inline-flex items-center rounded-full border border-brand-200 bg-white px-2.5 py-1 text-[11px] font-semibold leading-4 text-brand-700">
+          跨模态融合
+        </span>
+        <div className="mt-2 flex h-10 items-end gap-1">
+          {FUSION_BARS.map((height, index) => (
+            <span
+              key={index}
+              className="w-1.5 rounded-sm bg-gradient-to-t from-brand-200 to-brand-500"
+              style={{ height }}
+            />
+          ))}
+        </div>
+        <p className="mt-1.5 text-[10px] leading-4 text-ink-400">一致性 · 12 维画像</p>
+      </div>
+    </div>
+  )
 }

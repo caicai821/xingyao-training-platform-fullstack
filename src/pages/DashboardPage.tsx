@@ -9,8 +9,9 @@ import { RecentTasksCard } from '@/components/dashboard/RecentTasksCard'
 import { SecondaryPanels } from '@/components/dashboard/SecondaryPanels'
 import { GoalTimeline } from '@/components/domain/GoalTimeline'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { AnimatedNumber, Badge, Button, Card, EmptyState, SectionCard, Tabs } from '@/components/ui'
+import { AnimatedNumber, Badge, Card, EmptyState, SectionCard, Tabs } from '@/components/ui'
 import { TASK_STATUS_LABELS } from '@/lib/constants'
+import { cn } from '@/lib/utils'
 
 export default function DashboardPage() {
   const { learners, profiles, goals, scripts, tasks, assets, activities } = useAppData()
@@ -30,7 +31,13 @@ export default function DashboardPage() {
   }
 
   const viewTabsBar = (
-    <Tabs items={viewTabs} value={isFlow ? 'flow' : 'overview'} onChange={changeView} />
+    <Tabs items={viewTabs} value={isFlow ? 'flow' : 'overview'} onChange={changeView} variant="pill" />
+  )
+  const actionClass = 'ui-action inline-flex h-10 items-center gap-2 rounded-control border px-3.5 text-label font-semibold [&>svg]:size-4'
+  const glassActionClass = cn(
+    'glass-action inline-flex h-10 items-center gap-2 whitespace-nowrap pl-1.5 pr-3.5 text-label font-semibold',
+    'lg:group-data-[sidebar-collapsed=true]/workspace:pl-3.5 lg:group-data-[sidebar-collapsed=true]/workspace:pr-5.5',
+    'lg:motion-safe:transition-[padding] lg:motion-safe:duration-[var(--sb-duration)] lg:motion-safe:ease-[var(--sb-ease)]',
   )
 
   const learnerMap = useLearnerMap()
@@ -99,16 +106,15 @@ export default function DashboardPage() {
 
   if (isFlow) {
     return (
-      <div className="animate-fade-up mx-auto w-full max-w-page">
+      <div className="dashboard-page mx-auto w-full max-w-page">
         <PageHeader
-          className="border-b-0 pb-0"
+          className="dashboard-heading border-b-0 pb-0"
           title="训练流程与待办"
           description="按学员查看训练目标的计划周期与到期时间，下方汇总待处理事项。"
           actions={
-            <Link to="/goals/new">
-              <Button size="sm" icon={<Target />}>
-                新建训练目标
-              </Button>
+            <Link to="/goals/new" data-variant="primary" className={actionClass}>
+              <Target aria-hidden="true" />
+              新建训练目标
             </Link>
           }
         >
@@ -176,22 +182,24 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="animate-fade-up mx-auto w-full max-w-page">
+    <div className="dashboard-page mx-auto w-full max-w-page">
       <PageHeader
-        className="border-b-0 pb-0"
+        className="dashboard-heading border-b-0 pb-0"
         title="工作台"
         description="训练闭环的当前进度、数据趋势与需要处理的事项。"
         actions={
           <>
-            <Link to="/learners/new">
-              <Button size="sm" variant="outline" icon={<Users />}>
-                新增学员
-              </Button>
+            <Link to="/learners/new" className={glassActionClass}>
+              <span className="glass-action-icon size-[26px]" aria-hidden="true">
+                <Users className="size-4" strokeWidth={1.8} />
+              </span>
+              <span>新增学员</span>
             </Link>
-            <Link to="/scenes/text">
-              <Button size="sm" icon={<Box />}>
-                创建 3D 场景
-              </Button>
+            <Link to="/scenes/text" className={glassActionClass}>
+              <span className="glass-action-icon size-[26px]" aria-hidden="true">
+                <Box className="size-4" strokeWidth={1.8} />
+              </span>
+              <span>创建 3D 场景</span>
             </Link>
           </>
         }
@@ -210,7 +218,7 @@ export default function DashboardPage() {
 
         <section
           aria-label="工作区动态"
-          className="grid gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(300px,1fr)] xl:items-start"
+          className="grid gap-5 xl:grid-cols-[minmax(0,2.1fr)_minmax(280px,1fr)] xl:items-start"
         >
           <div className="min-w-0 space-y-5">
             <DashboardTrendCard
@@ -225,7 +233,7 @@ export default function DashboardPage() {
               profiles={profiles}
             />
           </div>
-          <aside className="order-first min-w-0 xl:order-none xl:sticky xl:top-[4.5rem]">
+          <aside className="order-first min-w-0 xl:order-none xl:sticky xl:top-[5.5rem]">
             <DashboardRail
               pendingScripts={pendingScripts}
               activeTasks={activeTasks}

@@ -1,39 +1,12 @@
-import type { FusionDimensionKey } from '../config/fusionConfig.js'
+import { DIMENSION_SOURCE_WEIGHTS, FUSION_DIMENSION_KEYS, type FusionDimensionKey } from '../config/fusionConfig.js'
 import type { AnalyzerKind } from './types.js'
 
-/** 每类 Analyzer 产出的融合维度（全部来自 12 维词表） */
 export const ANALYZER_DIMENSIONS: Record<AnalyzerKind, FusionDimensionKey[]> = {
-  handwriting: [
-    'motorCoordination',
-    'cognition',
-    'attention',
-    'executiveFunction',
-    'learning',
-  ],
-  speech: [
-    'communication',
-    'social',
-    'emotion',
-    'cognition',
-    'learning',
-    'peerPlay',
-  ],
-  motion: [
-    'motorCoordination',
-    'sensoryPerception',
-    'attention',
-    'executiveFunction',
-    'social',
-    'peerPlay',
-  ],
-  interaction: [
-    'attention',
-    'executiveFunction',
-    'peerPlay',
-    'social',
-    'adaptation',
-    'emotion',
-  ],
+  handwriting: FUSION_DIMENSION_KEYS.filter((key) => DIMENSION_SOURCE_WEIGHTS[key].handwriting),
+  speech: FUSION_DIMENSION_KEYS.filter((key) => DIMENSION_SOURCE_WEIGHTS[key].speech),
+  motion: FUSION_DIMENSION_KEYS.filter((key) => DIMENSION_SOURCE_WEIGHTS[key].motion),
+  interaction: FUSION_DIMENSION_KEYS.filter((key) => DIMENSION_SOURCE_WEIGHTS[key].interaction),
+  multimodal: FUSION_DIMENSION_KEYS,
 }
 
 export function analyzerDimensionsOf(kind: AnalyzerKind): FusionDimensionKey[] {

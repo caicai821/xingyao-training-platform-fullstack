@@ -9,13 +9,26 @@ const ACTION_META: Record<
   string,
   { label: string; tone: 'success' | 'warning' | 'brand' | 'neutral' }
 > = {
-  feedback: { label: '交互反馈', tone: 'warning' },
+  feedback: { label: '训练观察', tone: 'warning' },
   questionnaire: { label: '测试题参考评分', tone: 'brand' },
-  auto_generated: { label: '自动生成', tone: 'success' },
-  auto_updated: { label: '自动更新', tone: 'brand' },
+  auto_generated: { label: '首次生成', tone: 'success' },
+  auto_updated: { label: '画像更新', tone: 'brand' },
   generated: { label: '首次生成', tone: 'success' },
   confirmed: { label: '人工确认', tone: 'success' },
   updated: { label: '人工修改', tone: 'warning' },
+}
+
+function revisionText(item: ProfileRevision) {
+  const note = item.note?.trim() ?? ''
+  if (item.action === 'feedback' && /^交互反馈闭环，融合 \S+$/u.test(note)) {
+    return '这次的训练观察已计入画像，等待确认。'
+  }
+  if (note === '多模态证据更新画像' || note === '多模态证据自动生成画像') {
+    return '按当时的观察记录计算了画像评分。'
+  }
+  if (note === '交互评分反馈：按融合算法重算十二维，画像自动确认。') return '训练观察已计入画像，画像已确认。'
+  if (note === '确认前快照' || note === '首次生成' || note === '保存修改') return ''
+  return note
 }
 
 export function ProfileRevisionTimeline({
@@ -28,7 +41,7 @@ export function ProfileRevisionTimeline({
   const [page, setPage] = useState(0)
 
   if (revisions.length === 0) {
-    return <EmptyState compact icon={<History />} title="暂无修订记录" />
+    return <EmptyState compact icon={<History />} title="还没有画像更新记录" />
   }
 
   const timeline = [...revisions].sort(
@@ -43,6 +56,7 @@ export function ProfileRevisionTimeline({
       <ol className="flex-1 space-y-3">
         {visible.map((item) => {
           const meta = ACTION_META[item.action] ?? { label: item.action, tone: 'neutral' }
+          const note = revisionText(item)
           return (
             <li
               key={item.id}
@@ -58,9 +72,7 @@ export function ProfileRevisionTimeline({
                     {formatDateTime(item.createdAt)}
                   </span>
                 </div>
-                <p className="mt-1.5 text-caption leading-5 text-ink-600">
-                  {item.note || item.action}
-                </p>
+                {note && <p className="mt-1.5 whitespace-pre-line break-words text-caption leading-5 text-ink-700">{note}</p>}
               </div>
             </li>
           )

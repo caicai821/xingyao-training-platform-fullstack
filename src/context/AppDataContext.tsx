@@ -39,8 +39,11 @@ interface AppDataContextValue extends AppDataState {
   loading: boolean
   initialized: boolean
   error: string | null
+  taskRefreshError: string | null
   refreshAll: (silent?: boolean) => Promise<void>
   refreshTasks: () => Promise<void>
+  applyTask: (task: SceneTask) => void
+  removeScript: (id: string) => void
   updateSettings: (patch: Partial<AppSettings>) => void
   resetDemoData: () => Promise<void>
 }
@@ -58,6 +61,10 @@ const emptyState: AppDataState = {
 
 const AppDataContext = createContext<AppDataContextValue | null>(null)
 
+function isTaskActive(task: SceneTask) {
+  return ['pending', 'queued', 'generating'].includes(task.status) || task.notice?.code === 'CANCEL_PENDING'
+}
+
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const { status: authStatus } = useAuth()
   const [settings, setSettings] = useState<AppSettings>(() => getSettings())
@@ -65,6 +72,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [initialized, setInitialized] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [taskRefreshError, setTaskRefreshError] = useState<string | null>(null)
 
   const services = useMemo(() => createServices(settings), [settings.apiMode])
 
@@ -72,6 +80,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const refreshSeqRef = useRef(0)
   // refreshTasks 独立序号：任务轮询与手动刷新并发时，同样丢弃过期响应。
   const tasksSeqRef = useRef(0)
+  const failedTaskRefreshes = useRef(0)
 
   const refreshAll = useCallback(
     async (silent = false) => {
@@ -98,6 +107,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         if (seq !== refreshSeqRef.current) return
         // 全量数据落地后，在途的任务局部刷新已过期，一并作废。
         tasksSeqRef.current += 1
+        failedTaskRefreshes.current = 0
+        setTaskRefreshError(null)
         setData({ learners, assessments, profiles, goals, scripts, tasks, assets, activities })
       } catch (cause) {
         if (seq !== refreshSeqRef.current) return
@@ -112,33 +123,98 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     [services, settings.apiMode, authStatus],
   )
 
-  const refreshTasks = useCallback(async () => {
+  const refreshTasks = useCallback(async (activeIds?: readonly string[]) => {
     const seq = ++tasksSeqRef.current
     const allSeq = refreshSeqRef.current
     // live 模式下 sync() 只是额外 GET 一次 /scene-tasks，随后的 list() 已覆盖；
     // mock 模式仍需 sync() 推进任务状态机。
-    if (settings.apiMode === 'mock') await services.tasks.sync()
-    const [tasks, assets, activities] = await Promise.all([
-      services.tasks.list(),
-      services.assets.list(),
-      services.activities.list(),
-    ])
-    // 期间有更新的 refreshTasks / refreshAll 发起时，丢弃本次过期结果。
-    if (seq !== tasksSeqRef.current || allSeq !== refreshSeqRef.current) return
-    setData((previous) => ({ ...previous, tasks, assets, activities }))
+    const current = () => seq === tasksSeqRef.current && allSeq === refreshSeqRef.current
+    try {
+      if (activeIds) {
+        const tasks = await services.tasks.listByIds(activeIds)
+        if (!current()) return
+        const terminal = tasks.filter((task) => !isTaskActive(task))
+        const [assetResults, activitiesResult] = await Promise.all([
+          Promise.allSettled(terminal.flatMap(({ assetId }) => assetId ? [services.assets.get(assetId)] : [])),
+          terminal.length ? services.activities.list().catch(() => undefined) : undefined,
+        ])
+        if (!current()) return
+        const changed = new Map(tasks.map((task) => [task.id, task]))
+        const requested = new Set(activeIds)
+        const assets = assetResults.flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : [])
+        setData((previous) => {
+          const newAssetIds = new Set(assets.map((asset) => asset.id))
+          return {
+            ...previous,
+            tasks: previous.tasks
+              .filter((task) => !requested.has(task.id) || changed.has(task.id))
+              .map((task) => changed.get(task.id) ?? task),
+            assets: assets.length ? [...assets, ...previous.assets.filter((asset) => !newAssetIds.has(asset.id))] : previous.assets,
+            activities: activitiesResult ?? previous.activities,
+          }
+        })
+        failedTaskRefreshes.current = 0
+        setTaskRefreshError(null)
+        return
+      }
+      if (settings.apiMode === 'mock') await services.tasks.sync()
+      const [tasks, assets, activities] = await Promise.allSettled([
+        services.tasks.list(),
+        services.assets.list(),
+        services.activities.list(),
+      ])
+      if (!current()) return
+      if (tasks.status === 'rejected') throw tasks.reason
+      failedTaskRefreshes.current = 0
+      setTaskRefreshError(null)
+      setData((previous) => ({
+        ...previous,
+        tasks: tasks.value,
+        assets: assets.status === 'fulfilled' ? assets.value : previous.assets,
+        activities: activities.status === 'fulfilled' ? activities.value : previous.activities,
+      }))
+    } catch (cause) {
+      if (!current()) return
+      failedTaskRefreshes.current += 1
+      if (failedTaskRefreshes.current >= 2) {
+        setTaskRefreshError(cause instanceof Error ? cause.message : '无法读取最新任务状态')
+      }
+      throw cause
+    }
   }, [services, settings.apiMode])
+
+  const applyTask = useCallback((task: SceneTask) => {
+    tasksSeqRef.current += 1
+    failedTaskRefreshes.current = 0
+    setTaskRefreshError(null)
+    setData((previous) => ({
+      ...previous,
+      tasks: previous.tasks.map((item) => item.id === task.id ? task : item),
+    }))
+  }, [])
+
+  const removeScript = useCallback((id: string) => {
+    refreshSeqRef.current += 1
+    tasksSeqRef.current += 1
+    setData((previous) => ({
+      ...previous,
+      scripts: previous.scripts.filter((script) => script.id !== id),
+      tasks: previous.tasks.map((task) => task.scriptId === id ? { ...task, scriptId: undefined } : task),
+      assets: previous.assets.map((asset) => asset.scriptId === id ? { ...asset, scriptId: undefined } : asset),
+    }))
+  }, [])
 
   useEffect(() => {
     void refreshAll()
   }, [refreshAll, authStatus])
 
-  const hasActiveTasks = data.tasks.some((task) =>
-    ['pending', 'queued', 'generating'].includes(task.status),
-  )
+  const activeTaskKey = data.tasks.filter(isTaskActive).map((task) => task.id).sort().join(',')
 
   useEffect(() => {
-    if (!hasActiveTasks) return
+    if (!activeTaskKey || (settings.apiMode === 'live' && authStatus !== 'authenticated')) return
+    const activeIds = activeTaskKey.split(',')
     let cancelled = false
+    let polling = false
     let timer = 0
     // 失败时指数退避（1.6s → 3.2s → 6.4s 封顶），成功后回到基础间隔；
     // 页面切到后台时暂停轮询，回到前台立即恢复。
@@ -150,19 +226,22 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
     // 串行轮询：上一轮请求结束后再排下一轮，避免在途请求堆积。
     const tick = async () => {
-      if (cancelled || document.hidden) return
+      if (cancelled || document.hidden || polling) return
+      polling = true
       try {
-        await refreshTasks()
+        await refreshTasks(activeIds)
         delay = BASE_DELAY_MS
       } catch {
-        // 轮询失败保持静默，按退避间隔重试，不打断工作区。
+        // 获取最新状态失败，按退避间隔继续刷新。
         delay = Math.min(delay * 2, MAX_DELAY_MS)
+      } finally {
+        polling = false
       }
       if (!cancelled && !document.hidden) schedule(delay)
     }
     const onVisibilityChange = () => {
       window.clearTimeout(timer)
-      if (!cancelled && !document.hidden) schedule(delay)
+      if (!cancelled && !document.hidden && !polling) schedule(delay)
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
     if (!document.hidden) schedule(BASE_DELAY_MS)
@@ -171,7 +250,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [hasActiveTasks, refreshTasks])
+  }, [activeTaskKey, refreshTasks, settings.apiMode, authStatus])
 
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -205,8 +284,11 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       loading,
       initialized,
       error,
+      taskRefreshError,
       refreshAll,
       refreshTasks,
+      applyTask,
+      removeScript,
       updateSettings,
       resetDemoData,
     }),
@@ -217,8 +299,11 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       loading,
       initialized,
       error,
+      taskRefreshError,
       refreshAll,
       refreshTasks,
+      applyTask,
+      removeScript,
       updateSettings,
       resetDemoData,
     ],

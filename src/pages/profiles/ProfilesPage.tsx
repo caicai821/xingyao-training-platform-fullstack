@@ -13,11 +13,12 @@ import {
 } from '@/components/ui'
 import { ProfileStatusBadge } from '@/components/domain/StatusBadges'
 import { RadarChart } from '@/components/charts'
-import { fusionRadarData } from '@/lib/fusion'
+import { currentProfileFusion, fusionRadarData } from '@/lib/fusion'
 import {
   assessmentAverage,
   latestAssessmentFor,
   latestProfileFor,
+  profileSummaryText,
   radarData,
 } from '@/lib/selectors'
 import { formatDate } from '@/lib/utils'
@@ -130,14 +131,14 @@ export default function ProfilesPage() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map(({ learner, assessment, profile }) => {
-            const radarPoints = profile?.fusionSnapshot
-              ? fusionRadarData(profile.fusionSnapshot)
+            const fusion = currentProfileFusion(profile)
+            const radarPoints = fusion
+              ? fusionRadarData(fusion)
               : assessment
                 ? radarData(assessment.scores)
                 : []
-            const overall = profile?.fusionSnapshot
-              ? profile.fusionSnapshot.dimensions.reduce((sum, item) => sum + item.score, 0) /
-                Math.max(1, profile.fusionSnapshot.dimensions.length)
+            const overall = fusion
+              ? fusion.overallScore
               : assessment
                 ? assessmentAverage(assessment)
                 : null
@@ -165,12 +166,12 @@ export default function ProfilesPage() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-caption font-medium text-ink-500">十二维能力画像</span>
                   <span className="flex items-center gap-1.5">
-                    {!profile?.fusionSnapshot && assessment && (
+                    {!fusion && assessment && (
                       <span className="rounded-full bg-ink-100 px-1.5 py-0.5 text-[0.625rem] text-ink-500">
                         旧版 8 维
                       </span>
                     )}
-                    {overall !== null && (
+                    {overall !== null && overall > 0 && (
                       <span className="tnum text-caption text-ink-400">
                         综合 {overall.toFixed(1)}
                       </span>
@@ -178,7 +179,7 @@ export default function ProfilesPage() {
                   </span>
                 </div>
                 {radarPoints.length ? (
-                  <RadarChart data={radarPoints} compact maxWidth={240} />
+                  <RadarChart data={radarPoints} connectMissingAsZero compact maxWidth={240} />
                 ) : (
                   <div className="flex h-[150px] flex-col items-center justify-center gap-1 text-caption text-ink-300">
                     <Sparkles className="size-4" />
@@ -189,7 +190,7 @@ export default function ProfilesPage() {
 
               <div className="mt-3 min-h-[64px]">
                 {profile ? (
-                  <p className="line-clamp-2-safe text-xs leading-6 text-ink-500">{profile.summary}</p>
+                  <p className="line-clamp-2-safe whitespace-pre-line break-words text-xs leading-6 text-ink-500">{profileSummaryText(profile)}</p>
                 ) : assessment ? (
                   <p className="text-xs leading-6 text-ink-400">
                     已有 {formatDate(assessment.createdAt)} 的参考评分，尚未生成画像分析。

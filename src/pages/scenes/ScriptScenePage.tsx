@@ -39,7 +39,7 @@ import {
   SCENE_TYPES,
 } from '@/lib/constants'
 import { inVocab, profileDerived, unique } from '@/lib/profileDerived'
-import { latestProfileFor } from '@/lib/selectors'
+import { isSceneOnlyScript, latestProfileFor } from '@/lib/selectors'
 import { cn, formatDate } from '@/lib/utils'
 import type {
   AbilityProfile,
@@ -51,7 +51,6 @@ import type {
 interface ScriptSceneForm {
   sceneName: string
   scenePurpose: string
-  prompt: string
   sceneType: string
   complexity: SceneComplexity
   visualStyle: string[]
@@ -71,7 +70,6 @@ function buildForm(
     return {
       sceneName: '',
       scenePurpose: '',
-      prompt: '',
       sceneType: '幼儿园教室',
       complexity: '适中',
       visualStyle: [],
@@ -82,27 +80,14 @@ function buildForm(
     }
   }
   const derived = profileDerived(profile)
-  const promptLines = [
-    `根据训练脚本“${script.name}”构建${script.sceneConfig.sceneType}场景。`,
-    `训练主题：${script.sceneConfig.theme}`,
-    `情境说明：${script.scenarioSummary}`,
-    `关键环境元素：${script.environmentElements.join('、')}`,
-    derived
-      ? `画像依据：${derived.fusionId}，重点关注${derived.focusLabels.join('、')}。`
-      : '',
-    script.sceneConfig.avoidElements.length
-      ? `需要避免：${script.sceneConfig.avoidElements.join('、')}`
-      : '',
-  ]
   return {
     sceneName: `${script.name} · 3D 场景`,
     scenePurpose: goalTitle || script.sceneConfig.theme,
-    prompt: promptLines.filter(Boolean).join('\n'),
     sceneType: script.sceneConfig.sceneType,
     complexity: script.sceneConfig.complexity,
     visualStyle: derived?.visualStyle ?? ['自然柔和'],
     sensoryPrefs: inVocab(
-      unique([...script.sceneConfig.environmentPrefs, ...(derived?.sensoryPrefs ?? [])]),
+      unique([...(script.sceneConfig.environmentPrefs ?? []), ...(derived?.sensoryPrefs ?? [])]),
       'sensoryPrefs',
     ),
     keyElements: inVocab(
@@ -110,7 +95,7 @@ function buildForm(
       'keyElements',
     ),
     avoidElements: inVocab(
-      unique([...script.sceneConfig.avoidElements, ...(derived?.avoidElements ?? [])]),
+      unique([...(script.sceneConfig.avoidElements ?? []), ...(derived?.avoidElements ?? [])]),
       'avoidElements',
     ),
     characters: '保留脚本中的教师与学员角色，位置与环境保持自然、简洁。',
@@ -139,7 +124,7 @@ export default function ScriptScenePage() {
   )
 
   useEffect(() => {
-    if (script) {
+    if (script && !isSceneOnlyScript(script)) {
       setForm(buildForm(script, goal?.title, profile))
       setErrors({})
     }
@@ -175,7 +160,7 @@ export default function ScriptScenePage() {
       <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
         <PageHeader
           title="从训练脚本创建场景"
-          description="选择一份已确认的训练脚本，系统会自动带入训练目标、情境说明与关联学员信息。"
+          description="选择一份可用于生成 3D 场景的训练脚本。"
           breadcrumbs={[
             { label: '3D 场景生成', to: '/scenes' },
             { label: '从训练脚本创建' },
@@ -207,7 +192,7 @@ export default function ScriptScenePage() {
               description={
                 query
                   ? '尝试调整搜索关键词。'
-                  : '请先生成并确认训练脚本，再从脚本创建对应 3D 场景。'
+                  : '请先生成训练脚本，再创建对应的 3D 场景。'
               }
               action={
                 <Link to="/scripts/new">
@@ -322,10 +307,11 @@ export default function ScriptScenePage() {
     )
   }
 
-  const validate = (forSubmit: boolean) => {
+  if (isSceneOnlyScript(script)) return <PromptScriptScene key={script.id} script={script} />
+
+  const validate = () => {
     const nextErrors: Record<string, string> = {}
     if (!form.sceneName.trim()) nextErrors.sceneName = '请填写场景名称'
-    if (forSubmit && !form.prompt.trim()) nextErrors.prompt = '请填写场景描述'
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length) {
       toast({ tone: 'error', title: '请检查场景信息' })
@@ -335,14 +321,13 @@ export default function ScriptScenePage() {
   }
 
   const saveTask = async (submit: boolean) => {
-    if (!validate(submit)) return
+    if (!validate()) return
     setBusy(submit ? 'submit' : 'draft')
     try {
       const payload: SceneGenerationInput = {
         sourceType: 'script',
         sceneName: form.sceneName.trim(),
         scenePurpose: form.scenePurpose.trim(),
-        prompt: form.prompt.trim(),
         learnerId: script.learnerId,
         trainingGoalId: script.goalId,
         scriptId: script.id,
@@ -483,14 +468,6 @@ export default function ScriptScenePage() {
                   />
                 </Field>
               </div>
-              <Field label="场景文字描述" required error={errors.prompt}>
-                <Textarea
-                  value={form.prompt}
-                  onChange={(event) => update('prompt', event.target.value)}
-                  className="min-h-[150px]"
-                  maxLength={1400}
-                />
-              </Field>
             </div>
           </SectionCard>
 
@@ -661,6 +638,68 @@ export default function ScriptScenePage() {
             </div>
           </Card>
         </div>
+      </div>
+    </div>
+  )
+}
+
+function PromptScriptScene({ script }: { script: TrainingScript }) {
+  const { services, refreshAll, learners } = useAppData()
+  const { toast } = useToast()
+  const navigate = useNavigate()
+  const [sceneName, setSceneName] = useState(() => `${script.name} · 3D 场景`)
+  const [pending, setPending] = useState(false)
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending || !sceneName.trim()) return
+    setPending(true)
+    try {
+      const task = await services.tasks.create(
+        { sourceType: 'script', scriptId: script.id, sceneName: sceneName.trim() },
+        { submit: true },
+      )
+      await refreshAll(true)
+      navigate(`/scenes/tasks/${task.id}`)
+    } catch (error) {
+      toast({ tone: 'error', title: '场景任务提交失败', description: errorMessage(error) })
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="w-full space-y-5">
+      <PageHeader
+        title="从训练脚本生成 3D 场景"
+        breadcrumbs={[{ label: '训练脚本', to: '/scripts' }, { label: script.code, to: `/scripts/${script.id}` }, { label: '生成场景' }]}
+      />
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+        <SectionCard title="场景信息">
+          <form onSubmit={submit} className="space-y-4">
+            <Field label="场景名称" required>
+              <Input value={sceneName} disabled={pending} onChange={(event) => setSceneName(event.target.value)} maxLength={200} />
+            </Field>
+            <div className="flex justify-end">
+              <Button type="submit" icon={<Send />} loading={pending} disabled={pending || !sceneName.trim()}>
+                生成 3D 场景
+              </Button>
+            </div>
+          </form>
+        </SectionCard>
+        <SectionCard title="关联训练脚本" icon={<FileText />}>
+          <Link className="text-body font-medium text-brand-700 hover:underline" to={`/scripts/${script.id}`}>{script.name}</Link>
+          <dl className="mt-4 grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
+            <div>
+              <dt className="text-caption text-ink-500">学员</dt>
+              <dd className="mt-1 text-body text-ink-800">{learners.find((learner) => learner.id === script.learnerId)?.name ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-caption text-ink-500">生成方式</dt>
+              <dd className="mt-1 text-body text-ink-800">{script.source === 'profile' ? '按能力画像生成' : '按训练目标生成'}</dd>
+            </div>
+          </dl>
+        </SectionCard>
       </div>
     </div>
   )

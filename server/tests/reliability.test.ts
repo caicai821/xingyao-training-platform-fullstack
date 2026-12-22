@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify'
 import type { PrismaClient } from '@prisma/client'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createProviders } from '../src/providers/index.js'
-import { runTaskTick } from '../src/services/taskRunner.js'
+import { createRetryTracker, runTaskTick } from '../src/services/taskRunner.js'
+import { refreshProfileFromFusion } from '../src/services/profilePipeline.js'
+import { questionnaireRating } from '../src/config/profileBasis.js'
 import { createEvidence } from '../src/services/evidence.js'
 import { fuseScores, fusionConfigHash } from '../src/services/fusion.js'
 import { providerError } from '../src/utils/errors.js'
@@ -74,6 +76,44 @@ function sampleMultipart(learnerId: string): { payload: Buffer; contentType: str
 }
 
 describe('task lifecycle reliability', () => {
+  it('草稿提交校验必填项，批量查询包含已结束的指定任务', async () => {
+    const headers = authHeaders(cookie)
+    for (const sourceType of ['text', 'image']) {
+      const draft = await app.inject({
+        method: 'POST', url: '/api/v1/scene-tasks', headers,
+        payload: { sourceType, sceneName: '未填完整', sceneConfig: { sceneType: '其他自定义' } },
+      })
+      expect(draft.statusCode).toBe(201)
+      const id = draft.json().data.id
+      const submitted = await app.inject({ method: 'POST', url: `/api/v1/scene-tasks/${id}/submit`, headers })
+      expect(submitted.statusCode).toBe(400)
+      expect((await prisma.sceneTask.findUniqueOrThrow({ where: { id } })).status).toBe('DRAFT')
+    }
+    const first = await createSubmittedTask(app, cookie)
+    const second = await createSubmittedTask(app, cookie)
+    await prisma.sceneTask.update({ where: { id: second }, data: { status: 'SUCCEEDED' } })
+    const result = await app.inject({ url: `/api/v1/scene-tasks?ids=${second}&pageSize=50`, headers })
+    expect(result.statusCode).toBe(200)
+    expect(result.json().data).toMatchObject([{ id: second, status: 'succeeded' }])
+    expect(result.body).not.toContain(first)
+  })
+
+  it('前 20 个待提交任务退避时仍处理后续可执行任务', async () => {
+    const retry = createRetryTracker(30_000)
+    const deferred = Array.from({ length: 20 }, (_, i) => ({
+      id: `deferred-${i}`, code: `TEST-${i}`, sourceType: 'TEXT' as const, sceneName: '退避',
+      prompt: '任务描述', sceneConfig: {}, status: 'PENDING' as const, attempts: 1,
+      submittedAt: new Date(Date.now() - 5000), providerMode: 'mock',
+    }))
+    await prisma.sceneTask.createMany({ data: deferred })
+    deferred.forEach(({ id }) => retry.recordFailure(id))
+    const next = await createSubmittedTask(app, cookie)
+    const providers = createProviders(config)
+    const submit = vi.spyOn(providers.scene, 'submit')
+    await runTaskTick(prisma, config, providers, silentLogger, retry)
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ taskId: next }))
+  })
   let prisma: PrismaClient
   let app: FastifyInstance
   let config: Awaited<ReturnType<typeof createApp>>['config']
@@ -138,11 +178,119 @@ describe('task lifecycle reliability', () => {
 
     const task = await prisma.sceneTask.findUniqueOrThrow({ where: { id: taskId } })
     expect(task.status).toBe('GENERATING')
-    expect(task.errorCode).toBeNull()
+    expect(task.errorCode).toBe('PROVIDER_ERROR')
+    const response = await app.inject({
+      method: 'GET', url: `/api/v1/scene-tasks/${taskId}`, headers: authHeaders(cookie),
+    })
+    expect(response.json().data.notice.message).toContain('自动重试')
+    expect(response.json().data.error).toBeUndefined()
+  })
+
+  it('shows a submission error and ends a task that never gets a provider job', async () => {
+    const taskId = await createSubmittedTask(app, cookie)
+    const unavailable = createProviders(config)
+    unavailable.scene.submit = async () => { throw providerError('测试生成服务', 'offline') }
+    await runTaskTick(prisma, config, unavailable, silentLogger)
+
+    const request = { method: 'GET' as const, url: `/api/v1/scene-tasks/${taskId}`, headers: authHeaders(cookie) }
+    const pending = (await app.inject(request)).json().data
+    expect(pending).toMatchObject({ status: 'pending', progress: 0, notice: { code: 'PROVIDER_ERROR' } })
+
+    await prisma.sceneTask.update({ where: { id: taskId }, data: { submittedAt: new Date(Date.now() - 61_000) } })
+    await runTaskTick(prisma, config, unavailable, silentLogger)
+
+    const failed = (await app.inject(request)).json().data
+    expect(failed).toMatchObject({ status: 'failed', error: { code: 'TASK_TIMEOUT' } })
+    expect(failed.error.message).toContain('提交超时')
+    expect(failed.error.message).toContain('暂时不可用')
+    expect(failed.notice).toBeUndefined()
+  })
+
+  it('does not save a result returned after cancellation or apply it to the next attempt', async () => {
+    const taskId = await createSubmittedTask(app, cookie)
+    await prisma.sceneTask.update({
+      where: { id: taskId },
+      data: { status: 'GENERATING', progress: 50, providerJobId: 'job-cancel' },
+    })
+    const racing = createProviders(config)
+    const request = (action: string) => ({
+      method: 'POST' as const, url: `/api/v1/scene-tasks/${taskId}/${action}`, headers: authHeaders(cookie),
+    })
+    racing.scene.poll = async () => {
+      const cancelled = await app.inject(request('cancel'))
+      expect(cancelled.statusCode).toBe(200)
+      expect(cancelled.json().data.status).toBe('cancelled')
+      const retried = await app.inject(request('retry'))
+      expect(retried.statusCode).toBe(200)
+      return { status: 'succeeded', progress: 100 }
+    }
+    await runTaskTick(prisma, config, racing, silentLogger)
+    expect(await prisma.sceneAsset.count({ where: { taskId } })).toBe(0)
+    expect(await prisma.sceneTask.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({
+      status: 'PENDING', attempts: 2, progress: 0,
+    })
+  })
+
+  it('shows when provider cancellation could not be confirmed', async () => {
+    const taskId = await createSubmittedTask(app, cookie)
+    await prisma.sceneTask.update({ where: { id: taskId }, data: { providerMode: 'real' } })
+    const remote = createProviders(config)
+    remote.scene = {
+      ...remote.scene,
+      mode: 'real',
+      cancel: async (input) => {
+        expect(input).toEqual({ taskId, attempt: 1 })
+        return { stopped: false }
+      },
+    }
+    const cancelled = await app.inject({
+      method: 'POST', url: `/api/v1/scene-tasks/${taskId}/cancel`, headers: authHeaders(cookie),
+    })
+    expect(cancelled.json().data).toMatchObject({ status: 'cancelled', notice: { code: 'CANCEL_PENDING' } })
+    await runTaskTick(prisma, config, remote, silentLogger)
+    const updated = await app.inject({
+      method: 'GET', url: `/api/v1/scene-tasks/${taskId}`, headers: authHeaders(cookie),
+    })
+    expect(updated.json().data).toMatchObject({ status: 'cancelled', notice: { code: 'CANCEL_UNCONFIRMED' } })
   })
 })
 
 describe('evidence privacy and idempotency', () => {
+  it('并发提交同一问卷只保存一组证据和一条问卷修订', async () => {
+    const learnerId = await createLearner(app, cookie)
+    const request = {
+      method: 'POST' as const, url: `/api/v1/learners/${learnerId}/questionnaire-results`,
+      headers: authHeaders(cookie),
+      payload: {
+        resultId: 'same-form', mode: 'quick', totalPercent: 50,
+        dimensions: [{ key: 'communication', percent: 50, rating: questionnaireRating(50) }],
+      },
+    }
+    const results = await Promise.all([app.inject(request), app.inject(request)])
+    expect(results.map((result) => result.statusCode)).toEqual([201, 201])
+    expect(results.map((result) => result.json().data.applied).sort()).toEqual([false, true])
+    expect(await prisma.abilityEvidence.count({ where: { learnerId, source: 'questionnaire' } })).toBe(1)
+    expect(await prisma.abilityProfileRevision.count({ where: { profile: { learnerId }, action: 'questionnaire' } })).toBe(1)
+  })
+
+  it('初次并发融合更新同一份画像，保留修订顺序', async () => {
+    const learnerId = await createLearner(app, cookie)
+    const evidence = await prisma.abilityEvidence.create({ data: {
+      learnerId, source: 'questionnaire', dimensionKey: 'communication',
+      generatedBy: 'api', score: questionnaireRating(50), confidence: 0.7,
+      features: { resultId: 'profile-race', mode: 'quick', percent: 50 },
+    } })
+    const checks = await Promise.all(Array.from({ length: 4 }, () => refreshProfileFromFusion(prisma, learnerId, {})))
+    expect(new Set(checks.map(({ id }) => id)).size).toBe(1)
+    const latest = await prisma.abilityProfile.findUniqueOrThrow({ where: { id: checks[0].id } })
+    expect(latest.fusionSnapshot).toMatchObject({
+      dimensions: expect.arrayContaining([expect.objectContaining({ key: 'communication', evidenceRefs: [evidence.id] })]),
+    })
+    const revisions = await prisma.abilityProfileRevision.findMany({
+      where: { profile: { learnerId } }, orderBy: { revision: 'asc' },
+    })
+    expect(revisions.map(({ revision }) => revision)).toEqual([1, 2, 3, 4])
+  })
   let prisma: PrismaClient
   let app: FastifyInstance
   let config: Awaited<ReturnType<typeof createApp>>['config']
@@ -296,7 +444,7 @@ describe('fusion decay configuration', () => {
     const rows = [
       {
         source: 'handwriting' as const,
-        dimensionKey: 'motorCoordination' as const,
+        dimensionKey: 'cognition' as const,
         score: 5,
         confidence: 0.9,
         createdAt: old,
@@ -304,7 +452,7 @@ describe('fusion decay configuration', () => {
       },
       {
         source: 'motion' as const,
-        dimensionKey: 'motorCoordination' as const,
+        dimensionKey: 'cognition' as const,
         score: 1,
         confidence: 0.9,
         createdAt: new Date(),
@@ -313,8 +461,8 @@ describe('fusion decay configuration', () => {
     ]
     const fast = fuseScores({}, rows, { tauDays: 1 })
     const slow = fuseScores({}, rows, { tauDays: 90 })
-    const fastScore = fast.dimensions.find((d) => d.key === 'motorCoordination')!.score
-    const slowScore = slow.dimensions.find((d) => d.key === 'motorCoordination')!.score
+    const fastScore = fast.dimensions.find((d) => d.key === 'cognition')!.score
+    const slowScore = slow.dimensions.find((d) => d.key === 'cognition')!.score
     expect(fastScore).toBeLessThan(slowScore)
     expect(fusionConfigHash(1)).not.toBe(fusionConfigHash(90))
   })

@@ -95,10 +95,10 @@ async function main() {
         tx.learner.createMany({ data: data.learners, skipDuplicates: true }),
       )
       await insert('assessments', data.assessments.length, () =>
-        tx.abilityAssessment.createMany({ data: data.assessments, skipDuplicates: true }),
+        tx.abilityAssessment.createMany({ data: data.assessments.map((item) => ({ ...item, isDemo: true })), skipDuplicates: true }),
       )
       await insert('profiles', data.profiles.length, () =>
-        tx.abilityProfile.createMany({ data: data.profiles, skipDuplicates: true }),
+        tx.abilityProfile.createMany({ data: data.profiles.map((item) => ({ ...item, generatedBy: 'seed', isDemo: true })), skipDuplicates: true }),
       )
       await insert('revisions', data.revisions.length, () =>
         tx.abilityProfileRevision.createMany({ data: data.revisions, skipDuplicates: true }),

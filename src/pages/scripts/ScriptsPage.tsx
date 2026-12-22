@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { FileText, Plus } from 'lucide-react'
+import { FileText, Plus, Trash2 } from 'lucide-react'
 import { useAppData, useGoalMap, useLearnerMap } from '@/context/AppDataContext'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
@@ -8,6 +8,7 @@ import {
   Card,
   DataTable,
   EmptyState,
+  IconButton,
   Pagination,
   SearchInput,
   Select,
@@ -19,9 +20,11 @@ import {
 } from '@/components/ui'
 import { Badge } from '@/components/ui/feedback'
 import { ScriptStatusBadge } from '@/components/domain/StatusBadges'
+import { DeleteTrainingScriptDialog } from '@/components/domain/DeleteTrainingScriptDialog'
 import { SCRIPT_STATUS_LABELS } from '@/lib/constants'
-import { relativeTime } from '@/lib/utils'
-import type { ScriptStatus } from '@/types'
+import { formatDate, relativeTime } from '@/lib/utils'
+import { isSceneOnlyScript } from '@/lib/selectors'
+import type { ScriptStatus, TrainingScript } from '@/types'
 
 const PAGE_SIZE = 8
 
@@ -32,6 +35,7 @@ export default function ScriptsPage() {
   const [learnerFilter, setLearnerFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState<'all' | ScriptStatus>('all')
   const [page, setPage] = useState(1)
+  const [scriptToDelete, setScriptToDelete] = useState<TrainingScript | null>(null)
 
   const learnerMap = useLearnerMap()
   const goalMap = useGoalMap()
@@ -52,7 +56,8 @@ export default function ScriptsPage() {
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
   }, [learnerFilter, query, scripts, statusFilter])
 
-  const paged = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+  const visiblePage = Math.min(page, Math.max(1, Math.ceil(rows.length / PAGE_SIZE)))
+  const paged = rows.slice((visiblePage - 1) * PAGE_SIZE, visiblePage * PAGE_SIZE)
 
   const counts = {
     total: scripts.length,
@@ -67,7 +72,7 @@ export default function ScriptsPage() {
     <div className="animate-fade-up">
       <PageHeader
         title="训练脚本"
-        description="结合学员能力画像与训练目标，生成结构化、可编辑、可确认的训练脚本，并转换为场景生成输入。"
+        description="根据近一个月的能力画像或训练目标生成脚本，用于创建 3D 场景。"
         actions={
           <Link to="/scripts/new">
             <Button icon={<Plus />}>生成训练脚本</Button>
@@ -78,7 +83,7 @@ export default function ScriptsPage() {
       <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
           { label: '全部脚本', value: counts.total, hint: '含草稿与历史版本脚本' },
-          { label: '已确认', value: counts.confirmed, hint: '可创建关联 3D 场景' },
+          { label: '可生成场景', value: counts.confirmed, hint: '可创建关联 3D 场景' },
           { label: '待确认', value: counts.generated, hint: '需要检查脚本内容' },
           { label: '草稿', value: counts.draft, hint: '尚未完成的脚本' },
         ].map((item) => (
@@ -146,7 +151,7 @@ export default function ScriptsPage() {
             title="没有符合条件的训练脚本"
             description={
               scripts.length === 0
-                ? '通过四步向导选择学员、设置目标与情境，生成第一份结构化训练脚本。'
+                ? '选择学员和生成方式，开始生成训练脚本。'
                 : '尝试调整搜索关键词或筛选条件。'
             }
             action={
@@ -174,17 +179,17 @@ export default function ScriptsPage() {
               <THead>
                 <TH className="w-[320px]">脚本名称</TH>
                 <TH>关联学员</TH>
-                <TH className="w-[220px]">训练目标</TH>
+                <TH className="w-[220px]">生成来源</TH>
                 <TH>版本</TH>
                 <TH>状态</TH>
                 <TH>关联场景</TH>
-                <TH>更新时间</TH>
+                <TH>时间</TH>
                 <TH className="w-[130px] text-right">操作</TH>
               </THead>
               <TBody>
                 {paged.map((script) => {
                   const learner = learnerMap.get(script.learnerId)
-                  const goal = goalMap.get(script.goalId)
+                  const goal = script.goalId ? goalMap.get(script.goalId) : undefined
                   const relatedTasks = tasks.filter((task) => task.scriptId === script.id)
                   return (
                     <TR key={script.id} onClick={() => navigate(`/scripts/${script.id}`)}>
@@ -198,7 +203,7 @@ export default function ScriptsPage() {
                               {script.name}
                             </p>
                             <p className="mt-0.5 text-[11px] text-ink-400">
-                              {script.code} · {script.steps.length} 个步骤
+                              {script.code}{!isSceneOnlyScript(script) && ` · ${script.steps.length} 个步骤`}
                             </p>
                           </div>
                         </div>
@@ -209,14 +214,19 @@ export default function ScriptsPage() {
                       </TD>
                       <TD>
                         <p className="max-w-[210px] truncate text-xs text-ink-600">
-                          {goal?.title ?? '—'}
+                          {script.source === 'profile' ? '能力画像' : goal?.title ?? '—'}
+                          {script.source === 'profile' && (
+                            <span className="mt-1 block text-[10px] text-ink-500">
+                              {formatDate(script.profileWindowStart)} 至 {formatDate(script.profileWindowEnd)}
+                            </span>
+                          )}
                         </p>
                       </TD>
                       <TD>
-                        <Badge tone="neutral">v{script.version}</Badge>
+                        {isSceneOnlyScript(script) ? <span className="text-ink-400">—</span> : <Badge tone="neutral">v{script.version}</Badge>}
                       </TD>
                       <TD>
-                        <ScriptStatusBadge status={script.status} />
+                        {isSceneOnlyScript(script) && script.status === 'confirmed' ? <Badge tone="success">可生成场景</Badge> : <ScriptStatusBadge status={script.status} />}
                       </TD>
                       <TD className="whitespace-nowrap">
                         {relatedTasks.length ? (
@@ -226,7 +236,7 @@ export default function ScriptsPage() {
                         )}
                       </TD>
                       <TD className="whitespace-nowrap">
-                        <span className="text-xs text-ink-400">{relativeTime(script.updatedAt)}</span>
+                        <span className="text-xs text-ink-400">{relativeTime(isSceneOnlyScript(script) ? script.createdAt : script.updatedAt)}</span>
                       </TD>
                       <TD>
                         <div
@@ -249,6 +259,9 @@ export default function ScriptsPage() {
                           >
                             查看
                           </Link>
+                          <IconButton label={`删除${script.name}`} onClick={() => setScriptToDelete(script)}>
+                            <Trash2 />
+                          </IconButton>
                         </div>
                       </TD>
                     </TR>
@@ -256,10 +269,11 @@ export default function ScriptsPage() {
                 })}
               </TBody>
             </DataTable>
-            <Pagination page={page} pageSize={PAGE_SIZE} total={rows.length} onChange={setPage} />
+            <Pagination page={visiblePage} pageSize={PAGE_SIZE} total={rows.length} onChange={setPage} />
           </>
         )}
       </Card>
+      <DeleteTrainingScriptDialog script={scriptToDelete} onClose={() => setScriptToDelete(null)} />
     </div>
   )
 }

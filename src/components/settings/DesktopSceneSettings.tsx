@@ -11,12 +11,7 @@ type TestState =
   | { status: 'ok'; message: string; detail?: string }
   | { status: 'fail'; message: string; detail?: string }
 
-/**
- * 桌面版的模型服务配置。
- *
- * 语言类能力（能力分析、训练脚本）目前由内置的演示实现产出，界面上会标注「演示数据」；
- * 3D 场景生成可以直连 GPU 服务器上的混元世界（HunyuanWorld-1.0）适配器。
- */
+/** 桌面版 3D 场景生成配置，可直连混元世界（HunyuanWorld-1.0）适配器。 */
 export function DesktopSceneSettings() {
   const bridge = typeof window !== 'undefined' ? window.xingyao : undefined
   const { toast } = useToast()
@@ -118,8 +113,8 @@ export function DesktopSceneSettings() {
 
   return (
     <SectionCard
-      title="模型服务（3D 场景生成）"
-      description="桌面版独有。3D 场景可以直连 GPU 服务器上的混元世界 HunyuanWorld-1.0。"
+      title="桌面端生成配置"
+      description="选择场景生成模式，配置混元世界（HunyuanWorld-1.0）适配器。"
       icon={<Boxes />}
       actions={
         <div className="flex items-center gap-2">
@@ -247,12 +242,6 @@ export function DesktopSceneSettings() {
               }
             />
           )}
-
-          <Alert
-            tone="info"
-            title="关于「能力分析」与「训练脚本生成」"
-            description="这两项当前由内置演示实现生成，界面上会标注「演示数据」，不参与真实评估决策。3D 场景生成已可对接服务器上的混元世界模型。"
-          />
 
           <Alert
             tone="info"

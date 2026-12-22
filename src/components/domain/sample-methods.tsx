@@ -1,12 +1,12 @@
 import { Mic, PenLine, Video } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { FusionDimensionKey, ObservationKind } from '@/types'
+import type { FusionDimensionKey, MultimodalAssetKind } from '@/types'
 import type { SampleVisualKind } from './SampleMethodVisual'
 
 export type SampleSlug = 'handwriting' | 'speech' | 'motion'
 
 export interface SampleMethodDefinition {
-  key: ObservationKind
+  key: MultimodalAssetKind
   slug: SampleSlug
   label: string
   description: string
@@ -22,20 +22,49 @@ export interface SampleMethodDefinition {
 
 export const SAMPLE_MAX_MB = 20
 
+/** 联合样本至少需要 2 种模态，最多 3 种。 */
+export const MULTIMODAL_MIN_ASSETS = 2
+
+export const MULTIMODAL_METHOD: {
+  slug: 'multimodal'
+  label: string
+  description: string
+  assetHint: string
+  dimensions: FusionDimensionKey[]
+} = {
+  slug: 'multimodal',
+  label: '多模态联合样本',
+  description:
+    '手写、语音与动作任选 2–3 种，一次授权、一次提交；各模态分别识别后进行跨模态一致性融合。',
+  assetHint: '手写图片 + 语音片段 + 动作视频，至少选择 2 种',
+  dimensions: [
+    'communication',
+    'social',
+    'attention',
+    'emotion',
+    'cognition',
+    'learning',
+    'motorCoordination',
+    'sensoryPerception',
+    'executiveFunction',
+    'peerPlay',
+  ],
+}
+
 /** 三种媒体样本入口共用一套定义，列表页与独立采集页保持同一份文案和规则。 */
 export const SAMPLE_METHODS: SampleMethodDefinition[] = [
   {
     key: 'handwriting_image',
     slug: 'handwriting',
     label: '手写样本',
-    description: '上传书写图片，识别运笔与书写表现。',
+    description: '上传书写图片，记录页面内容与作答表现。',
     accept: 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp',
     visual: 'handwriting',
     icon: PenLine,
-    dimensions: ['motorCoordination', 'cognition', 'attention'],
+    dimensions: ['cognition', 'learning', 'communication'],
     fileHint: '图片 · JPG / PNG / WEBP',
-    captureFocus: '识别运笔轨迹、字距与书写稳定性。',
-    uploadHint: '选择或拖入手写页照片，画面需完整、清晰。',
+    captureFocus: '核对题面或范例与实际作答，给出评分和依据。',
+    uploadHint: '选择或拖入手写页照片，尽量拍清题面或范例和学员作答。',
     tips: [
       '正对纸张拍摄或扫描，保持光线均匀',
       '完整页面入镜，避免手指或阴影遮挡',
@@ -48,12 +77,13 @@ export const SAMPLE_METHODS: SampleMethodDefinition[] = [
     slug: 'speech',
     label: '语音样本',
     description: '上传语音片段，识别表达与沟通表现。',
-    accept: 'audio/*',
+    // 与服务端魔数白名单保持一致：wav / mp3 / m4a(mp4) / webm
+    accept: 'audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/webm,.mp3,.wav,.m4a,.mp4,.webm',
     visual: 'speech',
     icon: Mic,
     dimensions: ['communication', 'social', 'emotion'],
     fileHint: '音频 · MP3 / WAV / M4A',
-    captureFocus: '识别语调、停顿与表达连贯性。',
+    captureFocus: '根据语音转写中的原话评分，列出对应的表达或互动证据。',
     uploadHint: '选择或拖入语音片段，建议单人说话、背景安静。',
     tips: [
       '单人说话，环境安静，无明显背景音',
@@ -66,7 +96,8 @@ export const SAMPLE_METHODS: SampleMethodDefinition[] = [
     slug: 'motion',
     label: '动作样本',
     description: '上传活动视频，识别动作与协调表现。',
-    accept: 'video/*',
+    // 与服务端魔数白名单保持一致：mp4 / mov(mp4 容器) / webm
+    accept: 'video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov',
     visual: 'motion',
     icon: Video,
     dimensions: ['motorCoordination', 'sensoryPerception', 'attention'],

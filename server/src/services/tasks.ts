@@ -5,11 +5,12 @@ import {
   type PrismaClient,
 } from '@prisma/client'
 import { isProviderConfigured, type AppConfig } from '../config/env.js'
-import type { SceneTaskCreateInput } from '../schemas/index.js'
+import { sceneConfigSchema, type SceneTaskCreateInput } from '../schemas/index.js'
 import {
   AppError,
   badRequest,
   conflict,
+  forbidden,
   invalidTransition,
   notFound,
   providerNotConfigured,
@@ -18,6 +19,8 @@ import { nextSequentialCode } from '../utils/codes.js'
 import { addActivity, requireLearner } from './activities.js'
 
 export type TaskWithAsset = Prisma.SceneTaskGetPayload<{ include: { asset: true } }>
+
+export const ACTIVE_SCENE_TASK_STATUSES: SceneTaskStatus[] = ['PENDING', 'QUEUED', 'GENERATING']
 
 const sourceMap = {
   text: SceneSourceType.TEXT,
@@ -30,15 +33,21 @@ export interface ResolvedTaskRelations {
   goalId: string | null
   scriptId: string | null
   images: { id: string; name: string; size: number; type: string }[]
+  prompt: string
+  verbatimPrompt: boolean
+  sceneConfig: NonNullable<SceneTaskCreateInput['sceneConfig']>
 }
 
 export async function resolveTaskRelations(
   prisma: PrismaClient,
   input: SceneTaskCreateInput,
+  actorId: string,
 ): Promise<ResolvedTaskRelations> {
   let learnerId = input.learnerId ?? null
   let goalId = input.trainingGoalId ?? null
   const scriptId = input.scriptId ?? null
+  let { prompt, sceneConfig } = input
+  let verbatimPrompt = false
 
   if (input.sourceType === 'script' && !scriptId) {
     throw badRequest('基于训练脚本创建场景时必须选择已确认的训练脚本')
@@ -62,6 +71,34 @@ export async function resolveTaskRelations(
       throw conflict('训练脚本与所选训练目标不匹配')
     }
     goalId = script.goalId
+
+    if (input.sourceType === 'script') {
+      const config = script.sceneConfig as Record<string, unknown> | null
+      if (script.source !== 'LEGACY') {
+        if (!script.scenePrompt?.trim()) throw conflict('训练脚本内容不可用，请重新生成')
+        if (input.imageReferences.length) throw badRequest('该训练脚本无需参考图片')
+        prompt = script.scenePrompt
+        verbatimPrompt = true
+        sceneConfig = sceneConfigSchema.parse({ sceneType: '其他自定义' })
+      } else if (!prompt) {
+        sceneConfig ??= sceneConfigSchema.parse({
+          sceneType: config?.sceneType || '其他自定义',
+          theme: config?.theme || undefined,
+          complexity: config?.complexity || '适中',
+          visualStyle: ['自然柔和'],
+          sensoryPrefs: config?.environmentPrefs ?? [],
+          keyElements: script.environmentElements,
+          avoidElements: config?.avoidElements ?? [],
+        })
+        prompt = [
+          `根据训练脚本“${script.name}”构建${sceneConfig.sceneType}场景。`,
+          sceneConfig.theme && `训练主题：${sceneConfig.theme}`,
+          script.scenarioSummary && `情境说明：${script.scenarioSummary}`,
+          script.environmentElements.length && `关键环境元素：${script.environmentElements.join('、')}`,
+          sceneConfig.avoidElements.length && `需要避免：${sceneConfig.avoidElements.join('、')}`,
+        ].filter(Boolean).join('\n')
+      }
+    }
   }
 
   if (learnerId) {
@@ -86,6 +123,20 @@ export async function resolveTaskRelations(
     if (files.length !== imageIds.length) {
       throw badRequest('引用的图片不存在或已被移除，请重新上传')
     }
+    for (const file of files) {
+      if (file.purpose !== 'SCENE_REFERENCE') {
+        throw badRequest('场景参考图必须通过图片上传通道提交')
+      }
+      if (file.uploadedById !== actorId) {
+        throw forbidden('只能引用当前账号上传的图片')
+      }
+      if (file.purgedAt) {
+        throw badRequest('引用的图片已被清理，请重新上传')
+      }
+      if (!file.mimeType.toLowerCase().startsWith('image/')) {
+        throw badRequest('场景参考图必须是图片文件')
+      }
+    }
     const order = new Map(imageIds.map((id, index) => [id, index]))
     images = files
       .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
@@ -97,21 +148,33 @@ export async function resolveTaskRelations(
       }))
   }
 
-  if (input.submit) {
-    if (input.sourceType === 'image' && images.length === 0) {
-      throw badRequest('提交图像场景任务前请先上传参考图片')
-    }
-    if (input.sourceType !== 'image' && !input.prompt) {
-      throw badRequest('提交场景任务前请填写场景描述')
-    }
-  }
+  if (input.submit) assertTaskInputs(sourceMap[input.sourceType], prompt, images)
 
-  return { learnerId, goalId, scriptId, images }
+  return {
+    learnerId,
+    goalId,
+    scriptId,
+    images,
+    prompt,
+    verbatimPrompt,
+    sceneConfig: sceneConfig ?? sceneConfigSchema.parse({ sceneType: '其他自定义' }),
+  }
 }
 
 export async function assertSceneProviderAvailable(config: AppConfig): Promise<void> {
   if (!isProviderConfigured(config.sceneProvider)) {
     throw providerNotConfigured('3D 场景生成服务')
+  }
+}
+
+function assertTaskInputs(sourceType: SceneSourceType, prompt: string, images: unknown) {
+  if (sourceType === 'IMAGE' && (!Array.isArray(images) || !images.some(
+    (image) => image && typeof image.id === 'string' && image.id.trim(),
+  ))) {
+    throw badRequest('提交图像场景任务前请先上传参考图片')
+  }
+  if (sourceType !== 'IMAGE' && !prompt.trim()) {
+    throw badRequest('提交场景任务前请填写场景描述')
   }
 }
 
@@ -121,7 +184,7 @@ export async function createTask(
   input: SceneTaskCreateInput,
   actorId: string,
 ) {
-  const relations = await resolveTaskRelations(prisma, input)
+  const relations = await resolveTaskRelations(prisma, input, actorId)
   if (input.submit) await assertSceneProviderAvailable(config)
 
   const providerMode = config.sceneProvider.mode
@@ -137,14 +200,15 @@ export async function createTask(
             sourceType: sourceMap[input.sourceType],
             sceneName: input.sceneName,
             scenePurpose: input.scenePurpose,
-            prompt: input.prompt,
+            prompt: relations.prompt,
+            verbatimPrompt: relations.verbatimPrompt,
             learnerId: relations.learnerId,
             trainingGoalId: relations.goalId,
             scriptId: relations.scriptId,
             imageReferences: relations.images as Prisma.InputJsonValue,
-            sceneConfig: input.sceneConfig as Prisma.InputJsonValue,
+            sceneConfig: relations.sceneConfig as Prisma.InputJsonValue,
             status: input.submit ? 'PENDING' : 'DRAFT',
-            progress: input.submit ? 2 : 0,
+            progress: 0,
             submittedAt: input.submit ? new Date() : null,
             providerMode,
             isDemo,
@@ -163,11 +227,7 @@ export async function createTask(
         }
         await addActivity(tx, {
           type: 'TASK',
-          title: input.submit
-            ? isDemo
-              ? '场景任务已提交'
-              : '场景任务已提交'
-            : '场景任务草稿已保存',
+          title: input.submit ? '场景任务已提交' : '场景任务草稿已保存',
           detail: task.sceneName,
           link: `/scenes/tasks/${task.id}`,
           actorId,
@@ -188,6 +248,7 @@ export async function createTask(
 }
 
 export interface TaskListParams {
+  ids?: string[]
   q?: string
   status?:
     | 'draft'
@@ -196,6 +257,7 @@ export interface TaskListParams {
     | 'generating'
     | 'succeeded'
     | 'failed'
+    | 'cancelled'
   learnerId?: string
   scriptId?: string
   sourceType?: 'text' | 'image' | 'script'
@@ -205,6 +267,7 @@ export interface TaskListParams {
 
 export async function listTasks(prisma: PrismaClient, params: TaskListParams) {
   const where: Prisma.SceneTaskWhereInput = {}
+  if (params.ids) where.id = { in: params.ids }
   if (params.status) where.status = params.status.toUpperCase() as SceneTaskStatus
   if (params.learnerId) where.learnerId = params.learnerId
   if (params.scriptId) where.scriptId = params.scriptId
@@ -213,7 +276,7 @@ export async function listTasks(prisma: PrismaClient, params: TaskListParams) {
     where.OR = [
       { sceneName: { contains: params.q, mode: 'insensitive' } },
       { code: { contains: params.q, mode: 'insensitive' } },
-      { prompt: { contains: params.q, mode: 'insensitive' } },
+      { sourceType: { not: 'SCRIPT' }, prompt: { contains: params.q, mode: 'insensitive' } },
     ]
   }
   const [total, items] = await prisma.$transaction([
@@ -242,25 +305,25 @@ async function transitionTask(
   prisma: PrismaClient,
   config: AppConfig,
   id: string,
-  from: SceneTaskStatus,
+  from: SceneTaskStatus[],
   actorId: string,
   title: string,
 ) {
   await assertSceneProviderAvailable(config)
   const current = await getTask(prisma, id)
-  if (current.status !== from) {
-    throw invalidTransition(
-      `当前任务状态为「${current.status}」，无法执行该操作`,
-    )
+  if (!from.includes(current.status) || current.errorCode === 'CANCEL_PENDING') {
+    throw invalidTransition('当前任务状态无法执行该操作，请刷新后重试')
   }
+  assertTaskInputs(current.sourceType, current.prompt, current.imageReferences)
   const providerMode = config.sceneProvider.mode
   const isDemo = providerMode === 'mock'
   const result = await prisma.sceneTask.updateMany({
-    where: { id, status: from },
+    where: { id, status: current.status, attempts: current.attempts },
     data: {
       status: 'PENDING',
-      progress: 2,
+      progress: 0,
       submittedAt: new Date(),
+      lastProgressAt: null,
       completedAt: null,
       errorCode: null,
       errorMessage: null,
@@ -290,7 +353,7 @@ export async function submitTask(
   id: string,
   actorId: string,
 ) {
-  return transitionTask(prisma, config, id, 'DRAFT', actorId, '场景任务已提交')
+  return transitionTask(prisma, config, id, ['DRAFT'], actorId, '场景任务已提交')
 }
 
 export async function retryTask(
@@ -299,5 +362,36 @@ export async function retryTask(
   id: string,
   actorId: string,
 ) {
-  return transitionTask(prisma, config, id, 'FAILED', actorId, '场景任务已重新提交')
+  return transitionTask(prisma, config, id, ['FAILED', 'CANCELLED'], actorId, '场景任务已重新提交')
+}
+
+export async function cancelTask(prisma: PrismaClient, id: string, actorId: string) {
+  return prisma.$transaction(async (tx) => {
+    const task = await tx.sceneTask.findUnique({ where: { id }, include: { asset: true } })
+    if (!task) throw notFound('未找到对应的场景任务')
+    if (task.status === 'CANCELLED') return task
+
+    const updated = await tx.sceneTask.updateMany({
+      where: { id, attempts: task.attempts, status: { in: ACTIVE_SCENE_TASK_STATUSES } },
+      data: {
+        status: 'CANCELLED',
+        completedAt: new Date(),
+        errorCode: task.providerMode === 'real' ? 'CANCEL_PENDING' : null,
+        errorMessage: task.providerMode === 'real' ? '平台已取消任务，正在通知生成服务停止。' : null,
+      },
+    })
+    if (!updated.count) {
+      const current = await tx.sceneTask.findUniqueOrThrow({ where: { id }, include: { asset: true } })
+      if (current.status === 'CANCELLED' && current.attempts === task.attempts) return current
+      throw invalidTransition('任务已结束或状态已变化，请刷新后查看')
+    }
+    await addActivity(tx, {
+      type: 'TASK',
+      title: '场景任务已取消',
+      detail: task.sceneName,
+      link: `/scenes/tasks/${id}`,
+      actorId,
+    })
+    return tx.sceneTask.findUniqueOrThrow({ where: { id }, include: { asset: true } })
+  })
 }

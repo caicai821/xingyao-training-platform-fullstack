@@ -288,9 +288,9 @@ async function saveUploadInternal(
       ? declaredMime
       : format.mime
 
-  const checksum = await sha256File(absolutePath)
   const evidence = options.evidence
   try {
+    const checksum = await sha256File(absolutePath)
     return await prisma.uploadFile.create({
       data: {
         originalName: safeOriginalName(part.filename),
@@ -381,6 +381,9 @@ export async function getUploadContent(
   id: string,
 ) {
   const file = await getUpload(prisma, id)
+  if (file.purgedAt) {
+    throw uploadExpired()
+  }
   if (file.retentionUntil && file.retentionUntil.getTime() < Date.now()) {
     throw uploadExpired()
   }

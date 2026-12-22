@@ -72,7 +72,7 @@ export function DashboardTrendCard({
       }
       contentClassName="p-0"
     >
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-line px-4 py-2.5 sm:px-5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line/70 px-4 py-3 sm:px-5">
         {series.map((item) => {
           const total = item.values.reduce((sum, value) => sum + value, 0)
           const previous = item.values[item.values.length - 2] ?? 0
@@ -81,9 +81,9 @@ export function DashboardTrendCard({
           return (
             <span
               key={item.key}
-              className="inline-flex items-center gap-1.5 text-caption text-ink-500"
+              className="trend-legend inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-caption text-ink-600"
             >
-              <span className={cn('h-0.5 w-3 rounded-full', dotTones[item.tone])} aria-hidden="true" />
+              <span className={cn('size-2 rounded-full', dotTones[item.tone])} aria-hidden="true" />
               {item.label}
               <span className="tnum font-medium text-ink-800">
                 <AnimatedNumber value={total} />
@@ -102,13 +102,14 @@ export function DashboardTrendCard({
             </span>
           )
         })}
-        <span className="text-caption text-ink-300 sm:ml-auto">周期内总量 · 较上期</span>
+        <span className="text-caption text-ink-500 sm:ml-auto">周期内总量 · 较上期</span>
       </div>
-      <div className="px-2 pb-2 pt-3 sm:px-3">
+      <div className="px-2 pb-3 pt-3 sm:px-4">
         <MultiTrendChart
+          key={range}
           labels={labels}
           series={series}
-          height={220}
+          height={210}
           ariaLabel={`${range === '14d' ? '近 14 天' : '近 8 周'}新增学员、训练脚本与场景任务趋势`}
         />
       </div>

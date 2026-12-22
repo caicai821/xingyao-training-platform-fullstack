@@ -1,3 +1,4 @@
+import { isRecordedScore, questionnaireRating } from '../../server/src/config/profileBasis'
 import { ABILITY_DIMENSIONS, LEGACY_DIMENSION_KEYS } from '@/lib/constants'
 import type { AbilityDimensionKey, AbilityScores } from '@/types'
 
@@ -314,10 +315,6 @@ const LEVEL_HEADLINE: Record<PsychLevel, string> = {
 const DISCLAIMER =
   '本问卷条目按平台八维能力画像编写，参考常用儿童行为筛查量表的维度结构，不是标准化诊断量表；分数不能替代专业评估。如表现持续影响课堂、睡眠或同伴关系，建议咨询儿童保健或儿童心理专业人员。'
 
-function scoreToRating(percent: number): number {
-  return Math.max(1, Math.min(5, Math.round(5 - (percent / 100) * 4)))
-}
-
 function combinationNote(percentOf: (key: AbilityDimensionKey) => number): string | null {
   if (percentOf('attention') >= 50 && percentOf('emotion') >= 50) {
     return '注意力与情绪相互牵动：先保证睡眠和活动节奏，把高难度任务放在孩子状态较好的时段，再逐步延长任务时间。'
@@ -346,7 +343,10 @@ export function scorePsychTest(input: {
   createdAt?: string
 }): PsychTestResult {
   const questions = questionsForMode(input.mode)
-  const missing = questions.filter((question) => typeof input.answers[question.id] !== 'number')
+  const missing = questions.filter((question) => {
+    const optionIndex = input.answers[question.id]
+    return !Number.isInteger(optionIndex) || !PSYCH_OPTIONS[optionIndex]
+  })
   if (missing.length > 0) {
     throw new Error(`还有 ${missing.length} 道题未作答，请完成全部题目后再提交。`)
   }
@@ -374,7 +374,7 @@ export function scorePsychTest(input: {
       max,
       percent,
       level: psychLevel(percent),
-      rating: scoreToRating(percent),
+      rating: questionnaireRating(percent),
     }
   })
 
@@ -463,8 +463,10 @@ export function scoresFromResult(result: PsychTestResult): AbilityScores {
   const ratings = ratingsFromResult(result)
   const scores = {} as AbilityScores
   for (const key of LEGACY_DIMENSION_KEYS) {
+    const score = ratings[key]
+    if (!isRecordedScore(score)) throw new Error('问卷缺少维度评分，请重新作答。')
     scores[key] = {
-      score: ratings[key] ?? 3,
+      score,
       description: '',
       strengths: '',
       concerns: '',

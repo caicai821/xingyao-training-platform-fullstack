@@ -1,3 +1,5 @@
+import { PROFILE_BASIS } from '../../server/src/config/profileBasis'
+export { DIMENSION_SOURCE_WEIGHTS, FUSION_ALGORITHM_VERSION, FUSION_DECAY_TAU_DAYS } from '../../server/src/config/fusionConfig'
 import type {
   AbilityDimensionKey,
   EvidenceSource,
@@ -19,64 +21,15 @@ export interface AbilityDimensionMeta {
   observationHint: string
 }
 
-export const ABILITY_DIMENSIONS: AbilityDimensionMeta[] = [
-  {
-    key: 'communication',
-    name: '语言与沟通能力',
-    shortName: '语言沟通',
-    description: '理解日常语言、表达需求与参与对话的表现。',
-    observationHint: '例如：能主动用短句表达需求，或需要提示后才回应。',
-  },
-  {
-    key: 'social',
-    name: '社交互动能力',
-    shortName: '社交互动',
-    description: '发起互动、轮流等待、合作与回应他人的表现。',
-    observationHint: '例如：能在小组活动中等待轮次，或更倾向独立活动。',
-  },
-  {
-    key: 'attention',
-    name: '注意力与任务参与度',
-    shortName: '注意力',
-    description: '维持注意、完成任务与回应指令的持续时间。',
-    observationHint: '例如：能持续完成 5 分钟任务，或在过程中需要多次提醒。',
-  },
-  {
-    key: 'emotion',
-    name: '情绪识别与表达',
-    shortName: '情绪表达',
-    description: '识别自己与他人情绪，并以适当方式表达感受。',
-    observationHint: '例如：能用词语说出“我有点着急”，或通过行为表达情绪。',
-  },
-  {
-    key: 'adaptation',
-    name: '环境适应能力',
-    shortName: '环境适应',
-    description: '面对环境变化、陌生场景与活动过渡时的适应表现。',
-    observationHint: '例如：活动切换前需要预告，或能较快进入新环境。',
-  },
-  {
-    key: 'dailyLiving',
-    name: '日常生活技能',
-    shortName: '生活技能',
-    description: '自理行为、日常流程与任务顺序的执行情况。',
-    observationHint: '例如：能按顺序完成整理物品的步骤，或需要逐步提示。',
-  },
-  {
-    key: 'cognition',
-    name: '认知与指令理解能力',
-    shortName: '认知理解',
-    description: '理解概念、执行多步指令与解决日常问题的表现。',
-    observationHint: '例如：能理解包含两个步骤的指令，或需要一次一步的提示。',
-  },
-  {
-    key: 'learning',
-    name: '学习方式与兴趣偏好',
-    shortName: '学习参与',
-    description: '学习动机、偏好的信息通道与兴趣迁移能力。',
-    observationHint: '例如：通过视觉材料参与度更高，或更愿意动手操作。',
-  },
-]
+export const ABILITY_DIMENSIONS: AbilityDimensionMeta[] = (
+  ['communication', 'social', 'attention', 'emotion', 'adaptation', 'dailyLiving', 'cognition', 'learning'] as const
+).map((key) => {
+  const basis = PROFILE_BASIS[key]
+  return {
+    key, name: basis.name, shortName: basis.shortName, description: basis.description,
+    observationHint: Object.values(basis.observations).join('。') + '。',
+  }
+})
 
 export const SCORE_LABELS: Record<number, string> = {
   1: '需要持续支持',
@@ -180,6 +133,7 @@ export const TASK_STATUS_LABELS: Record<SceneTaskStatus, string> = {
   generating: '生成中',
   succeeded: '生成成功',
   failed: '生成失败',
+  cancelled: '已取消',
 }
 
 export const TASK_STATUS_TONE: Record<SceneTaskStatus, 'neutral' | 'brand' | 'success' | 'warning' | 'danger'> = {
@@ -189,6 +143,7 @@ export const TASK_STATUS_TONE: Record<SceneTaskStatus, 'neutral' | 'brand' | 'su
   generating: 'brand',
   succeeded: 'success',
   failed: 'danger',
+  cancelled: 'neutral',
 }
 
 export const SOURCE_TYPE_LABELS: Record<SceneSourceType, string> = {
@@ -289,38 +244,11 @@ export interface FusionDimensionMeta {
   description: string
 }
 
-export const FUSION_DIMENSIONS: FusionDimensionMeta[] = [
-  { key: 'communication', name: '语言与沟通能力', shortName: '语言沟通', description: '理解日常语言、表达需求与参与对话的表现。' },
-  { key: 'social', name: '社交互动能力', shortName: '社交互动', description: '发起互动、轮流等待、合作与回应他人的表现。' },
-  { key: 'attention', name: '注意力与任务参与度', shortName: '注意力', description: '维持注意、完成任务与回应指令的持续时间。' },
-  { key: 'emotion', name: '情绪识别与表达', shortName: '情绪表达', description: '识别自己与他人情绪，并以适当方式表达感受。' },
-  { key: 'adaptation', name: '环境适应能力', shortName: '环境适应', description: '面对环境变化、陌生场景与活动过渡时的适应表现。' },
-  { key: 'dailyLiving', name: '日常生活技能', shortName: '生活技能', description: '自理行为、日常流程与任务顺序的执行情况。' },
-  { key: 'cognition', name: '认知与指令理解能力', shortName: '认知理解', description: '理解概念、执行多步指令与解决日常问题的表现。' },
-  { key: 'learning', name: '学习方式与兴趣偏好', shortName: '学习参与', description: '学习动机、偏好的信息通道与兴趣迁移能力。' },
-  { key: 'motorCoordination', name: '运动协调与书写动作', shortName: '运动协调', description: '粗大/精细动作、手眼协调、握笔运笔、姿势控制与平衡。' },
-  { key: 'sensoryPerception', name: '感知觉调节', shortName: '感知觉', description: '视/听/触信息接收与调节，感觉敏感或寻求的表现。' },
-  { key: 'executiveFunction', name: '执行功能', shortName: '执行功能', description: '工作记忆、抑制控制、任务切换、计划与组织。' },
-  { key: 'peerPlay', name: '同伴游戏与规则', shortName: '同伴游戏', description: '与同龄人共同游戏、角色扮演、规则遵守与分享协商。' },
-]
+export const FUSION_DIMENSIONS: FusionDimensionMeta[] = (
+  Object.keys(PROFILE_BASIS) as FusionDimensionKey[]
+).map((key) => ({ key, ...PROFILE_BASIS[key] }))
 
 export const FUSION_DIMENSION_KEY_SET: FusionDimensionKey[] = FUSION_DIMENSIONS.map((item) => item.key)
-
-/** 证据来源 → 维度权重。空/0 表示该来源不支撑该维度，也不计入覆盖率分母。 */
-export const DIMENSION_SOURCE_WEIGHTS: Record<FusionDimensionKey, Partial<Record<EvidenceSource, number>>> = {
-  communication: { manual: 1.0, questionnaire: 0.8, handwriting: 0.2, speech: 0.9, interaction: 0.5 },
-  social: { manual: 1.0, questionnaire: 0.8, speech: 0.5, motion: 0.1, interaction: 0.8 },
-  attention: { manual: 1.0, questionnaire: 0.8, handwriting: 0.4, speech: 0.4, motion: 0.6, interaction: 0.8 },
-  emotion: { manual: 1.0, questionnaire: 0.8, speech: 0.6, motion: 0.2, interaction: 0.7 },
-  adaptation: { manual: 1.0, questionnaire: 0.8, speech: 0.2, motion: 0.3, interaction: 0.8 },
-  dailyLiving: { manual: 1.0, questionnaire: 0.8, handwriting: 0.3, speech: 0.2, motion: 0.4, interaction: 0.5 },
-  cognition: { manual: 1.0, questionnaire: 0.8, handwriting: 0.6, speech: 0.6, motion: 0.2, interaction: 0.5 },
-  learning: { manual: 1.0, questionnaire: 0.8, handwriting: 0.5, speech: 0.5, motion: 0.2, interaction: 0.6 },
-  motorCoordination: { handwriting: 0.9, motion: 0.9, interaction: 0.2 },
-  sensoryPerception: { handwriting: 0.2, speech: 0.2, motion: 0.7, interaction: 0.4 },
-  executiveFunction: { handwriting: 0.4, speech: 0.3, motion: 0.5, interaction: 0.9 },
-  peerPlay: { speech: 0.4, motion: 0.3, interaction: 0.9 },
-}
 
 export const EVIDENCE_SOURCE_LABELS: Record<EvidenceSource, string> = {
   manual: '人工观察',
@@ -329,25 +257,10 @@ export const EVIDENCE_SOURCE_LABELS: Record<EvidenceSource, string> = {
   speech: '语音样本',
   motion: '视频样本',
   interaction: '场景交互',
+  multimodal: '多模态联合',
 }
 
 /** 脚本 observationPoints → 融合维度（交互评分落维依据） */
-export const OBSERVATION_TO_DIMENSION: Record<string, FusionDimensionKey[]> = {
-  主动表达次数: ['communication', 'social'],
-  同伴轮流次数: ['peerPlay', 'social'],
-  主动发起次数: ['peerPlay', 'social'],
-  等待时的表现: ['attention', 'adaptation'],
-  需要的提示次数: ['attention', 'executiveFunction'],
-  完成步骤的顺序: ['executiveFunction', 'dailyLiving'],
-  情绪变化: ['emotion', 'adaptation'],
-  参与度与停留时间: ['attention', 'learning'],
-  回应时的情绪状态: ['emotion', 'social'],
-  步骤切换: ['executiveFunction', 'adaptation'],
-}
-
-export const FUSION_ALGORITHM_VERSION = 'fusion-v1'
-/** 证据时间衰减半衰常数（天），下限 0.30；人工分不衰减 */
-export const FUSION_DECAY_TAU_DAYS = 90
 
 /**
  * 可注入 3D 场景的元素词表。
