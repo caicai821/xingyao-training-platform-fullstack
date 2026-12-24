@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Plus, Users } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
+import { useAuth } from '@/context/AuthContext'
+import { BulkRemoval } from '@/components/domain/BulkRemoval'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   AnimatedNumber,
@@ -21,7 +23,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/feedback'
 import { LearnerStatusBadge, ProfileStatusBadge } from '@/components/domain/StatusBadges'
-import { assessmentAverage, latestAssessmentsByLearner, latestProfilesByLearner } from '@/lib/selectors'
+import { assessmentAverage, learnerSummaries } from '@/lib/selectors'
 import { formatDate, relativeTime } from '@/lib/utils'
 import type { LearnerStatus } from '@/types'
 
@@ -29,7 +31,9 @@ const PAGE_SIZE = 8
 
 export default function LearnersPage() {
   const navigate = useNavigate()
-  const { learners, assessments, profiles } = useAppData()
+  const { learners, assessments, profiles, services, refreshAll } = useAppData()
+  const { status: authStatus, user } = useAuth()
+  const canArchive = user?.role === 'ADMIN' || authStatus === 'disabled'
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<'all' | LearnerStatus>('all')
   const [sort, setSort] = useState<'updated' | 'assessment' | 'name'>('updated')
@@ -39,25 +43,16 @@ export default function LearnersPage() {
     setPage(1)
   }, [query, status, sort])
 
-  const profileMap = useMemo(() => latestProfilesByLearner(profiles), [profiles])
-
+  const entries = useMemo(
+    () => learnerSummaries(learners, assessments, profiles),
+    [learners, assessments, profiles],
+  )
   const rows = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    const assessmentMap = latestAssessmentsByLearner(assessments)
-    const filtered = learners
-      .filter((learner) => (status === 'all' ? true : learner.status === status))
-      .filter((learner) => {
-        if (!keyword) return true
-        return [learner.name, learner.code]
-          .filter(Boolean)
-          .some((value) => String(value).toLowerCase().includes(keyword))
-      })
-      .map((learner) => ({
-        learner,
-        assessment: assessmentMap.get(learner.id),
-        profile: profileMap.get(learner.id),
-      }))
-
+    const filtered = entries.filter(({ learner }) =>
+      (status === 'all' || learner.status === status) &&
+      (!keyword || learner.name.toLowerCase().includes(keyword) || learner.code.toLowerCase().includes(keyword)),
+    )
     return filtered.sort((a, b) => {
       if (sort === 'name') return a.learner.name.localeCompare(b.learner.name, 'zh-CN')
       if (sort === 'assessment') {
@@ -68,12 +63,16 @@ export default function LearnersPage() {
       }
       return new Date(b.learner.updatedAt).getTime() - new Date(a.learner.updatedAt).getTime()
     })
-  }, [assessments, learners, profileMap, query, sort, status])
+  }, [entries, query, sort, status])
 
   const paged = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
   const activeCount = learners.filter((learner) => learner.status === 'active').length
-  const generatedProfiles = learners.filter((learner) => profileMap.has(learner.id)).length
+  const generatedProfiles = entries.filter((entry) => entry.profile).length
 
+  const lastUpdate = useMemo(() => learners.reduce<string | undefined>(
+    (last, learner) => !last || Date.parse(learner.updatedAt) > Date.parse(last) ? learner.updatedAt : last,
+    undefined,
+  ), [learners])
   const hasFilters = Boolean(query || status !== 'all')
 
   return (
@@ -82,9 +81,22 @@ export default function LearnersPage() {
         title="学员档案"
         description="集中管理学员档案，个性化适配信息由能力画像分析生成。"
         actions={
-          <Button icon={<Plus />} onClick={() => navigate('/learners/new')}>
-            新增学员
-          </Button>
+          <>
+            {canArchive && (
+              <BulkRemoval
+                label="批量归档"
+                items={rows
+                  .filter(({ learner }) => learner.status !== 'archived')
+                  .map(({ learner }) => ({ id: learner.id, name: learner.name, detail: learner.code }))}
+                description="归档所选学员档案及其在训状态，保留已有训练与评估记录。"
+                onRemove={services.learners.archive}
+                onFinished={() => refreshAll(true)}
+              />
+            )}
+            <Button icon={<Plus />} onClick={() => navigate('/learners/new')}>
+              新增学员
+            </Button>
+          </>
         }
       />
 
@@ -245,13 +257,7 @@ export default function LearnersPage() {
 
       <p className="text-caption text-ink-300">
         档案更新时间：
-        {learners.length
-          ? `最近一次为 ${relativeTime(
-              learners
-                .map((learner) => learner.updatedAt)
-                .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0],
-            )}`
-          : '—'}
+        {lastUpdate ? '最近一次为 ' + relativeTime(lastUpdate) : '—'}
       </p>
     </div>
   )

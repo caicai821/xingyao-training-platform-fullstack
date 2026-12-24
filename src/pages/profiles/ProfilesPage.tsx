@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ClipboardList, Sparkles, Users } from 'lucide-react'
+import { ClipboardList, Sparkles, Trash2, Users } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
@@ -11,13 +11,14 @@ import {
   SearchInput,
   Select,
 } from '@/components/ui'
+import { AbilityProfileRemovalDialog } from '@/components/domain/AbilityProfileRemovalDialog'
+import { BulkRemoval } from '@/components/domain/BulkRemoval'
 import { ProfileStatusBadge } from '@/components/domain/StatusBadges'
 import { RadarChart } from '@/components/charts'
 import { currentProfileFusion, fusionRadarData } from '@/lib/fusion'
 import {
   assessmentAverage,
-  latestAssessmentFor,
-  latestProfileFor,
+  learnerSummaries,
   profileSummaryText,
   radarData,
 } from '@/lib/selectors'
@@ -27,22 +28,18 @@ type Filter = 'all' | 'generated' | 'none'
 
 export default function ProfilesPage() {
   const navigate = useNavigate()
-  const { learners, assessments, profiles } = useAppData()
+  const { learners, assessments, profiles, services, removeProfile, refreshAll } = useAppData()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  const [profileToDelete, setProfileToDelete] = useState<{ id: string; name: string } | null>(null)
 
   const entries = useMemo(
-    () =>
-      learners.map((learner) => ({
-        learner,
-        assessment: latestAssessmentFor(assessments, learner.id),
-        profile: latestProfileFor(profiles, learner.id),
-      })),
+    () => learnerSummaries(learners, assessments, profiles),
     [assessments, learners, profiles],
   )
 
+  const keyword = query.trim().toLowerCase()
   const filtered = entries.filter(({ learner, profile }) => {
-    const keyword = query.trim().toLowerCase()
     const matchesQuery =
       !keyword ||
       [learner.name, learner.code, learner.currentGoalText, ...learner.traits]
@@ -54,7 +51,7 @@ export default function ProfilesPage() {
   })
 
   const generatedCount = entries.filter((entry) => entry.profile).length
-  const noneCount = entries.filter((entry) => !entry.profile).length
+  const noneCount = entries.length - generatedCount
 
   return (
     <div className="animate-fade-up">
@@ -63,11 +60,24 @@ export default function ProfilesPage() {
         description="查看每位学员的十二维能力画像、生成状态与最近评估。"
         breadcrumbs={[{ label: '能力画像' }, { label: '画像总览' }]}
         actions={
-          <Link to="/learners">
-            <Button variant="outline" icon={<Users />}>
-              前往学员档案
-            </Button>
-          </Link>
+          <>
+            <BulkRemoval
+              items={entries.flatMap(({ learner, profile }) =>
+                profile ? [{ id: profile.id, name: learner.name, detail: learner.code }] : [],
+              )}
+              description="永久删除所选学员当前显示的画像。学员档案和原始采集记录保留。"
+              onRemove={async (id) => {
+                await services.profiles.delete(id)
+                removeProfile(id)
+              }}
+              onFinished={() => refreshAll(true)}
+            />
+            <Link to="/learners">
+              <Button variant="outline" icon={<Users />}>
+                前往学员档案
+              </Button>
+            </Link>
+          </>
         }
       />
 
@@ -240,6 +250,15 @@ export default function ProfilesPage() {
                           生成训练脚本
                         </Button>
                       </Link>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-danger-600"
+                        icon={<Trash2 />}
+                        onClick={() => setProfileToDelete({ id: profile.id, name: learner.name })}
+                      >
+                        删除画像
+                      </Button>
                     </>
                   ) : (
                     <Button
@@ -257,6 +276,10 @@ export default function ProfilesPage() {
           })}
         </div>
       )}
+      <AbilityProfileRemovalDialog
+        profile={profileToDelete}
+        onClose={() => setProfileToDelete(null)}
+      />
     </div>
   )
 }

@@ -4,30 +4,30 @@ import type {
   AbilityAssessment,
   AbilityProfile,
   AbilityScores,
+  Learner,
   SceneAsset,
   SceneTask,
   TrainingScript,
 } from '@/types'
-import { ABILITY_DIMENSIONS } from '@/lib/constants'
-import { averageScore } from '@/lib/utils'
-import { currentProfileFusion } from '@/lib/fusion'
+import { ABILITY_DIMENSIONS } from './constants'
+import { averageScore } from './utils'
+import { currentProfileFusion } from './fusion'
 
-export function latestAssessmentFor(
-  assessments: AbilityAssessment[],
-  learnerId: string,
-): AbilityAssessment | undefined {
-  return assessments
-    .filter((item) => item.learnerId === learnerId && !item.isDemo)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]
+function latest<T extends { createdAt: string }>(items: T[], matches?: (item: T) => boolean) {
+  let best: T | undefined
+  for (const item of items) {
+    if (matches && !matches(item)) continue
+    if (!best || Date.parse(item.createdAt) > Date.parse(best.createdAt)) best = item
+  }
+  return best
 }
 
-export function latestProfileFor(
-  profiles: AbilityProfile[],
-  learnerId: string,
-): AbilityProfile | undefined {
-  return profiles
-    .filter((item) => item.learnerId === learnerId)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]
+export function latestAssessmentFor(assessments: AbilityAssessment[], learnerId: string) {
+  return latest(assessments, (item) => item.learnerId === learnerId && !item.isDemo)
+}
+
+export function latestProfileFor(profiles: AbilityProfile[], learnerId: string) {
+  return latest(profiles, (item) => item.learnerId === learnerId)
 }
 
 export function profilesAwaitingConfirmation(profiles: AbilityProfile[]): AbilityProfile[] {
@@ -41,6 +41,7 @@ export function profilesAwaitingConfirmation(profiles: AbilityProfile[]): Abilit
   }
   return [...latest.values()].filter((profile) => profile.status === 'unconfirmed')
 }
+
 export function profileSummaryText(profile: AbilityProfile): string {
   const summary = profile.summary?.trim() ?? ''
   const count = summary.match(/^当前画像汇总了 (\d+) 个维度的评分记录。$/u)?.[1]
@@ -58,31 +59,28 @@ export function profileSummaryText(profile: AbilityProfile): string {
   return `已有 ${count} 个维度记录了评分。`
 }
 
-/** 一次遍历建立 learnerId → 最新评估的 Map，供列表页批量查询，避免逐行 filter+sort。 */
-export function latestAssessmentsByLearner(
-  assessments: AbilityAssessment[],
-): Map<string, AbilityAssessment> {
-  const map = new Map<string, AbilityAssessment>()
-  for (const item of assessments) {
-    if (item.isDemo) continue
+export function latestByLearner<T extends { learnerId: string; createdAt: string }>(
+  items: T[],
+  include?: (item: T) => boolean,
+) {
+  const map = new Map<string, T>()
+  for (const item of items) {
+    if (include && !include(item)) continue
     const current = map.get(item.learnerId)
-    if (!current || new Date(item.createdAt).getTime() > new Date(current.createdAt).getTime()) {
-      map.set(item.learnerId, item)
-    }
+    if (!current || Date.parse(item.createdAt) > Date.parse(current.createdAt)) map.set(item.learnerId, item)
   }
   return map
 }
 
-/** 一次遍历建立 learnerId → 最新画像的 Map，供列表页批量查询，避免逐行 filter+sort。 */
-export function latestProfilesByLearner(profiles: AbilityProfile[]): Map<string, AbilityProfile> {
-  const map = new Map<string, AbilityProfile>()
-  for (const item of profiles) {
-    const current = map.get(item.learnerId)
-    if (!current || new Date(item.createdAt).getTime() > new Date(current.createdAt).getTime()) {
-      map.set(item.learnerId, item)
-    }
-  }
-  return map
+/** 档案与画像列表共用同一口径，演示评估不参与最近评估。 */
+export function learnerSummaries(learners: Learner[], assessments: AbilityAssessment[], profiles: AbilityProfile[]) {
+  const assessmentMap = latestByLearner(assessments, (item) => !item.isDemo)
+  const profileMap = latestByLearner(profiles)
+  return learners.map((learner) => ({
+    learner,
+    assessment: assessmentMap.get(learner.id),
+    profile: profileMap.get(learner.id),
+  }))
 }
 
 export function assessmentAverage(assessment?: AbilityAssessment) {
@@ -106,10 +104,6 @@ export function assetsForScript(assets: SceneAsset[], scriptId: string) {
   return assets.filter((asset) => asset.scriptId === scriptId)
 }
 
-export function scriptProgressLabel(script: TrainingScript) {
-  return `v${script.version}`
-}
-
 export function assessmentTrend(assessments: AbilityAssessment[], learnerId: string) {
   return assessments
     .filter((item) => item.learnerId === learnerId && assessmentAverage(item) > 0)
@@ -118,10 +112,22 @@ export function assessmentTrend(assessments: AbilityAssessment[], learnerId: str
 }
 
 export function latestTaskStatus(tasks: SceneTask[]) {
-  if (!tasks.length) return null
-  return [...tasks].sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  )[0]
+  return latest(tasks) ?? null
+}
+
+export function matchesScript(script: TrainingScript, keyword: string) {
+  return !keyword || script.name.toLowerCase().includes(keyword) ||
+    script.code.toLowerCase().includes(keyword) || script.objective.toLowerCase().includes(keyword)
+}
+
+export function matchesTask(task: SceneTask, keyword: string) {
+  return !keyword || task.sceneName.toLowerCase().includes(keyword) ||
+    task.code.toLowerCase().includes(keyword) ||
+    (task.sourceType !== 'script' && Boolean(task.prompt?.toLowerCase().includes(keyword)))
+}
+
+export function dateCutoff(filter: string) {
+  return filter === '7' || filter === '30' ? Date.now() - Number(filter) * 86_400_000 : null
 }
 
 export function isSceneOnlyScript(script?: TrainingScript): boolean {

@@ -61,13 +61,6 @@ export function formatDateTime(value?: string) {
   return `${formatDate(value)} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-export function formatShortDate(value?: string) {
-  if (!value) return '—'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return '—'
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`
-}
-
 export function relativeTime(value?: string) {
   if (!value) return '—'
   const d = new Date(value)
@@ -91,18 +84,6 @@ export function todayLabel() {
   return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日 · 周${weeks[d.getDay()]}`
 }
 
-export function getInitials(name: string) {
-  const trimmed = name.trim()
-  if (!trimmed) return '学'
-  if (/^[\u4e00-\u9fa5]/.test(trimmed)) return trimmed.slice(-2)
-  return trimmed
-    .split(/\s+/)
-    .map((part) => part[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase()
-}
-
 export function averageScore(values: number[]) {
   if (!values.length) return 0
   return Math.round((values.reduce((sum, v) => sum + v, 0) / values.length) * 10) / 10
@@ -124,10 +105,16 @@ export function hashString(value: string) {
   return Math.abs(hash)
 }
 
-export function uniqueBy<T>(items: T[], key: (item: T) => string) {
-  const map = new Map<string, T>()
-  for (const item of items) map.set(key(item), item)
-  return Array.from(map.values())
+export function groupById<T>(items: T[], key: (item: T) => string | undefined) {
+  const groups = new Map<string, T[]>()
+  for (const item of items) {
+    const id = key(item)
+    if (id === undefined) continue
+    const group = groups.get(id)
+    if (group) group.push(item)
+    else groups.set(id, [item])
+  }
+  return groups
 }
 
 export function parseTags(value: string) {
@@ -145,10 +132,6 @@ export function formatFileSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
-}
-
-export function plural(value: number, unit: string) {
-  return `${value} ${unit}`
 }
 
 export function truncate(value: string, length = 90) {

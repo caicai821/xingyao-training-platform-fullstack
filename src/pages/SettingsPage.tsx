@@ -3,6 +3,8 @@ import { useSearchParams } from 'react-router-dom'
 import {
   Bot,
   Boxes,
+  Cable,
+  CheckCircle2,
   Cloud,
   Database,
   FlaskConical,
@@ -11,6 +13,7 @@ import {
   Save,
   Server,
   Settings2,
+  XCircle,
 } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useIsAdmin } from '@/context/AuthContext'
@@ -68,6 +71,14 @@ const sceneConnectionLabel = {
   unverified: '场景服务已响应，但无法确认其状态',
 }
 
+interface SceneQuickConnectResult {
+  ok: boolean
+  status: keyof typeof sceneConnectionLabel | 'invalid'
+  message: string
+  started: boolean
+  checkedAt: string
+}
+
 export default function SettingsPage() {
   const { settings, updateSettings, resetDemoData } = useAppData()
   const { toast } = useToast()
@@ -86,14 +97,45 @@ export default function SettingsPage() {
   const [resetting, setResetting] = useState(false)
   const sceneProbe = useAsyncAction()
   const [sceneConnection, setSceneConnection] = useState('')
+  const [sceneConnectionOk, setSceneConnectionOk] = useState<boolean | null>(null)
+  const [sceneQuickConnecting, setSceneQuickConnecting] = useState(false)
 
   async function checkSceneConnection() {
     try {
       const { status } = await sceneProbe.run(() =>
         apiRequest<{ status: keyof typeof sceneConnectionLabel }>('/health/scene-provider?probe=1'))
       setSceneConnection(sceneConnectionLabel[status] ?? sceneConnectionLabel.unverified)
+      setSceneConnectionOk(status === 'online')
     } catch (cause) {
       setSceneConnection(errorMessage(cause))
+      setSceneConnectionOk(false)
+    }
+  }
+
+  // 网页版「一键直连」：由后端在运行本机的机器上按需建立 SSH 隧道并验证令牌
+  async function quickConnectScene() {
+    setSceneQuickConnecting(true)
+    try {
+      const result = await apiRequest<SceneQuickConnectResult>(
+        '/health/scene-provider/quick-connect',
+        { method: 'POST' },
+        { timeoutMs: 60000 },
+      )
+      const message = result.message || sceneConnectionLabel[result.status as keyof typeof sceneConnectionLabel]
+      setSceneConnection(message || '')
+      setSceneConnectionOk(result.ok)
+      toast(
+        result.ok
+          ? { title: '一键直连成功', description: message, tone: 'success' }
+          : { title: '一键直连未完成', description: message, tone: 'warning' },
+      )
+    } catch (cause) {
+      const message = errorMessage(cause)
+      setSceneConnection(message)
+      setSceneConnectionOk(false)
+      toast({ title: '一键直连失败', description: message, tone: 'error' })
+    } finally {
+      setSceneQuickConnecting(false)
     }
   }
 
@@ -189,11 +231,39 @@ export default function SettingsPage() {
           {!isDesktop && settings.apiMode === 'live' && (
             <SectionCard title="场景生成服务连接" icon={<Server />}>
               <div className="flex flex-wrap items-center gap-3">
-                <Button variant="outline" icon={<RefreshCw />} loading={sceneProbe.pending} onClick={() => void checkSceneConnection()}>
+                {isAdmin && (
+                  <Button
+                    variant="outline"
+                    icon={<Cable />}
+                    loading={sceneQuickConnecting}
+                    disabled={sceneProbe.pending || sceneQuickConnecting}
+                    onClick={() => void quickConnectScene()}
+                  >
+                    一键直连
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  icon={<RefreshCw />}
+                  loading={sceneProbe.pending}
+                  disabled={sceneQuickConnecting}
+                  onClick={() => void checkSceneConnection()}
+                >
                   检查连接
                 </Button>
-                {sceneConnection && <p role="status" className="text-label text-ink-600">{sceneConnection}</p>}
+                {sceneConnection && (
+                  <p role="status" className="flex items-center gap-1.5 text-label text-ink-600">
+                    {sceneConnectionOk === true && <CheckCircle2 className="size-3.5 text-success-600" />}
+                    {sceneConnectionOk === false && <XCircle className="size-3.5 text-warning-600" />}
+                    {sceneConnection}
+                  </p>
+                )}
               </div>
+              {isAdmin && (
+                <p className="mt-3 text-caption leading-5 text-ink-400">
+                  一键直连由后端在运行本服务的机器上按需建立到 GPU 服务器的 SSH 隧道（如 127.0.0.1:8100 → 8100），并验证访问令牌；需要该机器已配置 SSH 密钥免密登录，仅对指向本机回环地址的服务地址生效。
+                </p>
+              )}
             </SectionCard>
           )}
 

@@ -6,7 +6,7 @@ import { hasFusionScore, readCurrentFusion, round1, type FuseResult } from './fu
 import { computeFusion } from './evidence.js'
 import { addActivity } from './activities.js'
 import { conflict, notFound } from '../utils/errors.js'
-import { lockLearnerProfile } from './profilePipeline.js'
+import { appendProfileRevision, lockLearnerProfile } from './profilePipeline.js'
 
 /**
  * 将符合观察规则的交互记录纳入融合，更新画像及修订记录。
@@ -51,47 +51,36 @@ export async function applyInteractionFeedback(
       return { feedback: null, evidence, profileId: null, applied: false }
     }
 
-    const newEvidenceIds: string[] = []
-    for (const row of rows) {
-      const created = await tx.abilityEvidence.create({
-        data: {
-          learnerId: evidence.learnerId,
-          source: 'interaction',
-          dimensionKey: row.dimensionKey,
-          score: round1(row.score),
-          confidence: round1(row.confidence),
-          features: row.features as unknown as Prisma.InputJsonValue,
-          summary: row.summary,
-          generatedBy: 'device',
-          status: 'ACTIVE',
-          // 纳入 [learnerId,source,dimensionKey,jobId] 唯一键，重试/并发不产生重复证据
-          jobId: `feedback:${evidenceId}:${row.dimensionKey}`,
-        },
-      })
-      newEvidenceIds.push(created.id)
-    }
-
-    // 优先更新已确认画像，没有既有画像时创建。
-    let profile = await tx.abilityProfile.findFirst({
-      where: { learnerId: evidence.learnerId, status: 'CONFIRMED' },
-      orderBy: { createdAt: 'desc' },
+    const inserted = await tx.abilityEvidence.createManyAndReturn({
+      data: rows.map((row) => ({
+        learnerId: evidence.learnerId,
+        source: 'interaction',
+        dimensionKey: row.dimensionKey,
+        score: round1(row.score),
+        confidence: round1(row.confidence),
+        features: row.features as unknown as Prisma.InputJsonValue,
+        summary: row.summary,
+        generatedBy: 'device',
+        jobId: `feedback:${evidenceId}:${row.dimensionKey}`,
+      })),
+      select: { id: true, dimensionKey: true },
     })
-    if (!profile) {
-      profile = await tx.abilityProfile.findFirst({
-        where: { learnerId: evidence.learnerId },
-        orderBy: { createdAt: 'desc' },
-      })
-    }
-    const beforeFusionId = profile?.fusionId
-    const priorProfileId = profile?.id
+    const ids = new Map(inserted.map((item) => [item.dimensionKey, item.id]))
+
+    // PostgreSQL 的 ProfileStatus 枚举中 CONFIRMED 排在 UNCONFIRMED 之后。
+    const previous = await tx.abilityProfile.findFirst({
+      where: { learnerId: evidence.learnerId },
+      orderBy: [{ status: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+    })
+    const beforeFusionId = previous?.fusionId
     const beforeSnapshot = {
-      id: profile?.id ?? null,
-      status: profile?.status ?? null,
-      summary: profile?.summary ?? null,
-      dimensionInsights: profile?.dimensionInsights ?? null,
-      observationSnapshot: profile?.observationSnapshot ?? null,
-      fusionId: profile?.fusionId ?? null,
-      feedbackCount: profile?.feedbackCount ?? null,
+      id: previous?.id ?? null,
+      status: previous?.status ?? null,
+      summary: previous?.summary ?? null,
+      dimensionInsights: previous?.dimensionInsights ?? null,
+      observationSnapshot: previous?.observationSnapshot ?? null,
+      fusionId: previous?.fusionId ?? null,
+      feedbackCount: previous?.feedbackCount ?? null,
     }
 
     const fusion = await computeFusion(
@@ -99,8 +88,8 @@ export async function applyInteractionFeedback(
       evidence.learnerId,
       'FEEDBACK',
       beforeFusionId ?? undefined,
-      newEvidenceIds,
-      profile?.assessmentId ?? undefined,
+      rows.map((row) => ids.get(row.dimensionKey)!),
+      previous?.assessmentId ?? undefined,
       { includeManual: false, tauDays },
     )
     const result = fusion.dimensionScores as unknown as FuseResult
@@ -113,62 +102,42 @@ export async function applyInteractionFeedback(
       select: { id: true, source: true, summary: true, createdAt: true },
     })
     const described = describeProfileFusion(result.dimensions, observations)
-    const changes = describeProfileScoreChanges(readCurrentFusion(profile?.fusionSnapshot)?.dimensions, result.dimensions)
+    const changes = describeProfileScoreChanges(readCurrentFusion(previous?.fusionSnapshot)?.dimensions, result.dimensions)
     const observed = rows.map(({ dimensionKey }) => PROFILE_BASIS[dimensionKey].shortName).join('、')
     const feedbackLine = `这次训练补充了${observed}的观察。`
-    const observationSnapshot = profile?.observationSnapshot
-      ? `${profile.observationSnapshot}\n${feedbackLine}`
+    const observationSnapshot = previous?.observationSnapshot
+      ? `${previous.observationSnapshot}\n${feedbackLine}`
       : feedbackLine
 
-    const now = new Date()
-    const updateData: Prisma.AbilityProfileUpdateInput = {
+    const content = {
       ...described,
       dimensionInsights: described.dimensionInsights as Prisma.InputJsonValue,
       observationSnapshot,
-      status: 'UNCONFIRMED',
-      confirmedBy: { disconnect: true },
-      confirmedAt: null,
+      status: 'UNCONFIRMED' as const,
       fusionId: fusion.id,
       fusionSnapshot: result as unknown as Prisma.InputJsonValue,
-      lastFeedbackAt: now,
-      feedbackCount: { increment: 1 },
+      lastFeedbackAt: new Date(),
     }
-    if (profile) {
-      profile = await tx.abilityProfile.update({ where: { id: profile.id }, data: updateData })
-    } else {
-      profile = await tx.abilityProfile.create({
-        data: {
-          learnerId: evidence.learnerId,
-          createdById: actorId,
-          ...described,
-          dimensionInsights: described.dimensionInsights as Prisma.InputJsonValue,
-          observationSnapshot,
-          generatedBy: 'api',
-          isDemo: false,
-          status: 'UNCONFIRMED',
-          fusionId: fusion.id,
-          fusionSnapshot: result as unknown as Prisma.InputJsonValue,
-          lastFeedbackAt: now,
-          feedbackCount: 1,
-        },
-      })
-    }
+    const profile = previous
+      ? await tx.abilityProfile.update({
+          where: { id: previous.id },
+          data: { ...content, confirmedById: null, confirmedAt: null, feedbackCount: { increment: 1 } },
+        })
+      : await tx.abilityProfile.create({
+          data: {
+            ...content,
+            learnerId: evidence.learnerId,
+            createdById: actorId,
+            generatedBy: 'api',
+            isDemo: false,
+            feedbackCount: 1,
+          },
+        })
 
-    // appendRevision 等价实现（profiles.ts 未导出）：max revision + 1
-    const lastRevision = await tx.abilityProfileRevision.findFirst({
-      where: { profileId: profile.id },
-      orderBy: { revision: 'desc' },
-    })
-    await tx.abilityProfileRevision.create({
-      data: {
-        profileId: profile.id,
-        revision: (lastRevision?.revision ?? 0) + 1,
-        action: 'feedback',
-        snapshot: (priorProfileId ? beforeSnapshot : profile) as unknown as Prisma.InputJsonValue,
-        note: `${feedbackLine}画像待确认。\n${changes}`,
-        createdById: actorId,
-      },
-    })
+    await appendProfileRevision(
+      tx, profile.id, 'feedback', previous ? beforeSnapshot : profile, actorId,
+      `${feedbackLine}画像待确认。\n${changes}`,
+    )
 
     await addActivity(tx, {
       type: 'PROFILE',
@@ -178,29 +147,24 @@ export async function applyInteractionFeedback(
       actorId,
     })
 
+    const applied = {
+      profileId: profile.id,
+      beforeFusionId: beforeFusionId ?? null,
+      afterFusionId: fusion.id,
+      afterScores,
+      status: 'APPLIED' as const,
+      appliedById: actorId,
+      note: feedbackLine,
+    }
     const feedback = await tx.profileFeedback.upsert({
       where: { evidenceId },
       create: {
+        ...applied,
         learnerId: evidence.learnerId,
-        profileId: profile.id,
         evidenceId,
-        beforeFusionId: beforeFusionId ?? null,
-        afterFusionId: fusion.id,
         beforeSnapshot: beforeSnapshot as unknown as Prisma.InputJsonValue,
-        afterScores: afterScores as unknown as Prisma.InputJsonValue,
-        status: 'APPLIED',
-        appliedById: actorId,
-        note: feedbackLine,
       },
-      update: {
-        profileId: profile.id,
-        beforeFusionId: beforeFusionId ?? null,
-        afterFusionId: fusion.id,
-        afterScores: afterScores as unknown as Prisma.InputJsonValue,
-        status: 'APPLIED',
-        appliedById: actorId,
-        note: feedbackLine,
-      },
+      update: applied,
     })
 
     await tx.interactionEvidence.update({

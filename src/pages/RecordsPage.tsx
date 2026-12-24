@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Box,
@@ -31,12 +31,12 @@ import {
   TaskStatusBadge,
 } from '@/components/domain/StatusBadges'
 import { AssociationTrail } from '@/components/domain/WorkflowChain'
-import { isSceneOnlyScript, latestProfileFor, latestTaskStatus } from '@/lib/selectors'
+import { dateCutoff, isSceneOnlyScript, latestProfileFor, latestTaskStatus, matchesScript, matchesTask } from '@/lib/selectors'
 import {
   SCRIPT_STATUS_LABELS,
   TASK_STATUS_LABELS,
 } from '@/lib/constants'
-import { formatDate, relativeTime } from '@/lib/utils'
+import { formatDate, groupById, relativeTime } from '@/lib/utils'
 import type { SceneTaskStatus, ScriptStatus } from '@/types'
 
 const PAGE_SIZE = 8
@@ -61,67 +61,32 @@ export default function RecordsPage() {
   const goalMap = useGoalMap()
   const scriptMap = useScriptMap()
 
-  const dateLimit =
-    dateFilter === '7' ? 7 * 24 * 3600 * 1000 : dateFilter === '30' ? 30 * 24 * 3600 * 1000 : null
-  const inDateRange = useCallback(
-    (value: string) => !dateLimit || Date.now() - new Date(value).getTime() <= dateLimit,
-    [dateLimit],
-  )
-
+  const tasksByScript = useMemo(() => groupById(tasks, (task) => task.scriptId), [tasks])
+  const assetsByScript = useMemo(() => groupById(assets, (asset) => asset.scriptId), [assets])
+  const keyword = query.trim().toLowerCase()
   const scriptRows = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    return scripts
-      .filter((script) => (learnerFilter === 'all' ? true : script.learnerId === learnerFilter))
-      .filter((script) => (goalFilter === 'all' ? true : script.goalId === goalFilter))
-      .filter((script) => (scriptStatus === 'all' ? true : script.status === scriptStatus))
-      .filter((script) => inDateRange(script.updatedAt))
-      .filter((script) => {
-        if (taskStatus === 'all') return true
-        return tasks.some((task) => task.scriptId === script.id && task.status === taskStatus)
-      })
-      .filter((script) => {
-        if (!keyword) return true
-        return (
-          script.name.toLowerCase().includes(keyword) ||
-          script.code.toLowerCase().includes(keyword) ||
-          script.objective.toLowerCase().includes(keyword)
-        )
-      })
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-  }, [dateFilter, goalFilter, inDateRange, learnerFilter, query, scriptStatus, scripts, taskStatus, tasks])
+    const cutoff = dateCutoff(dateFilter)
+    return scripts.filter((script) =>
+      (learnerFilter === 'all' || script.learnerId === learnerFilter) &&
+      (goalFilter === 'all' || script.goalId === goalFilter) &&
+      (scriptStatus === 'all' || script.status === scriptStatus) &&
+      (cutoff === null || Date.parse(script.updatedAt) >= cutoff) &&
+      (taskStatus === 'all' || tasksByScript.get(script.id)?.some((task) => task.status === taskStatus)) &&
+      matchesScript(script, keyword),
+    ).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  }, [dateFilter, goalFilter, learnerFilter, keyword, scriptStatus, scripts, taskStatus, tasksByScript])
 
   const taskRows = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    return tasks
-      .filter((task) => (learnerFilter === 'all' ? true : task.learnerId === learnerFilter))
-      .filter((task) => (goalFilter === 'all' ? true : task.trainingGoalId === goalFilter))
-      .filter((task) => (taskStatus === 'all' ? true : task.status === taskStatus))
-      .filter((task) => {
-        if (scriptStatus === 'all') return true
-        const script = task.scriptId ? scriptMap.get(task.scriptId) : undefined
-        return script?.status === scriptStatus
-      })
-      .filter((task) => inDateRange(task.createdAt))
-      .filter((task) => {
-        if (!keyword) return true
-        return (
-          task.sceneName.toLowerCase().includes(keyword) ||
-          task.code.toLowerCase().includes(keyword) ||
-          (task.sourceType !== 'script' && task.prompt?.toLowerCase().includes(keyword))
-        )
-      })
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-  }, [
-    dateFilter,
-    goalFilter,
-    inDateRange,
-    learnerFilter,
-    query,
-    scriptMap,
-    scriptStatus,
-    taskStatus,
-    tasks,
-  ])
+    const cutoff = dateCutoff(dateFilter)
+    return tasks.filter((task) =>
+      (learnerFilter === 'all' || task.learnerId === learnerFilter) &&
+      (goalFilter === 'all' || task.trainingGoalId === goalFilter) &&
+      (taskStatus === 'all' || task.status === taskStatus) &&
+      (scriptStatus === 'all' || (task.scriptId && scriptMap.get(task.scriptId)?.status === scriptStatus)) &&
+      (cutoff === null || Date.parse(task.createdAt) >= cutoff) &&
+      matchesTask(task, keyword),
+    ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+  }, [dateFilter, goalFilter, learnerFilter, keyword, scriptMap, scriptStatus, taskStatus, tasks])
 
   const activeRows = tab === 'scripts' ? scriptRows : taskRows
   const pagedScripts = scriptRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
@@ -134,14 +99,10 @@ export default function RecordsPage() {
     ? latestProfileFor(profiles, drawerScript.learnerId)
     : undefined
   const drawerTasks = drawerScript
-    ? tasks
-        .filter((task) => task.scriptId === drawerScript.id)
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    ? [...(tasksByScript.get(drawerScript.id) ?? [])].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     : []
-  const drawerAssets = drawerScript
-    ? assets.filter((asset) => asset.scriptId === drawerScript.id)
-    : []
-  const drawerLatestTask = latestTaskStatus(drawerTasks)
+  const drawerAssets = drawerScript ? assetsByScript.get(drawerScript.id) ?? [] : []
+  const drawerLatestTask = drawerTasks[0]
 
   const resetPage = () => setPage(1)
   const resetFilters = () => {
@@ -341,9 +302,9 @@ export default function RecordsPage() {
                 {pagedScripts.map((script) => {
                   const learner = learnerMap.get(script.learnerId)
                   const goal = script.goalId ? goalMap.get(script.goalId) : undefined
-                  const relatedTasks = tasks.filter((task) => task.scriptId === script.id)
+                  const relatedTasks = tasksByScript.get(script.id) ?? []
                   const latestTask = latestTaskStatus(relatedTasks)
-                  const relatedAssets = assets.filter((asset) => asset.scriptId === script.id)
+                  const relatedAssets = assetsByScript.get(script.id) ?? []
                   return (
                     <TR key={script.id} onClick={() => setDrawerScriptId(script.id)}>
                       <TD>

@@ -1,3 +1,4 @@
+import { readPage, type PageParams } from '../utils/pagination.js'
 import { selectedGoalSceneOptions, type GoalSceneOptions } from '../config/goalSceneOptions.js'
 import { GoalPriority, GoalStatus, type PrismaClient } from '@prisma/client'
 import { PROFILE_BASIS, type ProfileBasisKey } from '../config/profileBasis.js'
@@ -20,13 +21,11 @@ const priorityMap = {
 type StatusKey = keyof typeof statusMap
 type PriorityKey = keyof typeof priorityMap
 
-interface GoalListParams {
+interface GoalListParams extends PageParams {
   learnerId?: string
   profileId?: string
   status?: StatusKey
   q?: string
-  page: number
-  pageSize: number
 }
 
 interface GoalInput {
@@ -71,7 +70,10 @@ function parseTargetDate(value: string | undefined): Date | null | undefined {
 
 async function resolveProfile(prisma: PrismaClient, learnerId: string, profileId?: string | null) {
   if (profileId) {
-    const profile = await prisma.abilityProfile.findUnique({ where: { id: profileId } })
+    const profile = await prisma.abilityProfile.findUnique({
+      where: { id: profileId },
+      select: { id: true, learnerId: true, status: true },
+    })
     if (!profile || profile.learnerId !== learnerId) {
       throw notFound('所选能力画像不存在或不属于该学员')
     }
@@ -82,6 +84,7 @@ async function resolveProfile(prisma: PrismaClient, learnerId: string, profileId
   }
   return prisma.abilityProfile.findFirst({
     where: { learnerId, status: 'CONFIRMED' },
+    select: { id: true },
     orderBy: { createdAt: 'desc' },
   })
 }
@@ -98,17 +101,13 @@ export async function listGoals(prisma: PrismaClient, params: GoalListParams) {
     ]
   }
 
-  const [total, items] = await prisma.$transaction([
-    prisma.trainingGoal.count({ where }),
-    prisma.trainingGoal.findMany({
-      where,
-      orderBy: { updatedAt: 'desc' },
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
+  return readPage(
+    params,
+    (range) => prisma.trainingGoal.findMany({
+      where, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-
-  return { items, total }
+    () => prisma.trainingGoal.count({ where }),
+  )
 }
 
 export async function getGoal(prisma: PrismaClient, id: string) {

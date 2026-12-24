@@ -6,7 +6,17 @@ const adapterHealth = z.object({
 })
 const missingJob = z.object({ error: z.object({ code: z.literal('JOB_NOT_FOUND') }) })
 
-export async function probeSceneConnection(url: string, token: string) {
+export type SceneProbeStatus = 'online' | 'offline' | 'unauthorized' | 'unverified'
+
+export interface SceneProbeResult {
+  status: SceneProbeStatus
+  backend?: 'world' | 'http' | 'mock'
+}
+
+export async function probeSceneConnection(
+  url: string,
+  token: string,
+): Promise<SceneProbeResult> {
   let endpoint: URL
   try {
     endpoint = new URL(url)

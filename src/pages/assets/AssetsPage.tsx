@@ -1,36 +1,106 @@
-import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { Image as ImageIcon, LayoutGrid, List, Plus } from 'lucide-react'
+import { dateCutoff } from '@/lib/selectors'
+import { useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { ChevronDown, Image as ImageIcon, LayoutGrid, List, Plus, Trash2 } from 'lucide-react'
 import { useAppData, useGoalMap, useLearnerMap } from '@/context/AppDataContext'
-import { PageHeader } from '@/components/layout/PageHeader'
 import {
   AnimatedNumber,
+  Badge,
   Button,
   Card,
   DataTable,
   EmptyState,
   Pagination,
   SearchInput,
-  StatStrip,
   Select,
+  StatStrip,
   TBody,
   TD,
   TH,
   THead,
   TR,
 } from '@/components/ui'
-import { Badge } from '@/components/ui/feedback'
+import { BulkRemoval } from '@/components/domain/BulkRemoval'
+import { SceneAssetRemovalDialog } from '@/components/domain/SceneAssetRemovalDialog'
 import { SourceTypeBadge } from '@/components/domain/StatusBadges'
+import { WorkspaceHero } from '@/components/domain/WorkspaceHero'
 import { SceneAssetPreview } from '@/components/scenes/SceneAssetPreview'
+import { getProjectionSource } from '@/components/scenes/sceneProjection'
 import { SOURCE_TYPE_LABELS, TASK_STATUS_LABELS } from '@/lib/constants'
-import { cn, formatDate, relativeTime } from '@/lib/utils'
-import type { SceneSourceType, SceneTaskStatus } from '@/types'
+import { formatDate, relativeTime } from '@/lib/utils'
+import type { SceneAsset, SceneSourceType, SceneTask, SceneTaskStatus } from '@/types'
 
 type AssetSourceFilter = 'all' | 'import' | SceneSourceType
+type AssetPurpose = '' | 'projection' | 'walk'
+
+const purposeLabels = {
+  projection: '可投影',
+  walk: '可同步漫游',
+} as const
+
+const purposeOptions: Array<{ value: AssetPurpose; label: string }> = [
+  { value: '', label: '全部用途' },
+  { value: 'projection', label: purposeLabels.projection },
+  { value: 'walk', label: purposeLabels.walk },
+]
+
+function normalizeTag(value: string) {
+  return value.normalize('NFKC').trim().toLowerCase()
+}
+
+function assetPurpose(asset: SceneAsset, task?: SceneTask): string | undefined {
+  if (getProjectionSource(asset, task, 'walk')) return purposeLabels.walk
+  if (getProjectionSource(asset, task)) return purposeLabels.projection
+  return undefined
+}
+
+function TagChips({
+  tags,
+  selected,
+  onSelect,
+}: {
+  tags: string[]
+  selected: string
+  onSelect: (tag: string) => void
+}) {
+  const deduped = [...new Map(tags.map((tag) => [normalizeTag(tag), tag.trim()])).entries()]
+    .filter(([key]) => key.length > 0)
+  const current = deduped.find(([key]) => key === selected)
+  const visible = (current ? [current, ...deduped.filter(([key]) => key !== selected)] : deduped).slice(0, 3)
+  if (!visible.length) return null
+  return (
+    <div className="mt-2 flex flex-wrap gap-1">
+      {visible.map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          title={`按标签筛选 ${label}`}
+          aria-label={`按标签筛选 ${label}`}
+          aria-pressed={key === selected}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onSelect(key === selected ? '' : key)
+          }}
+          className="relative z-10 max-w-full truncate rounded-md border border-transparent bg-ink-50 px-1.5 py-0.5 text-caption text-ink-600 transition hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 focus-visible:outline-2 focus-visible:outline-brand-500 aria-pressed:border-brand-200 aria-pressed:bg-brand-100 aria-pressed:text-brand-700"
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}
 
 export default function AssetsPage() {
   const navigate = useNavigate()
-  const { assets, learners, goals, tasks } = useAppData()
+  const [params, setParams] = useSearchParams()
+  const { assets, learners, goals, tasks, services, removeAsset, refreshAll } = useAppData()
+  const tagFilter = normalizeTag(params.get('tag') ?? '')
+  const rawPurpose = params.get('purpose')
+  const purposeFilter: AssetPurpose =
+    rawPurpose === 'projection' || rawPurpose === 'walk' ? rawPurpose : ''
+  const filtersRef = useRef<HTMLDivElement>(null)
+  const lastParams = useRef<{ from: URLSearchParams; to: URLSearchParams } | null>(null)
   const [query, setQuery] = useState('')
   const [learnerFilter, setLearnerFilter] = useState('all')
   const [goalFilter, setGoalFilter] = useState('all')
@@ -39,42 +109,92 @@ export default function AssetsPage() {
   const [dateFilter, setDateFilter] = useState('all')
   const [view, setView] = useState<'grid' | 'table'>('grid')
   const [page, setPage] = useState(1)
+  const [removing, setRemoving] = useState<SceneAsset | null>(null)
 
   const learnerMap = useLearnerMap()
   const goalMap = useGoalMap()
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
   const pageSize = view === 'grid' ? 9 : 10
 
+  const allTags = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const { tags } of assets) {
+      for (const tag of tags) {
+        const key = normalizeTag(tag)
+        if (key && !map.has(key)) map.set(key, tag.trim())
+      }
+    }
+    return [...map].sort(([, a], [, b]) => a.localeCompare(b, 'zh-CN'))
+  }, [assets])
+
   const rows = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    const limit =
-      dateFilter === '7' ? 7 * 24 * 3600 * 1000 : dateFilter === '30' ? 30 * 24 * 3600 * 1000 : null
+    const keyword = normalizeTag(query)
+    const cutoff = dateCutoff(dateFilter)
     return assets
-      .filter((asset) => (learnerFilter === 'all' ? true : asset.learnerId === learnerFilter))
-      .filter((asset) => (goalFilter === 'all' ? true : asset.trainingGoalId === goalFilter))
       .filter((asset) => {
-        const source = tasksById.get(asset.taskId)?.result?.roamPreview ? 'import' : asset.sourceType
-        return sourceFilter === 'all' || source === sourceFilter
-      })
-      .filter((asset) => {
-        if (taskStatusFilter === 'all') return true
-        return tasksById.get(asset.taskId)?.status === taskStatusFilter
-      })
-      .filter((asset) => (limit ? Date.now() - new Date(asset.createdAt).getTime() <= limit : true))
-      .filter((asset) => {
+        if (learnerFilter !== 'all' && asset.learnerId !== learnerFilter) return false
+        if (goalFilter !== 'all' && asset.trainingGoalId !== goalFilter) return false
+        if (cutoff !== null && !(Date.parse(asset.createdAt) >= cutoff)) return false
+        const task = tasksById.get(asset.taskId)
+        const source = task?.result?.roamPreview ? 'import' : asset.sourceType
+        if (sourceFilter !== 'all' && source !== sourceFilter) return false
+        if (taskStatusFilter !== 'all' && task?.status !== taskStatusFilter) return false
+        if (tagFilter && !asset.tags.some((tag) => normalizeTag(tag) === tagFilter)) return false
+        if (purposeFilter && !getProjectionSource(asset, task, purposeFilter === 'walk' ? 'walk' : undefined)) return false
         if (!keyword) return true
-        return (
-          asset.name.toLowerCase().includes(keyword) ||
-          asset.sceneType.toLowerCase().includes(keyword) ||
-          asset.description.toLowerCase().includes(keyword)
+        return [asset.name, asset.sceneType, asset.description, ...asset.tags].some((value) =>
+          normalizeTag(value).includes(keyword),
         )
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-  }, [assets, dateFilter, goalFilter, learnerFilter, query, sourceFilter, taskStatusFilter, tasksById])
+  }, [
+    assets,
+    dateFilter,
+    goalFilter,
+    learnerFilter,
+    purposeFilter,
+    query,
+    sourceFilter,
+    tagFilter,
+    taskStatusFilter,
+    tasksById,
+  ])
 
-  const paged = rows.slice((page - 1) * pageSize, page * pageSize)
-
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize))
+  const currentPage = Math.min(page, totalPages)
+  const paged = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   const resetPage = () => setPage(1)
+  const advancedFilterCount = [learnerFilter, goalFilter, sourceFilter, taskStatusFilter, dateFilter]
+    .filter((value) => value !== 'all').length
+  const hasFilters = Boolean(query.trim() || tagFilter || purposeFilter || advancedFilterCount)
+
+  const updateQuery = (next: { tag?: string; purpose?: string }) => {
+    const base = lastParams.current?.from === params ? lastParams.current.to : params
+    const updated = new URLSearchParams(base)
+    if (next.tag === '') updated.delete('tag')
+    else if (next.tag !== undefined) updated.set('tag', next.tag)
+    if (next.purpose === '') updated.delete('purpose')
+    else if (next.purpose !== undefined) updated.set('purpose', next.purpose)
+    lastParams.current = { from: params, to: updated }
+    setParams(updated, { replace: true, preventScrollReset: true })
+    resetPage()
+  }
+
+  const selectTag = (tag: string) => {
+    updateQuery({ tag })
+    filtersRef.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+  }
+
+  const clearFilters = () => {
+    setQuery('')
+    setLearnerFilter('all')
+    setGoalFilter('all')
+    setSourceFilter('all')
+    setTaskStatusFilter('all')
+    setDateFilter('all')
+    updateQuery({ tag: '', purpose: '' })
+  }
+
   const scriptAssets = assets.filter((asset) => asset.sourceType === 'script').length
   const recentAssets = assets.filter(
     (asset) => Date.now() - new Date(asset.createdAt).getTime() <= 30 * 24 * 3600 * 1000,
@@ -82,22 +202,32 @@ export default function AssetsPage() {
 
   return (
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
-      <PageHeader
+      <WorkspaceHero
         title="场景资产库"
-        description="管理导入和生成的 3D 场景，打开资产查看场景预览和来源。"
-        actions={
+        description="按标签和用途查找训练场景。"
+        actions={(
           <>
-            <Link to="/scenes/tasks">
-              <Button variant="outline">生成任务</Button>
+            <Link to="/scenes" className="studio-button ui-action" data-variant="primary">
+              <Plus aria-hidden="true" /> 创建场景
             </Link>
-            <Link to="/scenes">
-              <Button icon={<Plus />}>创建场景</Button>
+            <Link to="/scenes/tasks" className="studio-button ui-action" data-variant="outline">
+              生成任务
             </Link>
+            <BulkRemoval
+              items={rows}
+              description="所选场景将从资产库和投影选择中移除。模型文件和生成记录保留。"
+              onRemove={async (id) => {
+                await services.assets.archive(id)
+                removeAsset(id)
+              }}
+              onFinished={() => refreshAll(true)}
+            />
           </>
-        }
+        )}
       />
 
       <StatStrip
+        className="studio-library-stats"
         items={[
           { label: '场景资产', value: assets.length, hint: '可查看场景' },
           { label: '脚本关联资产', value: scriptAssets, hint: '由脚本生成' },
@@ -106,18 +236,92 @@ export default function AssetsPage() {
       />
 
       <Card>
-        <div className="flex flex-col gap-3 border-b border-line px-4 py-3.5 sm:px-5">
-          <div className="flex flex-col gap-2 xl:flex-row xl:items-center">
+        <div
+          ref={filtersRef}
+          className="studio-library-filters scroll-mt-20 space-y-2 border-b border-line px-4 py-3.5 sm:px-5"
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
             <SearchInput
               value={query}
               onChange={(value) => {
                 setQuery(value)
                 resetPage()
               }}
-              placeholder="搜索资产名称或类型"
-              className="w-full xl:max-w-xs"
+              placeholder="搜索名称、类型、标签或描述"
+              className="w-full sm:min-w-52 sm:max-w-xs sm:flex-1"
             />
-            <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={tagFilter}
+              onChange={(event) => updateQuery({ tag: event.target.value })}
+              className="w-36"
+              aria-label="按标签筛选"
+            >
+              <option value="">全部标签</option>
+              {tagFilter && !allTags.some(([key]) => key === tagFilter) && (
+                <option value={tagFilter}>{tagFilter}</option>
+              )}
+              {allTags.map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
+            </Select>
+            <div role="group" aria-label="按用途筛选" className="studio-library-choice">
+              {purposeOptions.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={purposeFilter === value}
+                  className="ui-action h-8 whitespace-nowrap px-2.5 text-caption font-medium text-ink-600 hover:bg-brand-50"
+                  onClick={() => updateQuery({ purpose: value })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2 sm:ml-auto">
+              <span className="text-label text-ink-600">
+                <AnimatedNumber value={rows.length} /> 个资产
+              </span>
+              <div role="group" aria-label="资产显示方式" className="studio-library-choice">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView('grid')
+                    resetPage()
+                  }}
+                  className="ui-action inline-flex size-8 items-center justify-center text-ink-600 hover:bg-brand-50"
+                  aria-label="卡片视图"
+                  aria-pressed={view === 'grid'}
+                >
+                  <LayoutGrid className="size-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView('table')
+                    resetPage()
+                  }}
+                  className="ui-action inline-flex size-8 items-center justify-center text-ink-600 hover:bg-brand-50"
+                  aria-label="表格视图"
+                  aria-pressed={view === 'table'}
+                >
+                  <List className="size-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="relative">
+          <details className="group/asset-filters">
+            <summary className="flex h-8 w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-2 text-caption font-medium text-ink-600 hover:bg-brand-50 hover:text-brand-700 focus-visible:outline-2 focus-visible:outline-brand-500 [&::-webkit-details-marker]:hidden">
+              更多筛选
+              {advancedFilterCount > 0 && <Badge tone="brand">{advancedFilterCount}</Badge>}
+              <ChevronDown
+                className="size-3.5 group-open/asset-filters:rotate-180 motion-safe:transition-transform"
+                aria-hidden="true"
+              />
+            </summary>
+            <div className="mt-2 flex flex-wrap items-center gap-2 px-4 sm:px-5">
               <Select
                 value={learnerFilter}
                 onChange={(event) => {
@@ -129,9 +333,7 @@ export default function AssetsPage() {
               >
                 <option value="all">全部学员</option>
                 {learners.map((learner) => (
-                  <option key={learner.id} value={learner.id}>
-                    {learner.name}
-                  </option>
+                  <option key={learner.id} value={learner.id}>{learner.name}</option>
                 ))}
               </Select>
               <Select
@@ -145,9 +347,7 @@ export default function AssetsPage() {
               >
                 <option value="all">全部目标</option>
                 {goals.map((goal) => (
-                  <option key={goal.id} value={goal.id}>
-                    {goal.title}
-                  </option>
+                  <option key={goal.id} value={goal.id}>{goal.title}</option>
                 ))}
               </Select>
               <Select
@@ -157,14 +357,12 @@ export default function AssetsPage() {
                   resetPage()
                 }}
                 className="w-28"
-                aria-label="按来源筛选"
+                aria-label="按场景方式筛选"
               >
-                <option value="all">全部来源</option>
-                <option value="import">本地导入</option>
+                <option value="all">全部方式</option>
+                <option value="import">自由漫游</option>
                 {Object.entries(SOURCE_TYPE_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
+                  <option key={value} value={value}>{label}</option>
                 ))}
               </Select>
               <Select
@@ -178,9 +376,7 @@ export default function AssetsPage() {
               >
                 <option value="all">任务状态</option>
                 {Object.entries(TASK_STATUS_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
+                  <option key={value} value={value}>{label}</option>
                 ))}
               </Select>
               <Select
@@ -197,40 +393,16 @@ export default function AssetsPage() {
                 <option value="30">最近 30 天</option>
               </Select>
             </div>
-            <div className="flex items-center gap-1 xl:ml-auto">
-              <span className="mr-2 text-label text-ink-400">
-                <AnimatedNumber value={rows.length} /> 个资产
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setView('grid')
-                  resetPage()
-                }}
-                className={cn(
-                  'inline-flex size-8 items-center justify-center rounded-md transition',
-                  view === 'grid' ? 'bg-brand-50 text-brand-600' : 'text-ink-400 hover:bg-ink-100',
-                )}
-                aria-label="卡片视图"
-              >
-                <LayoutGrid className="size-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setView('table')
-                  resetPage()
-                }}
-                className={cn(
-                  'inline-flex size-8 items-center justify-center rounded-md transition',
-                  view === 'table' ? 'bg-brand-50 text-brand-600' : 'text-ink-400 hover:bg-ink-100',
-                )}
-                aria-label="表格视图"
-              >
-                <List className="size-4" />
-              </button>
-            </div>
-          </div>
+          </details>
+          {hasFilters && rows.length > 0 && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="absolute right-4 top-2 h-8 rounded-md px-2 text-caption font-medium text-brand-700 hover:bg-brand-50 focus-visible:outline-2 focus-visible:outline-brand-500 sm:right-5"
+            >
+              清除筛选
+            </button>
+          )}
         </div>
 
         {rows.length === 0 ? (
@@ -248,19 +420,7 @@ export default function AssetsPage() {
                   <Button icon={<Plus />}>前往场景生成中心</Button>
                 </Link>
               ) : (
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setQuery('')
-                    setLearnerFilter('all')
-                    setGoalFilter('all')
-                    setSourceFilter('all')
-                    setTaskStatusFilter('all')
-                    setDateFilter('all')
-                  }}
-                >
-                  清除筛选
-                </Button>
+                <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
               )
             }
           />
@@ -272,11 +432,11 @@ export default function AssetsPage() {
                 const goal = asset.trainingGoalId ? goalMap.get(asset.trainingGoalId) : undefined
                 const task = tasksById.get(asset.taskId)
                 const imported = Boolean(task?.result?.roamPreview)
+                const purpose = assetPurpose(asset, task)
                 return (
-                  <Link
+                  <article
                     key={asset.id}
-                    to={`/assets/${asset.id}`}
-                    className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-white transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card card-tactile"
+                    className="studio-library-card card-tactile group relative isolate flex h-full flex-col overflow-hidden border border-line hover:border-brand-200"
                   >
                     <div className="relative">
                       <SceneAssetPreview
@@ -292,31 +452,38 @@ export default function AssetsPage() {
                     </div>
                     <div className="flex flex-1 flex-col p-4">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="min-w-0 flex-1 text-balance text-label font-medium leading-6 text-ink-800">
-                          {asset.name}
+                        <h3 className="min-w-0 flex-1 text-balance text-title font-semibold leading-6 text-ink-900">
+                          <Link
+                            to={`/assets/${asset.id}`}
+                            className="after:absolute after:inset-0 after:rounded-panel after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-brand-500 focus-visible:after:ring-inset"
+                          >
+                            {asset.name}
+                          </Link>
                         </h3>
                         <Badge tone="neutral" className="shrink-0">{asset.sceneType}</Badge>
                       </div>
-                      <p className="mt-1 line-clamp-2-safe text-caption leading-5 text-ink-400">
+                      <p className="mt-1 line-clamp-2-safe text-caption leading-5 text-ink-500">
                         {asset.description}
                       </p>
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {asset.tags.slice(0, 3).map((tag) => (
-                          <span
-                            key={tag}
-                            className="rounded-md bg-ink-50 px-1.5 py-0.5 text-caption text-ink-500"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
+                      <TagChips tags={asset.tags} selected={tagFilter} onSelect={selectTag} />
                       <div className="mt-auto pt-3">
                         <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5 text-caption text-ink-400">
                           <span className="truncate">
                             {imported ? '自由漫游' : learner?.name ?? '未关联学员'}
                             {goal ? ` · ${goal.category}` : ''}
                           </span>
+                          {purpose && <Badge tone="brand" className="shrink-0">{purpose}</Badge>}
                           <span className="shrink-0">{relativeTime(asset.createdAt)}</span>
+                          <Button
+                            className="relative z-10 shrink-0 text-danger-600"
+                            size="sm"
+                            variant="ghost"
+                            icon={<Trash2 />}
+                            aria-label={`删除场景 ${asset.name}`}
+                            onClick={() => setRemoving(asset)}
+                          >
+                            删除
+                          </Button>
                         </div>
                       </div>
                       {task && !imported && (
@@ -325,11 +492,11 @@ export default function AssetsPage() {
                         </p>
                       )}
                     </div>
-                  </Link>
+                  </article>
                 )
               })}
             </div>
-            <Pagination page={page} pageSize={pageSize} total={rows.length} onChange={setPage} />
+            <Pagination page={currentPage} pageSize={pageSize} total={rows.length} onChange={setPage} />
           </>
         ) : (
           <>
@@ -339,7 +506,7 @@ export default function AssetsPage() {
                 <TH>场景类型</TH>
                 <TH>关联学员</TH>
                 <TH>训练目标</TH>
-                <TH>输入来源</TH>
+                <TH>场景方式</TH>
                 <TH>创建时间</TH>
                 <TH className="text-right">操作</TH>
               </THead>
@@ -348,6 +515,7 @@ export default function AssetsPage() {
                   const learner = asset.learnerId ? learnerMap.get(asset.learnerId) : undefined
                   const goal = asset.trainingGoalId ? goalMap.get(asset.trainingGoalId) : undefined
                   const task = tasksById.get(asset.taskId)
+                  const purpose = assetPurpose(asset, task)
                   return (
                     <TR key={asset.id} onClick={() => navigate(`/assets/${asset.id}`)}>
                       <TD>
@@ -360,12 +528,11 @@ export default function AssetsPage() {
                           <div className="min-w-0">
                             <p className="truncate text-label font-medium text-ink-800">{asset.name}</p>
                             <p className="text-caption text-ink-400">{asset.description.slice(0, 30)}</p>
+                            <TagChips tags={asset.tags} selected={tagFilter} onSelect={selectTag} />
                           </div>
                         </div>
                       </TD>
-                      <TD>
-                        <Badge tone="neutral">{asset.sceneType}</Badge>
-                      </TD>
+                      <TD><Badge tone="neutral">{asset.sceneType}</Badge></TD>
                       <TD>{learner?.name ?? '—'}</TD>
                       <TD>
                         <p className="max-w-[200px] truncate text-label text-ink-600">
@@ -373,14 +540,17 @@ export default function AssetsPage() {
                         </p>
                       </TD>
                       <TD>
-                        {task?.result?.roamPreview
-                          ? <Badge tone="neutral">本地导入</Badge>
-                          : <SourceTypeBadge sourceType={asset.sourceType} />}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {task?.result?.roamPreview
+                            ? <Badge tone="neutral">自由漫游</Badge>
+                            : <SourceTypeBadge sourceType={asset.sourceType} />}
+                          {purpose && <Badge tone="brand">{purpose}</Badge>}
+                        </div>
                       </TD>
                       <TD>{formatDate(asset.createdAt)}</TD>
                       <TD>
                         <div
-                          className="flex justify-end"
+                          className="flex items-center justify-end gap-1"
                           onClick={(event) => event.stopPropagation()}
                         >
                           <Link
@@ -389,6 +559,16 @@ export default function AssetsPage() {
                           >
                             查看详情
                           </Link>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-danger-600"
+                            icon={<Trash2 />}
+                            aria-label={`删除场景 ${asset.name}`}
+                            onClick={() => setRemoving(asset)}
+                          >
+                            删除
+                          </Button>
                         </div>
                       </TD>
                     </TR>
@@ -396,10 +576,11 @@ export default function AssetsPage() {
                 })}
               </TBody>
             </DataTable>
-            <Pagination page={page} pageSize={pageSize} total={rows.length} onChange={setPage} />
+            <Pagination page={currentPage} pageSize={pageSize} total={rows.length} onChange={setPage} />
           </>
         )}
       </Card>
+      <SceneAssetRemovalDialog asset={removing} onClose={() => setRemoving(null)} />
     </div>
   )
 }

@@ -76,7 +76,3 @@ export function latestPsychTestResult(
 ): PsychTestResult | undefined {
   return listPsychTestResults(learnerId).find((item) => (mode ? item.mode === mode : true))
 }
-
-export function psychTestResultById(id: string): PsychTestResult | undefined {
-  return readAll().find((item) => item.id === id)
-}

@@ -1,18 +1,32 @@
+﻿function ConvertTo-NodeVersionInfo([string]$VersionText) {
+  $match = [regex]::Match([string]$VersionText, 'v?(\d+)\.(\d+)\.(\d+)')
+  if (-not $match.Success) { return $null }
+  return [pscustomobject]@{
+    Major = [int]$match.Groups[1].Value
+    Minor = [int]$match.Groups[2].Value
+    Patch = [int]$match.Groups[3].Value
+    Text = $VersionText.Trim()
+  }
+}
+
 function Get-NodeVersionInfo([string]$NodePath) {
   try {
     $versionText = (& $NodePath --version 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return $null }
-    $match = [regex]::Match($versionText, 'v?(\d+)\.(\d+)\.(\d+)')
-    if (-not $match.Success) { return $null }
-    return [pscustomobject]@{
-      Major = [int]$match.Groups[1].Value
-      Minor = [int]$match.Groups[2].Value
-      Patch = [int]$match.Groups[3].Value
-      Text = $versionText
-    }
+    return ConvertTo-NodeVersionInfo $versionText
   } catch {
     return $null
   }
+}
+
+# Windows 上 Node.js 24.0-24.15 的 libuv 在 TCP connect 路径会触发栈缓冲区溢出，
+# 进程静默退出并返回 0xC0000409（3221226505）。本项目 Vite 开发代理转发 /api
+# 和本地数据库连接都会走本机 TCP，启动后几十秒即可触发。24.16.0 起修复。
+function Test-NodeVersionWindowsSafe([object]$Version) {
+  if (-not $Version) { return $false }
+  if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) { return $true }
+  if ($Version.Major -eq 24 -and $Version.Minor -lt 16) { return $false }
+  return $true
 }
 
 function Download-File([string]$Uri, [string]$OutFile, [int]$TimeoutSec = 300) {
@@ -56,7 +70,9 @@ function Install-PortableNode([string]$ProjectRoot) {
         Write-Host "[deps] Reading Node.js LTS releases from $baseUrl..."
         Download-File -Uri "$baseUrl/index.json" -OutFile $indexPath -TimeoutSec 60
         $releases = Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json
-        $candidate = $releases | Where-Object { $_.lts } | Select-Object -First 1
+        $candidate = $releases | Where-Object {
+          $_.lts -and (Test-NodeVersionWindowsSafe (ConvertTo-NodeVersionInfo ([string]$_.version)))
+        } | Select-Object -First 1
         if ($candidate) {
           $release = $candidate
           $indexBase = $baseUrl
@@ -124,7 +140,8 @@ function Install-PortableNode([string]$ProjectRoot) {
 function Resolve-NodeRuntime {
   param(
     [Parameter(Mandatory = $true)][string]$ProjectRoot,
-    [switch]$AllowDownload
+    [switch]$AllowDownload,
+    [switch]$AllowUnsafeVersion
   )
 
   $candidates = @()
@@ -138,6 +155,10 @@ function Resolve-NodeRuntime {
     if (-not $version) { continue }
     $isSupported = $version.Major -gt 20 -or ($version.Major -eq 20 -and $version.Minor -ge 19)
     if (-not $isSupported) { continue }
+    if (-not $AllowUnsafeVersion -and -not (Test-NodeVersionWindowsSafe $version)) {
+      Write-Host "[deps] 跳过 Node.js $($version.Text)（$candidate）：Windows 上 24.0-24.15 存在本机 TCP 连接崩溃问题（0xC0000409），需要 24.16 及以上。"
+      continue
+    }
 
     $npmPath = Join-Path (Split-Path -Parent $candidate) 'npm.cmd'
     if (-not (Test-Path -LiteralPath $npmPath)) {
@@ -156,7 +177,7 @@ function Resolve-NodeRuntime {
   }
 
   if (-not $AllowDownload) {
-    throw 'Node.js >= 20.19 and npm are required. Run without -CheckOnly to download a portable Node.js LTS automatically.'
+    throw '需要 Node.js 20.19 及以上；Windows 上 Node.js 24.0-24.15 存在本机 TCP 连接崩溃问题（0xC0000409），请升级到 24.16 及以上。运行启动脚本（不要加 -CheckOnly）会自动下载修复版便携运行时。'
   }
 
   Write-Host '[deps] A usable Node.js/npm pair was not found. Preparing a project-local runtime...'

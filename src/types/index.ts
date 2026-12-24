@@ -3,15 +3,9 @@ import type { SceneRepresentation, SceneTrainingPlan } from './training'
 import type { MonthlyDimensionInsights } from '../../server/src/config/monthlyDimensionInsights'
 import type { SceneRoamPreview } from '../../server/src/schemas/sceneLibrary'
 
-export type AbilityDimensionKey =
-  | 'communication'
-  | 'social'
-  | 'attention'
-  | 'emotion'
-  | 'adaptation'
-  | 'dailyLiving'
-  | 'cognition'
-  | 'learning'
+import type { AbilityDimensionKey, EvidenceSource, FusionDimensionKey } from '../../server/src/config/fusionConfig'
+
+export type { AbilityDimensionKey, EvidenceSource, FusionDimensionKey }
 
 export type LearnerStatus = 'active' | 'paused' | 'archived'
 
@@ -365,29 +359,16 @@ export interface MockDatabase {
   fusionOverrides: FusionOverride[]
   profileFeedbacks: ProfileFeedback[]
   profileRevisions: ProfileRevision[]
+  neuroRecords: import('./neuro').NeuroRecord[]
 }
+
+export * from './neuro'
 
 /* ==========================================================================
  * 多模态能力证据 / 融合评分 / 交互反馈
  * 说明：AbilityDimensionKey 保持 legacy 8 键不变（人工评分、dimensionInsights、
  * ability_assessments.scores 的既有契约）；新增维度只存在于「融合层」。
  * ========================================================================== */
-
-export type FusionDimensionKey =
-  | AbilityDimensionKey
-  | 'motorCoordination'
-  | 'sensoryPerception'
-  | 'executiveFunction'
-  | 'peerPlay'
-
-export type EvidenceSource =
-  | 'manual'
-  | 'questionnaire'
-  | 'handwriting'
-  | 'speech'
-  | 'motion'
-  | 'interaction'
-  | 'multimodal'
 
 export type AnalyzerKind = 'handwriting' | 'speech' | 'motion' | 'interaction' | 'multimodal'
 export type ObservationKind =

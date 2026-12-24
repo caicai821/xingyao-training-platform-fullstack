@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { AppConfig } from '../config/env.js'
+import { DEFAULT_LLM_MODEL, type AppConfig } from '../config/env.js'
 import { PROFILE_BASIS, type ProfileBasisKey } from '../config/profileBasis.js'
 import { chatJson } from './llmClient.js'
 import type { AnalyzerKind } from './types.js'
@@ -17,7 +17,9 @@ export type MonthlyDimensionGenerator = (input: {
   history: MonthlyObservation[]
 }) => Promise<Partial<Record<ProfileBasisKey, string>>>
 
-const PROMPT_LIMIT = 32_000
+// 单次提示字符上限：自部署 Qwen 上下文为 32768 tokens（含输入、思考与输出），
+// 留出系统提示、思考与输出余量，超长历史会先分组归纳再综合。
+const PROMPT_LIMIT = 18_000
 const resultSchema = z.object({
   dimensions: z.record(z.string(), z.string().trim().min(8).max(280)),
 })
@@ -35,8 +37,9 @@ export function resolveProfileTextModel(config: AppConfig) {
   return {
     baseUrl: provider.url,
     apiKey: provider.token,
-    model: provider.model ?? 'deepseek-flash',
+    model: provider.model ?? DEFAULT_LLM_MODEL,
     thinking: provider.thinking ?? 'disabled',
+    chatTemplateKwargs: provider.chatTemplateKwargs,
     timeoutMs: provider.timeoutMs,
   } as const
 }
@@ -44,7 +47,7 @@ export function resolveProfileTextModel(config: AppConfig) {
 export function createMonthlyDimensionGenerator(config: AppConfig): MonthlyDimensionGenerator {
   return async ({ latestAnalysis, history }) => {
     const resolved = resolveProfileTextModel(config)
-    if (!resolved) throw new Error('未配置可综合画像的外接大模型')
+    if (!resolved) throw new Error('未配置可用大模型（自部署 Qwen 或外接 API）')
     const chatConfig = resolved
 
     async function summarize(previous: MonthlyObservation[], current: MonthlyObservation[] = [], intermediate = false) {

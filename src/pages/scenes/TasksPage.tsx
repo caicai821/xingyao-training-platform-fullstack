@@ -1,3 +1,4 @@
+import { dateCutoff, matchesTask } from '@/lib/selectors'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Box, Image as ImageIcon, Plus, RefreshCw } from 'lucide-react'
@@ -23,6 +24,7 @@ import {
   Tabs,
 } from '@/components/ui'
 import { Alert, Badge, ProgressBar } from '@/components/ui/feedback'
+import { BulkRemoval } from '@/components/domain/BulkRemoval'
 import { SourceTypeBadge, TaskStatusBadge } from '@/components/domain/StatusBadges'
 import { ScenePreview } from '@/components/domain/ScenePreview'
 import { TaskBoard } from '@/components/scenes/TaskBoard'
@@ -40,7 +42,7 @@ const RESULT_PAGE_SIZE = 12
 export default function TasksPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { tasks, learners, assets, refreshTasks, taskRefreshError } = useAppData()
+  const { tasks, learners, assets, services, refreshTasks, taskRefreshError } = useAppData()
   const { toast } = useToast()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | SceneTaskStatus>('all')
@@ -81,29 +83,14 @@ export default function TasksPage() {
 
   const rows = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    const dateLimit =
-      dateFilter === '7'
-        ? 7 * 24 * 3600 * 1000
-        : dateFilter === '30'
-          ? 30 * 24 * 3600 * 1000
-          : null
-    return tasks
-      .filter((task) => (statusFilter === 'all' ? true : task.status === statusFilter))
-      .filter((task) => (sourceFilter === 'all' ? true : task.sourceType === sourceFilter))
-      .filter((task) => (learnerFilter === 'all' ? true : task.learnerId === learnerFilter))
-      .filter((task) => {
-        if (!dateLimit) return true
-        return Date.now() - new Date(task.createdAt).getTime() <= dateLimit
-      })
-      .filter((task) => {
-        if (!keyword) return true
-        return (
-          task.sceneName.toLowerCase().includes(keyword) ||
-          task.code.toLowerCase().includes(keyword) ||
-          (task.sourceType !== 'script' && task.prompt?.toLowerCase().includes(keyword))
-        )
-      })
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    const cutoff = dateCutoff(dateFilter)
+    return tasks.filter((task) =>
+      (statusFilter === 'all' || task.status === statusFilter) &&
+      (sourceFilter === 'all' || task.sourceType === sourceFilter) &&
+      (learnerFilter === 'all' || task.learnerId === learnerFilter) &&
+      (cutoff === null || Date.parse(task.createdAt) >= cutoff) &&
+      matchesTask(task, keyword),
+    ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
   }, [dateFilter, learnerFilter, query, sourceFilter, statusFilter, tasks])
 
   const paged = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
@@ -236,6 +223,14 @@ export default function TasksPage() {
         description="跟踪所有场景生成任务的状态、进度与结果，并可切换到已完成结果的预览。"
         actions={
           <>
+            <BulkRemoval
+              items={(view === 'results' ? succeededTasks : rows)
+                .filter((task) => canArchiveSceneTask(task, assetTaskIds.has(task.id)))
+                .map(({ id, sceneName, code }) => ({ id, name: sceneName, detail: code }))}
+              description="正在排队或生成的任务请先取消。任务关联的场景仍在资产库时，请先移除资产。"
+              onRemove={services.tasks.archive}
+              onFinished={() => refreshTasks()}
+            />
             <Button
               variant="outline"
               icon={<RefreshCw />}

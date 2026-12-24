@@ -79,6 +79,7 @@ async function main() {
   )
   killProjectPid(state.frontendPid)
   killProjectPid(state.backendPid)
+  killProjectPid(state.asrTunnelPid)
   if (state.dbStartedByUs) {
     const deadline = Date.now() + 10000
     while (fs.existsSync(stateFile) && Date.now() < deadline) {

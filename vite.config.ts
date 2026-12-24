@@ -3,6 +3,19 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
 
+// Windows 上 Node.js 24.0-24.15 的 libuv 在本机 TCP 连接路径会触发 0xC0000409 崩溃
+// （Vite 代理 /api 即可在几十秒内触发），24.16 起修复，这里提前拦截并给出明确提示。
+const [nodeMajorText = '0', nodeMinorText = '0'] = process.versions.node.split('.')
+if (
+  process.platform === 'win32' &&
+  Number(nodeMajorText) === 24 &&
+  Number(nodeMinorText) < 16
+) {
+  throw new Error(
+    `Windows 上 Node.js 24.0-24.15 存在本机 TCP 连接崩溃问题（0xC0000409），当前为 ${process.versions.node}。请升级到 Node.js 24.16 及以上，或通过「启动项目.bat」启动以自动使用项目内修复版运行时。`,
+  )
+}
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {

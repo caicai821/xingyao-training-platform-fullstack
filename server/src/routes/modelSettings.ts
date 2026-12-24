@@ -29,4 +29,17 @@ export async function modelSettingsRoutes(app: FastifyInstance, deps: RouteDeps,
   }, async (request, reply) => {
     return sendData(reply, await settings.test(request.body))
   })
+
+  server.post('/settings/ai-model/quick-connect', {
+    schema: {
+      tags: ['系统设置'],
+      summary: '一键直连自部署 Qwen 模型（管理员）',
+      description:
+        '检查自部署 Qwen 服务，必要时通过 SSH 在 GPU 服务器上执行启动脚本并建立本机隧道；验证模型连接后启用该模型。',
+    },
+    preHandler: requireAdmin,
+  }, async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    return sendData(reply, await settings.quickConnect())
+  })
 }

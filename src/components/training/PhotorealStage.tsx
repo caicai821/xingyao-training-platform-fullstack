@@ -5,7 +5,7 @@ import { AlertCircle, Loader2, Move3d, RotateCcw, ScanLine, Video } from 'lucide
 import { cn } from '@/lib/utils'
 import { PanoramaViewer } from '@/components/domain/PanoramaViewer'
 import type { CameraAnchor, SceneHotspot, SceneRepresentation } from '@/types/training'
-import { enableSceneWalking } from './sceneWalking'
+import { enableCameraWalking } from './sceneWalking'
 import { applyWallProjection, type WallProjection } from '@/components/scenes/projectionRoom'
 
 export interface PhotorealStageControls {
@@ -21,6 +21,8 @@ interface PhotorealStageProps {
   hotspots?: SceneHotspot[]
   onHotspotClick?: (hotspot: SceneHotspot) => void
   onReady?: (ready: boolean) => void
+  onLoadState?: (state: 'loading' | 'ready' | 'error') => void
+  originalPanorama?: boolean
   browseMode?: boolean
   walkSpeed?: number
   controlsRef?: Ref<PhotorealStageControls>
@@ -120,6 +122,8 @@ export function PhotorealStage({
   hotspots = [],
   onHotspotClick,
   onReady,
+  onLoadState,
+  originalPanorama = false,
   browseMode,
   walkSpeed,
   controlsRef,
@@ -150,6 +154,8 @@ export function PhotorealStage({
           autoRotateDefault={false}
           reducedMotion={reducedMotion}
           projection={projection}
+          originalPanorama={originalPanorama}
+          onLoadState={onLoadState}
         />
         <HotspotOverlay
           hotspots={hotspots}
@@ -179,6 +185,7 @@ export function PhotorealStage({
         hotspots={hotspots}
         onHotspotClick={onHotspotClick}
         onReady={onReady}
+        onLoadState={onLoadState}
         browseMode={browseMode}
         walkSpeed={walkSpeed}
         controlsRef={controlsRef}
@@ -230,6 +237,7 @@ function SplatStage({
   hotspots,
   onHotspotClick,
   onReady,
+  onLoadState,
   browseMode,
   walkSpeed,
   controlsRef,
@@ -247,6 +255,7 @@ function SplatStage({
   hotspots: SceneHotspot[]
   onHotspotClick?: (hotspot: SceneHotspot) => void
   onReady?: (ready: boolean) => void
+  onLoadState?: (state: 'loading' | 'ready' | 'error') => void
   browseMode?: boolean
   walkSpeed?: number
   controlsRef?: Ref<PhotorealStageControls>
@@ -287,7 +296,8 @@ function SplatStage({
 
   useEffect(() => {
     onReady?.(!loading && !error)
-  }, [loading, error, onReady])
+    onLoadState?.(error ? 'error' : loading ? 'loading' : 'ready')
+  }, [loading, error, onReady, onLoadState])
 
   useEffect(() => {
     const container = containerRef.current
@@ -530,7 +540,7 @@ function SplatStage({
       cancelAnimationFrame(animRef.current)
     }
     const walking = walkSpeed
-      ? enableSceneWalking(container, camera, walkSpeed, () => Boolean(boxRef.current), stopCameraAnimation, scheduleRender)
+      ? enableCameraWalking(container, camera, walkSpeed, () => Boolean(boxRef.current), stopCameraAnimation, scheduleRender)
       : undefined
     const resetView = () => {
       walking?.stop()

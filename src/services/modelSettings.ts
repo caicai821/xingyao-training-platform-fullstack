@@ -1,4 +1,10 @@
-import type { ModelConnectionTest, ModelSettings, ModelSettingsInput, ModelSettingsUpdate } from '@/types/modelSettings'
+import type {
+  DirectModelQuickConnectResult,
+  ModelConnectionTest,
+  ModelSettings,
+  ModelSettingsInput,
+  ModelSettingsUpdate,
+} from '@/types/modelSettings'
 import { apiRequest } from './http'
 
 const path = '/settings/ai-model'
@@ -13,4 +19,7 @@ export const modelSettingsApi = {
     method: 'POST',
     body: JSON.stringify(input),
   }, { timeoutMs: 25_000 }),
+  quickConnectDirectModel: () => apiRequest<DirectModelQuickConnectResult>(`${path}/quick-connect`, {
+    method: 'POST',
+  }, { timeoutMs: 120_000 }),
 }

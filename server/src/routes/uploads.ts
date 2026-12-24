@@ -10,6 +10,7 @@ import {
   getUpload,
   getUploadContent,
   saveEvidenceUpload,
+  saveNeuroReportUpload,
   saveUpload,
 } from '../services/uploads.js'
 import { badRequest } from '../utils/errors.js'
@@ -52,7 +53,11 @@ export async function uploadRoutes(app: FastifyInstance, deps: RouteDeps) {
         expiresAt,
         query.signature,
       )
-      if (valid) return
+      if (valid) {
+        // 神经评估报告仅允许登录会话读取，通用短期签名链接不适用于该用途。
+        const file = await getUpload(deps.prisma, params.id)
+        if (file.purpose !== 'NEURO_REPORT') return
+      }
     }
     const token = request.cookies[deps.config.sessionCookieName]
     const session = await authenticate(deps.prisma, deps.config, token)
@@ -65,9 +70,9 @@ export async function uploadRoutes(app: FastifyInstance, deps: RouteDeps) {
     {
       schema: {
         tags: ['文件上传'],
-        summary: '上传图片',
+        summary: '上传图片或神经评估报告原件',
         description:
-          '仅支持 JPG/PNG/WebP，默认最大 2 MB。服务端会校验文件内容签名并使用随机文件名存储，返回受控访问引用。',
+          '默认仅支持 JPG/PNG/WebP 图片（最大 2 MB）；携带 purpose=EVIDENCE 时按证据媒体上传；携带 purpose=NEURO_REPORT 时支持 PDF 或图片作为报告原件，仅登录会话可读取并记录访问审计。',
       },
       preHandler: deps.requireAuth,
     },
@@ -85,17 +90,22 @@ export async function uploadRoutes(app: FastifyInstance, deps: RouteDeps) {
       }
       const actor = currentUser(request)
       const fields = readFormFields(part)
+      const neuroRequested = fields.purpose === 'NEURO_REPORT'
       // 未携带任何可选字段时走既有图片上传链路，行为完全不变
       const evidenceRequested =
         fields.purpose === 'EVIDENCE' ||
         fields.category !== undefined ||
         fields.guardianConsent !== undefined
-      const file = evidenceRequested
-        ? await saveEvidenceUpload(deps.prisma, deps.config, actor.id, part, {
-            category: fields.category,
+      const file = neuroRequested
+        ? await saveNeuroReportUpload(deps.prisma, deps.config, actor.id, part, {
             guardianConsent: fields.guardianConsent === 'true',
           })
-        : await saveUpload(deps.prisma, deps.config, actor.id, part)
+        : evidenceRequested
+          ? await saveEvidenceUpload(deps.prisma, deps.config, actor.id, part, {
+              category: fields.category,
+              guardianConsent: fields.guardianConsent === 'true',
+            })
+          : await saveUpload(deps.prisma, deps.config, actor.id, part)
       // fields.learnerId 由证据样本创建链路使用，普通上传忽略即可
       return sendCreated(reply, serializeUpload(file, serializerOptions))
     },
@@ -138,17 +148,17 @@ export async function uploadRoutes(app: FastifyInstance, deps: RouteDeps) {
       )
       // 儿童证据音视频的访问审计：记录谁在何时以何种凭据读取了哪个文件。
       // 单机构全员可见模型下不做拦截，日志为将来按学员授权保留追溯依据。
-      if (file.purpose === 'EVIDENCE') {
+      if (file.purpose === 'EVIDENCE' || file.purpose === 'NEURO_REPORT') {
         request.log.info(
           {
-            audit: 'EVIDENCE_ACCESS',
+            audit: file.purpose === 'NEURO_REPORT' ? 'NEURO_REPORT_ACCESS' : 'EVIDENCE_ACCESS',
             fileId: file.id,
             actorId: request.authUser?.id ?? null,
             via: request.authUser ? 'session' : 'signed-url',
             ip: request.ip,
             download,
           },
-          'evidence file accessed',
+          file.purpose === 'NEURO_REPORT' ? 'neuro report file accessed' : 'evidence file accessed',
         )
       }
       reply

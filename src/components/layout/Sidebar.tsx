@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   LogOut,
@@ -14,6 +15,7 @@ import {
 import { BrandMark } from '@/components/brand/BrandMark'
 import { useAppData } from '@/context/AppDataContext'
 import { useAuth } from '@/context/AuthContext'
+import { THEME_PALETTE_LABELS, type ThemePalette } from '@/context/ThemeContext'
 import { roleLabel } from '@/services/auth'
 import { cn } from '@/lib/utils'
 import { NAV_SECTIONS, resolveActiveNav, type NavItem } from '@/lib/navigation'
@@ -32,18 +34,22 @@ export function Sidebar({
   onNavigate,
   className,
   theme = 'light',
+  palette = 'jade',
   collapsed = false,
   inactive = false,
   onThemeChange,
+  onPaletteChange,
   onClose,
 }: {
   pathname: string
   onNavigate?: () => void
   className?: string
   theme?: SidebarTheme
+  palette?: ThemePalette
   collapsed?: boolean
   inactive?: boolean
   onThemeChange?: (theme: SidebarTheme) => void
+  onPaletteChange?: (palette: ThemePalette) => void
   onClose?: () => void
 }) {
   const navigate = useNavigate()
@@ -59,7 +65,7 @@ export function Sidebar({
   const activeGroupId = NAV_SECTIONS.flatMap((section) => section.items).find((item) =>
     item.children?.some((child) => child.id === activeId),
   )?.id
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ profiles: true })
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ profiles: true, neuro: true })
   const [flyout, setFlyout] = useState<CollapsedFlyout | null>(null)
   const flyoutRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -457,66 +463,88 @@ export function Sidebar({
           )}
         </div>
 
-        {onThemeChange && (
-          <>
-            {!collapsed && (
-              <p className="sb-theme-caption mt-2.5 px-1 text-[10px] font-medium tracking-[0.08em]">
-                外观
-              </p>
-            )}
-            <div
-              className={cn(
-                'sb-theme flex items-center rounded-full p-0.5',
-                collapsed ? 'mt-2 h-8' : 'mt-1',
-              )}
+        {onThemeChange && (collapsed ? (
+          <div className="sb-theme mt-2 flex h-8 items-center rounded-full p-0.5">
+            <button
+              type="button"
+              onClick={() => onThemeChange(theme === 'light' ? 'dark' : 'light')}
+              aria-label={theme === 'light' ? '切换深色主题' : '切换浅色主题'}
+              title={theme === 'light' ? '切换深色主题' : '切换浅色主题'}
+              className="sb-theme-btn flex h-7 w-full items-center justify-center rounded-full"
             >
-              {collapsed ? (
-                <button
-                  type="button"
-                  onClick={() => onThemeChange(theme === 'light' ? 'dark' : 'light')}
-                  title="切换全站主题"
-                  aria-label="切换全站主题"
-                  className="sb-theme-btn flex h-7 w-full items-center justify-center rounded-full"
-                >
-                  <span className="sb-icon-plate size-5" aria-hidden="true">
-                    {theme === 'light' ? (
-                      <Moon className="size-3.5" strokeWidth={1.8} />
-                    ) : (
-                      <Sun className="size-3.5" strokeWidth={1.8} />
-                    )}
-                  </span>
-                </button>
+              {theme === 'light' ? (
+                <Moon className="size-3.5" strokeWidth={1.8} />
               ) : (
-                <>
+                <Sun className="size-3.5" strokeWidth={1.8} />
+              )}
+            </button>
+          </div>
+        ) : (
+          <details className="sb-appearance group/appearance mt-2 rounded-[14px] p-1">
+            <summary className="sb-appearance-toggle flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-[10px] px-2 text-xs font-medium [&::-webkit-details-marker]:hidden">
+              <span className="flex-1">外观</span>
+              <span className="sb-theme-caption flex items-center gap-1.5 text-[11px] group-open/appearance:invisible">
+                <span
+                  data-swatch={palette}
+                  className="sb-palette-swatch size-3 shrink-0 rounded-full"
+                  aria-hidden="true"
+                />
+                {THEME_PALETTE_LABELS[palette]} · {theme === 'light' ? '浅色' : '深色'}
+              </span>
+              <ChevronDown
+                className="size-3.5 shrink-0 group-open/appearance:rotate-180 motion-safe:transition-transform"
+                aria-hidden="true"
+              />
+            </summary>
+            <div className="mt-1 space-y-1.5 px-0.5 pb-0.5">
+              <div
+                role="group"
+                aria-label="明暗模式"
+                className="sb-theme grid grid-cols-2 rounded-full p-0.5"
+              >
+                {(['light', 'dark'] as const).map((mode) => (
                   <button
+                    key={mode}
                     type="button"
-                    onClick={() => onThemeChange('light')}
-                    aria-pressed={theme === 'light'}
-                    title="浅色主题"
-                    className="sb-theme-btn flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full text-[11px] font-medium"
+                    onClick={() => onThemeChange(mode)}
+                    aria-pressed={theme === mode}
+                    className="sb-theme-btn flex h-7 items-center justify-center gap-1.5 rounded-full text-[11px] font-medium"
                   >
-                    <span className="sb-icon-plate size-5" aria-hidden="true">
-                      <Sun className="size-3" strokeWidth={1.8} />
-                    </span>
-                    浅色
+                    {mode === 'light' ? (
+                      <Sun className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <Moon className="size-3.5" aria-hidden="true" />
+                    )}
+                    {mode === 'light' ? '浅色' : '深色'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onThemeChange('dark')}
-                    aria-pressed={theme === 'dark'}
-                    title="深色主题"
-                    className="sb-theme-btn flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full text-[11px] font-medium"
-                  >
-                    <span className="sb-icon-plate size-5" aria-hidden="true">
-                      <Moon className="size-3" strokeWidth={1.8} />
-                    </span>
-                    深色
-                  </button>
-                </>
+                ))}
+              </div>
+              {onPaletteChange && (
+                <div role="group" aria-label="主题配色" className="grid grid-cols-2 gap-1.5">
+                  {Object.entries(THEME_PALETTE_LABELS).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => onPaletteChange(key as ThemePalette)}
+                      aria-pressed={palette === key}
+                      className="sb-theme-btn sb-palette-btn flex h-7 min-w-0 items-center gap-1.5 rounded-[8px] px-2 text-[11px] font-medium"
+                    >
+                      <span
+                        data-swatch={key}
+                        className="sb-palette-swatch size-3.5 shrink-0 rounded-full"
+                        aria-hidden="true"
+                      />
+                      <span>{label}</span>
+                      {palette === key && (
+                        <Check className="ml-auto size-3 shrink-0" aria-hidden="true" />
+                      )}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
-          </>
-        )}
+          </details>
+        ))}
       </div>
     </div>
   )

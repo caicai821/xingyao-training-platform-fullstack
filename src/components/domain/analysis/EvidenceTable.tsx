@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, ScanLine } from 'lucide-react'
-import { EmptyState } from '@/components/ui'
+import { AnalysisEmptyState } from './AnalysisEmptyState'
 import { EVIDENCE_SOURCE_LABELS, FUSION_DIMENSIONS } from '@/lib/constants'
 import { formatDateTime } from '@/lib/utils'
 import type { AbilityEvidence, EvidenceSource } from '@/types'
@@ -130,7 +130,7 @@ export function EvidenceTable({ evidences }: { evidences: AbilityEvidence[] }) {
   }, [evidences])
 
   if (evidences.length === 0) {
-    return <EmptyState compact icon={<ScanLine />} title="暂无证据记录" />
+    return <AnalysisEmptyState kind="evidence" icon={<ScanLine />} title="暂无证据记录" />
   }
 
   return (

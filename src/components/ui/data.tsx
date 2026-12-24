@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button, IconButton } from './Button'
 import { Input } from './form'
@@ -607,65 +607,6 @@ export function Pagination({
           <ChevronRight />
         </IconButton>
       </div>
-    </div>
-  )
-}
-
-export function Stepper({
-  steps,
-  current,
-  className,
-}: {
-  steps: { title: string; description?: string }[]
-  current: number
-  className?: string
-}) {
-  return (
-    <div className={cn('flex w-full items-start', className)}>
-      {steps.map((item, index) => {
-        const done = index < current
-        const active = index === current
-        return (
-          <div key={item.title} className="flex min-w-0 flex-1 items-start last:flex-none">
-            <div className="flex min-w-0 flex-col items-center text-center sm:flex-row sm:items-start sm:text-left">
-              <div
-                className={cn(
-                  'flex size-8 shrink-0 items-center justify-center rounded-full border text-caption font-medium transition',
-                  done
-                    ? 'border-brand-600 bg-brand-600 text-white'
-                    : active
-                      ? 'border-brand-500 bg-white text-brand-700 ring-4 ring-brand-500/10'
-                      : 'border-line-strong bg-white text-ink-400',
-                )}
-              >
-                {done ? <Check className="size-4" /> : index + 1}
-              </div>
-              <div className="mt-2 min-w-0 sm:ml-2.5 sm:mt-1">
-                <p
-                  className={cn(
-                    'text-caption font-medium leading-5 sm:text-label',
-                    active ? 'text-ink-900' : done ? 'text-ink-700' : 'text-ink-400',
-                  )}
-                >
-                  {item.title}
-                </p>
-                {item.description && (
-                  <p className="mt-0.5 hidden text-caption leading-4 text-ink-400 sm:block">
-                    {item.description}
-                  </p>
-                )}
-              </div>
-            </div>
-            {index < steps.length - 1 && (
-              <div className="mx-2 mt-4 h-px flex-1 bg-line sm:mx-4">
-                <div
-                  className={cn('h-px bg-brand-500 transition-all', done ? 'w-full' : 'w-0')}
-                />
-              </div>
-            )}
-          </div>
-        )
-      })}
     </div>
   )
 }

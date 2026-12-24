@@ -3,11 +3,12 @@ import { MONTHLY_DIMENSION_INSIGHT_VERSION, monthlyObservationStart } from '../.
 import { sampleEvidenceSections } from '../../../server/src/config/sampleEvidenceText'
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ClipboardList, Sparkles, UserRound } from 'lucide-react'
+import { CheckCircle2, ClipboardList, Sparkles, Trash2, UserRound } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { NeuroProfileSection } from '@/components/domain/neuro/NeuroProfileSection'
 import {
   Badge,
   Button,
@@ -28,6 +29,97 @@ import {
 } from '@/lib/selectors'
 import { formatDate, formatDateTime } from '@/lib/utils'
 import type { AbilityDimensionKey, AbilityProfile } from '@/types'
+
+function ProfileHighlights({
+  profile,
+  summary,
+  learnerId,
+}: {
+  profile: AbilityProfile
+  summary: string
+  learnerId: string
+}) {
+  return (
+    <section className="border-t border-line px-4 py-4 sm:px-6 sm:py-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-label font-semibold text-ink-800">画像要点</h3>
+        <Link
+          to={`/profiles/analysis?learner=${encodeURIComponent(learnerId)}`}
+          className="text-caption font-medium text-brand-600 hover:text-brand-700"
+        >
+          查看依据和更新记录
+        </Link>
+      </div>
+
+      <div className="mt-3 flex flex-col gap-4">
+        {summary && (
+          <p className="whitespace-pre-line break-words text-body leading-7 text-ink-800">{summary}</p>
+        )}
+
+        {(profile.strengths.length > 0 || profile.developmentAreas.length > 0) && (
+          <div className="grid gap-4 md:grid-cols-2">
+            {profile.strengths.length > 0 && (
+              <div>
+                <p className="mb-2 text-label font-semibold text-success-600">做得好的地方</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {profile.strengths.map((item) => (
+                    <span
+                      key={item}
+                      className="rounded-md bg-success-50 px-2 py-1 text-caption text-success-600"
+                    >
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {profile.developmentAreas.length > 0 && (
+              <div>
+                <p className="mb-2 text-label font-semibold text-warning-600">
+                  还需要支持的地方
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {profile.developmentAreas.map((item) => (
+                    <span
+                      key={item}
+                      className="rounded-md bg-warning-50 px-2 py-1 text-caption text-warning-600"
+                    >
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {profile.recommendations.length > 0 && (
+          <div>
+            <p className="mb-2 text-label font-semibold text-ink-700">下一步可以怎么练</p>
+            <ul className="grid gap-x-6 gap-y-2 md:grid-cols-2">
+              {profile.recommendations.map((item, index) => (
+                <li key={item} className="flex gap-2 text-caption leading-6 text-ink-600">
+                  <span className="tnum shrink-0 font-semibold text-brand-600">{index + 1}.</span>
+                  <span className="min-w-0 break-words">{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {profile.observationSnapshot && (
+          <details className="border-t border-line pt-4">
+            <summary className="cursor-pointer text-caption font-semibold text-ink-700">补充观察记录</summary>
+            <p className="mt-1 whitespace-pre-line break-words text-caption leading-6 text-ink-500">
+              {profile.observationSnapshot}
+            </p>
+          </details>
+        )}
+      </div>
+    </section>
+  )
+}
 
 function ProfileDimensionDescriptions({ profile }: { profile?: AbilityProfile }) {
   const stored = profile?.monthlyDimensionInsights
@@ -102,6 +194,7 @@ export default function ProfilePage() {
   const { toast } = useToast()
   const [profileToDelete, setProfileToDelete] = useState<AbilityProfile>()
   const deletion = useAsyncAction()
+  const confirmation = useAsyncAction()
 
   const learner = learners.find((item) => item.id === learnerId)
   const latestAssessment = useMemo(
@@ -151,6 +244,7 @@ export default function ProfilePage() {
         <Card className="mt-5 p-0">
           <ProfileDimensionDescriptions />
         </Card>
+        <NeuroProfileSection learnerId={learner.id} learnerName={learner.name} className="mt-5 lg:grid-cols-2" />
       </div>
     )
   }
@@ -174,6 +268,19 @@ export default function ProfilePage() {
     : latestAssessment
       ? assessmentAverage(latestAssessment)
       : 0
+  const unconfirmed = latestProfile.status === 'unconfirmed'
+  const confirmProfile = async () => {
+    if (!unconfirmed || confirmation.pending) return
+    try {
+      await confirmation.run(async () => {
+        await services.profiles.confirm(latestProfile.id)
+        await refreshAll(true)
+      })
+      toast({ title: '能力画像已确认' })
+    } catch (cause) {
+      toast({ tone: 'error', title: '画像确认失败', description: errorMessage(cause) })
+    }
+  }
   return (
     <div className="animate-fade-up">
       <PageHeader
@@ -181,8 +288,28 @@ export default function ProfilePage() {
         description={`最近更新于 ${formatDateTime(latestProfile.updatedAt)}`}
         breadcrumbs={[{ label: '画像总览', to: '/profiles' }, { label: learner.name }]}
         actions={<>
-          <Button variant="outline" onClick={() => setProfileToDelete(latestProfile)}>删除画像</Button>
-          <Link to={`/scripts/new?learner=${learner.id}`}><Button>生成训练脚本</Button></Link>
+          <Button
+            variant="outline"
+            className="text-danger-600"
+            icon={<Trash2 />}
+            disabled={deletion.pending || confirmation.pending}
+            onClick={() => setProfileToDelete(latestProfile)}
+          >
+            删除画像
+          </Button>
+          {unconfirmed && (
+            <Button
+              icon={<CheckCircle2 />}
+              loading={confirmation.pending}
+              disabled={deletion.pending}
+              onClick={() => void confirmProfile()}
+            >
+              {confirmation.pending ? '确认中…' : '确认画像'}
+            </Button>
+          )}
+          <Link to={`/scripts/new?learner=${learner.id}`}>
+            <Button variant={unconfirmed ? 'outline' : 'primary'}>生成训练脚本</Button>
+          </Link>
         </>}
       />
       <ConfirmDialog
@@ -203,7 +330,7 @@ export default function ProfilePage() {
         }}
       />
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)] xl:items-start">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)]">
         <SectionCard
           title="十二维能力画像"
           icon={<Sparkles />}
@@ -252,91 +379,16 @@ export default function ProfilePage() {
             )}
           </div>
 
+          <ProfileHighlights profile={latestProfile} summary={summary} learnerId={learner.id} />
+
           <ProfileDimensionDescriptions profile={latestProfile} />
         </SectionCard>
 
-        <SectionCard
-          title="画像要点"
-          icon={<ClipboardList />}
-          className="order-first min-w-0 xl:order-none"
-          actions={
-            <Link to={`/profiles/analysis?learner=${encodeURIComponent(learner.id)}`} className="text-caption font-medium text-brand-600">
-              查看依据和更新记录
-            </Link>
-          }
-        >
-          <div className="flex flex-col gap-5">
-            {summary && (
-              <p className="whitespace-pre-line break-words text-body leading-7 text-ink-800">{summary}</p>
-            )}
-
-            {latestProfile.strengths.length > 0 && (
-              <div>
-                <p className="mb-2 text-label font-semibold text-success-600">做得好的地方</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {latestProfile.strengths.map((item) => (
-                    <span
-                      key={item}
-                      className="rounded-md bg-success-50 px-2 py-1 text-caption text-success-600"
-                    >
-                      {item}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {latestProfile.developmentAreas.length > 0 && (
-              <div>
-                <p className="mb-2 text-label font-semibold text-warning-600">
-                  还需要支持的地方
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {latestProfile.developmentAreas.map((item) => (
-                    <span
-                      key={item}
-                      className="rounded-md bg-warning-50 px-2 py-1 text-caption text-warning-600"
-                    >
-                      {item}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {latestProfile.recommendations.length > 0 && (
-              <div>
-                <p className="mb-2 text-label font-semibold text-ink-700">下一步可以怎么练</p>
-                <ul className="space-y-2">
-                  {latestProfile.recommendations.map((item, index) => (
-                    <li key={item} className="flex gap-2 text-caption leading-6 text-ink-600">
-                      <span className="tnum shrink-0 font-semibold text-brand-600">
-                        {index + 1}.
-                      </span>
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {!summary &&
-              latestProfile.strengths.length === 0 &&
-              latestProfile.developmentAreas.length === 0 &&
-              latestProfile.recommendations.length === 0 && (
-                <p className="text-caption text-ink-500">有具体表现的维度会显示在「各维度的表现」里。</p>
-              )}
-
-            {latestProfile.observationSnapshot && (
-              <details className="border-t border-line pt-4">
-                <summary className="cursor-pointer text-caption font-semibold text-ink-700">补充观察记录</summary>
-                <p className="mt-1 whitespace-pre-line break-words text-caption leading-6 text-ink-500">
-                  {latestProfile.observationSnapshot}
-                </p>
-              </details>
-            )}
-          </div>
-        </SectionCard>
+        <NeuroProfileSection
+          learnerId={learner.id}
+          learnerName={learner.name}
+          className="min-w-0 xl:grid-rows-[1fr_1fr]"
+        />
       </div>
     </div>
   )

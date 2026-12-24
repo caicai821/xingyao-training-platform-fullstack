@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
-import { useAppData } from '@/context/AppDataContext'
 import { cn } from '@/lib/utils'
 
 type Tone = 'neutral' | 'brand' | 'accent' | 'success' | 'warning' | 'danger'
@@ -45,16 +44,6 @@ export function Badge({
       {dot && <span className={cn('size-1.5 rounded-full', dotTones[tone])} />}
       {children}
     </span>
-  )
-}
-
-export function DemoBadge({ label = '示例' }: { label?: string }) {
-  const { settings } = useAppData()
-  if (!settings.showDemoBadge) return null
-  return (
-    <Badge tone="neutral">
-      {label}
-    </Badge>
   )
 }
 

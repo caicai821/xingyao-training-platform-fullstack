@@ -6,12 +6,11 @@ import {
   ChevronDown,
   FileText,
   ListChecks,
-  Save,
   Send,
 } from 'lucide-react'
-import { useAppData } from '@/context/AppDataContext'
+import { useAppData, useGoalMap, useLearnerMap } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
-import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
+import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Avatar,
@@ -22,8 +21,6 @@ import {
   Input,
   SearchInput,
   SectionCard,
-  Select,
-  TagInput,
   Textarea,
 } from '@/components/ui'
 import { Alert, Badge } from '@/components/ui/feedback'
@@ -33,39 +30,19 @@ import {
   ScriptStatusBadge,
 } from '@/components/domain/StatusBadges'
 import { ScenePreview } from '@/components/domain/ScenePreview'
-import {
-  COMPLEXITY_OPTIONS,
-  SCENE_ELEMENT_VOCAB,
-  SCENE_TYPES,
-} from '@/lib/constants'
+import { SceneActions, SceneParameterFields } from '@/components/scenes/SceneFormFields'
+import { sceneConfigFor, useSceneForm, type SceneForm } from '@/hooks/useSceneForm'
 import { inVocab, profileDerived, unique } from '@/lib/profileDerived'
-import { isSceneOnlyScript, latestProfileFor } from '@/lib/selectors'
+import { isSceneOnlyScript, latestProfileFor, matchesScript } from '@/lib/selectors'
 import { cn, formatDate } from '@/lib/utils'
-import type {
-  AbilityProfile,
-  SceneComplexity,
-  SceneGenerationInput,
-  TrainingScript,
-} from '@/types'
-
-interface ScriptSceneForm {
-  sceneName: string
-  scenePurpose: string
-  sceneType: string
-  complexity: SceneComplexity
-  visualStyle: string[]
-  sensoryPrefs: string[]
-  keyElements: string[]
-  avoidElements: string[]
-  characters: string
-}
+import type { AbilityProfile, TrainingScript } from '@/types'
 
 /** 由能力画像融合快照派生场景元素，写入词严格取自共享词表。 */
 function buildForm(
   script?: TrainingScript,
   goalTitle?: string,
   profile?: AbilityProfile,
-): ScriptSceneForm {
+): SceneForm {
   if (!script) {
     return {
       sceneName: '',
@@ -105,18 +82,16 @@ function buildForm(
 export default function ScriptScenePage() {
   const { scriptId } = useParams()
   const navigate = useNavigate()
-  const { scripts, learners, goals, profiles, services, refreshAll } = useAppData()
-  const { toast } = useToast()
-
+  const { scripts, profiles } = useAppData()
+  const learnerMap = useLearnerMap()
+  const goalMap = useGoalMap()
   const [query, setQuery] = useState('')
-  const [form, setForm] = useState<ScriptSceneForm>(() => buildForm())
-  const [errors, setErrors] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState<'draft' | 'submit' | null>(null)
+  const { form, setForm, update, errors, setErrors, busy, save } = useSceneForm(() => buildForm())
   const [adjustOpen, setAdjustOpen] = useState(false)
 
   const script = scripts.find((item) => item.id === scriptId)
-  const learner = script ? learners.find((item) => item.id === script.learnerId) : undefined
-  const goal = script ? goals.find((item) => item.id === script.goalId) : undefined
+  const learner = script ? learnerMap.get(script.learnerId) : undefined
+  const goal = script?.goalId ? goalMap.get(script.goalId) : undefined
   const profile = learner ? latestProfileFor(profiles, learner.id) : undefined
   const derivedScene = useMemo(
     () => profileDerived(profile),
@@ -130,30 +105,22 @@ export default function ScriptScenePage() {
     }
   }, [script?.id, goal?.title, profile?.fusionId])
 
-  const confirmedScripts = useMemo(
-    () => scripts.filter((item) => item.status === 'confirmed'),
-    [scripts],
+  const sortedScripts = useMemo(() => {
+    if (scriptId) return []
+    return [...scripts].sort((a, b) =>
+      Number(b.status === 'confirmed') - Number(a.status === 'confirmed') ||
+      Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+    )
+  }, [scriptId, scripts])
+  const confirmedCount = useMemo(
+    () => sortedScripts.reduce((count, item) => count + Number(item.status === 'confirmed'), 0),
+    [sortedScripts],
   )
-  const pickerScripts = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    return [...scripts]
-      .sort((a, b) => {
-        if (a.status === 'confirmed' && b.status !== 'confirmed') return -1
-        if (b.status === 'confirmed' && a.status !== 'confirmed') return 1
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-      })
-      .filter((item) => {
-        if (!keyword) return true
-        const learnerName = learners.find((entry) => entry.id === item.learnerId)?.name ?? ''
-        return [item.name, item.code, item.objective, learnerName]
-          .some((value) => value.toLowerCase().includes(keyword))
-      })
-  }, [learners, query, scripts])
-
-  const update = <K extends keyof ScriptSceneForm>(key: K, value: ScriptSceneForm[K]) => {
-    setForm((previous) => ({ ...previous, [key]: value }))
-    if (errors[key]) setErrors((previous) => ({ ...previous, [key]: '' }))
-  }
+  const keyword = query.trim().toLowerCase()
+  const pickerScripts = useMemo(() => keyword
+    ? sortedScripts.filter((item) => matchesScript(item, keyword) ||
+      learnerMap.get(item.learnerId)?.name.toLowerCase().includes(keyword))
+    : sortedScripts, [keyword, learnerMap, sortedScripts])
 
   if (!scriptId) {
     return (
@@ -182,7 +149,7 @@ export default function ScriptScenePage() {
               className="w-full sm:max-w-sm"
             />
             <p className="text-label text-ink-400 sm:ml-auto">
-              已确认脚本 <span className="font-medium text-ink-700">{confirmedScripts.length}</span> 份
+              已确认脚本 <span className="font-medium text-ink-700">{confirmedCount}</span> 份
             </p>
           </div>
           {pickerScripts.length === 0 ? (
@@ -203,8 +170,8 @@ export default function ScriptScenePage() {
           ) : (
             <div className="divide-y divide-line">
               {pickerScripts.map((item) => {
-                const itemLearner = learners.find((entry) => entry.id === item.learnerId)
-                const itemGoal = goals.find((entry) => entry.id === item.goalId)
+                const itemLearner = learnerMap.get(item.learnerId)
+                const itemGoal = item.goalId ? goalMap.get(item.goalId) : undefined
                 const confirmed = item.status === 'confirmed'
                 return (
                   <div
@@ -309,52 +276,15 @@ export default function ScriptScenePage() {
 
   if (isSceneOnlyScript(script)) return <PromptScriptScene key={script.id} script={script} />
 
-  const validate = () => {
-    const nextErrors: Record<string, string> = {}
-    if (!form.sceneName.trim()) nextErrors.sceneName = '请填写场景名称'
-    setErrors(nextErrors)
-    if (Object.keys(nextErrors).length) {
-      toast({ tone: 'error', title: '请检查场景信息' })
-      return false
-    }
-    return true
-  }
-
-  const saveTask = async (submit: boolean) => {
-    if (!validate()) return
-    setBusy(submit ? 'submit' : 'draft')
-    try {
-      const payload: SceneGenerationInput = {
-        sourceType: 'script',
-        sceneName: form.sceneName.trim(),
-        scenePurpose: form.scenePurpose.trim(),
-        learnerId: script.learnerId,
-        trainingGoalId: script.goalId,
-        scriptId: script.id,
-        sceneConfig: {
-          theme: script.sceneConfig.theme,
-          sceneType: form.sceneType,
-          complexity: form.complexity,
-          visualStyle: inVocab(form.visualStyle, 'visualStyle'),
-          sensoryPrefs: inVocab(form.sensoryPrefs, 'sensoryPrefs'),
-          keyElements: inVocab(form.keyElements, 'keyElements'),
-          avoidElements: inVocab(form.avoidElements, 'avoidElements'),
-          characters: form.characters,
-        },
-      }
-      const task = await services.tasks.create(payload, { submit })
-      await refreshAll(true)
-      toast({
-        title: submit ? '场景任务已提交' : '场景草稿已保存',
-        description: submit ? '任务已关联训练脚本，可在详情中查看生成进度。' : '可在任务详情中提交生成。',
-      })
-      navigate(`/scenes/tasks/${task.id}`)
-    } catch (cause) {
-      toast({ tone: 'error', title: '提交失败', description: errorMessage(cause) })
-    } finally {
-      setBusy(null)
-    }
-  }
+  const saveTask = (submit: boolean) => save({
+    sourceType: 'script',
+    sceneName: form.sceneName.trim(),
+    scenePurpose: form.scenePurpose.trim(),
+    learnerId: script.learnerId,
+    trainingGoalId: script.goalId,
+    scriptId: script.id,
+    sceneConfig: sceneConfigFor(form, script.sceneConfig.theme),
+  }, submit)
 
   return (
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
@@ -372,23 +302,7 @@ export default function ScriptScenePage() {
             <Link to={`/scripts/${script.id}`}>
               <Button variant="outline">查看训练脚本</Button>
             </Link>
-            <Button
-              variant="outline"
-              icon={<Save />}
-              onClick={() => saveTask(false)}
-              loading={busy === 'draft'}
-              disabled={busy === 'submit'}
-            >
-              保存草稿
-            </Button>
-            <Button
-              icon={<Send />}
-              onClick={() => saveTask(true)}
-              loading={busy === 'submit'}
-              disabled={busy === 'draft'}
-            >
-              生成对应场景
-            </Button>
+            <SceneActions busy={busy} onSave={saveTask} submitLabel="生成对应场景" />
           </>
         }
       />
@@ -492,81 +406,7 @@ export default function ScriptScenePage() {
             </button>
             {adjustOpen && (
               <div className="space-y-4 border-t border-line p-5">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field label="场景用途">
-                    <Input
-                      value={form.scenePurpose}
-                      onChange={(event) => update('scenePurpose', event.target.value)}
-                      maxLength={40}
-                    />
-                  </Field>
-                  <Field label="场景类型">
-                    <Select
-                      value={form.sceneType}
-                      onChange={(event) => update('sceneType', event.target.value)}
-                    >
-                      {SCENE_TYPES.map((type) => (
-                        <option key={type} value={type}>
-                          {type}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <Field label="环境复杂程度">
-                    <div className="flex gap-2">
-                      {COMPLEXITY_OPTIONS.map((option) => (
-                        <button
-                          key={option}
-                          type="button"
-                          onClick={() => update('complexity', option as SceneComplexity)}
-                          className={cn(
-                            'flex-1 rounded-lg border px-2 py-2 text-label transition',
-                            form.complexity === option
-                              ? 'border-brand-300 bg-brand-50 font-medium text-brand-700'
-                              : 'border-line text-ink-500 hover:border-brand-200',
-                          )}
-                        >
-                          {option}
-                        </button>
-                      ))}
-                    </div>
-                  </Field>
-                  <Field label="视觉风格">
-                    <TagInput
-                      value={form.visualStyle}
-                      onChange={(value) => update('visualStyle', value)}
-                      suggestions={[...SCENE_ELEMENT_VOCAB.visualStyle]}
-                    />
-                  </Field>
-                  <Field label="感官与环境偏好">
-                    <TagInput
-                      value={form.sensoryPrefs}
-                      onChange={(value) => update('sensoryPrefs', value)}
-                      suggestions={[...SCENE_ELEMENT_VOCAB.sensoryPrefs]}
-                    />
-                  </Field>
-                  <Field label="关键环境元素">
-                    <TagInput
-                      value={form.keyElements}
-                      onChange={(value) => update('keyElements', value)}
-                      suggestions={[...SCENE_ELEMENT_VOCAB.keyElements]}
-                    />
-                  </Field>
-                  <Field label="需要避免的环境元素">
-                    <TagInput
-                      value={form.avoidElements}
-                      onChange={(value) => update('avoidElements', value)}
-                      suggestions={[...SCENE_ELEMENT_VOCAB.avoidElements]}
-                    />
-                  </Field>
-                </div>
-                <Field label="场景角色需求">
-                  <Textarea
-                    value={form.characters}
-                    onChange={(event) => update('characters', event.target.value)}
-                    className="min-h-[76px]"
-                  />
-                </Field>
+                <SceneParameterFields form={form} update={update} />
               </div>
             )}
           </div>
@@ -644,47 +484,63 @@ export default function ScriptScenePage() {
 }
 
 function PromptScriptScene({ script }: { script: TrainingScript }) {
-  const { services, refreshAll, learners } = useAppData()
+  const { services, applyTask, learners } = useAppData()
   const { toast } = useToast()
   const navigate = useNavigate()
   const [sceneName, setSceneName] = useState(() => `${script.name} · 3D 场景`)
-  const [prompt, setPrompt] = useState('')
-  const [promptStatus, setPromptStatus] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [translation, setTranslation] = useState<{ source: string; text: string }>()
-  const translate = useAsyncAction()
   const [pending, setPending] = useState(false)
+  const [prompt, setPrompt] = useState<string>()
+  const [promptError, setPromptError] = useState('')
+  const [reloadToken, setReloadToken] = useState(0)
+  const [translationRequest, setTranslationRequest] = useState<{ prompt: string }>()
+  const [translationResult, setTranslationResult] = useState<{
+    request: { prompt: string }
+    translation?: string
+    error?: string
+  }>()
+  const translatePending = Boolean(
+    translationRequest && translationResult?.request !== translationRequest,
+  )
+  const translationCurrent = Boolean(
+    translationResult?.translation && translationResult.request.prompt === prompt?.trim(),
+  )
 
   useEffect(() => {
     const controller = new AbortController()
-    void services.scripts.scenePrompt(script.id, controller.signal).then((result) => {
+    setPromptError('')
+    void services.scripts.scenePrompt(script.id, controller.signal).then(({ prompt: value }) => {
       if (controller.signal.aborted) return
-      setPrompt(result.prompt)
-      setPromptStatus('ready')
-    }).catch(() => {
-      if (!controller.signal.aborted) setPromptStatus('error')
+      setPrompt(value)
+      setTranslationRequest({ prompt: value.trim() })
+    }).catch((cause) => {
+      if (!controller.signal.aborted) setPromptError(errorMessage(cause))
     })
     return () => controller.abort()
-  }, [script.id, services])
+  }, [services, script.id, reloadToken])
 
-  async function readTranslation() {
-    try {
-      const result = await translate.run(() => services.tasks.translatePrompt(prompt))
-      setTranslation({ source: prompt, text: result.translation })
-    } catch (cause) {
-      toast({ tone: 'error', title: '无法读取中文参考', description: errorMessage(cause) })
-    }
-  }
+  useEffect(() => {
+    if (!translationRequest) return
+    const controller = new AbortController()
+    void services.tasks.translatePrompt(translationRequest.prompt, controller.signal).then(({ translation }) => {
+      if (controller.signal.aborted) return
+      setTranslationResult({ request: translationRequest, translation })
+    }).catch((cause) => {
+      if (controller.signal.aborted) return
+      setTranslationResult({ request: translationRequest, error: errorMessage(cause) })
+    })
+    return () => controller.abort()
+  }, [services, translationRequest])
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (pending || !sceneName.trim() || !prompt.trim()) return
+    if (pending || !sceneName.trim() || !prompt?.trim()) return
     setPending(true)
     try {
       const task = await services.tasks.create(
         { sourceType: 'script', scriptId: script.id, sceneName: sceneName.trim(), prompt: prompt.trim(), promptMode: 'verbatim' },
         { submit: true },
       )
-      await refreshAll(true)
+      applyTask(task)
       navigate(`/scenes/tasks/${task.id}`)
     } catch (error) {
       toast({ tone: 'error', title: '场景任务提交失败', description: errorMessage(error) })
@@ -705,25 +561,73 @@ function PromptScriptScene({ script }: { script: TrainingScript }) {
             <Field label="场景名称" required>
               <Input value={sceneName} disabled={pending} onChange={(event) => setSceneName(event.target.value)} maxLength={200} />
             </Field>
-            <Field label="英文提示词" required hint="修改仅用于本次场景生成。">
+            <Field
+              label="中文参考"
+              hint={
+                translationResult?.translation && !translationCurrent
+                  ? '英文已修改，可以更新中文参考。'
+                  : '可用中文核对场景，生成时以英文提示词为准。'
+              }
+              error={translatePending ? undefined : translationResult?.error}
+              right={(
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={translatePending}
+                  disabled={pending || !prompt?.trim() || translationCurrent}
+                  onClick={() => {
+                    const value = prompt?.trim()
+                    if (value) setTranslationRequest({ prompt: value })
+                  }}
+                >
+                  更新中文
+                </Button>
+              )}
+            >
               <Textarea
-                value={prompt}
-                rows={5}
-                maxLength={6000}
-                disabled={promptStatus === 'loading'}
-                placeholder={promptStatus === 'loading' ? '正在读取脚本提示词' : '填写场景描述'}
-                onChange={(event) => setPrompt(event.target.value)}
+                readOnly
+                lang="zh-CN"
+                aria-busy={translatePending}
+                value={translationResult?.translation ?? ''}
+                placeholder={translatePending ? '正在翻译场景描述…' : '英文提示词加载后会显示中文参考'}
+                className="bg-ink-50/60"
               />
             </Field>
-            {promptStatus === 'error' && <Alert tone="warning" title="脚本提示词读取失败，可以手动填写。" />}
-            <Button type="button" variant="outline" loading={translate.pending} disabled={!prompt.trim()} onClick={() => void readTranslation()}>
-              查看中文参考
-            </Button>
-            {translation?.source === prompt && (
-              <p className="text-body leading-7 text-ink-600">{translation.text}</p>
+            <Field
+              label="最终提示词（英文）"
+              required
+              hint="默认提取脚本场景的简短英文描述。修改只用于本次场景任务。"
+            >
+              <Textarea
+                value={prompt ?? ''}
+                maxLength={6000}
+                disabled={pending || prompt === undefined}
+                lang="en"
+                onChange={(event) => setPrompt(event.target.value)}
+                placeholder={promptError ? '场景提示词读取失败' : '正在读取脚本提示词…'}
+              />
+            </Field>
+            {promptError && (
+              <Alert
+                tone="danger"
+                title="无法读取最终提示词"
+                description={promptError}
+                action={(
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setPromptError('')
+                      setReloadToken((value) => value + 1)
+                    }}
+                  >
+                    重试
+                  </Button>
+                )}
+              />
             )}
             <div className="flex justify-end">
-              <Button type="submit" icon={<Send />} loading={pending} disabled={pending || !sceneName.trim() || !prompt.trim()}>
+              <Button type="submit" icon={<Send />} loading={pending} disabled={pending || !sceneName.trim() || !prompt?.trim()}>
                 生成 3D 场景
               </Button>
             </div>

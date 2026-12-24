@@ -3,6 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Box, CheckCircle2, Target, Users } from 'lucide-react'
 import { useAppData, useLearnerMap } from '@/context/AppDataContext'
 import { WorkflowCockpit } from '@/components/dashboard/WorkflowCockpit'
+import { WorkspaceHero } from '@/components/domain/WorkspaceHero'
+import workspaceShapePlay from '@/assets/workspace-shape-play.webp'
 import { DashboardTrendCard } from '@/components/dashboard/DashboardTrendCard'
 import { DashboardRail } from '@/components/dashboard/DashboardRail'
 import { RecentTasksCard } from '@/components/dashboard/RecentTasksCard'
@@ -12,7 +14,6 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { AnimatedNumber, Badge, Card, EmptyState, SectionCard, Tabs } from '@/components/ui'
 import { TASK_STATUS_LABELS } from '@/lib/constants'
 import { profilesAwaitingConfirmation } from '@/lib/selectors'
-import { cn } from '@/lib/utils'
 
 export default function DashboardPage() {
   const { learners, profiles, goals, scripts, tasks, assets, activities } = useAppData()
@@ -35,11 +36,6 @@ export default function DashboardPage() {
     <Tabs items={viewTabs} value={isFlow ? 'flow' : 'overview'} onChange={changeView} variant="pill" />
   )
   const actionClass = 'ui-action inline-flex h-10 items-center gap-2 rounded-control border px-3.5 text-label font-semibold [&>svg]:size-4'
-  const glassActionClass = cn(
-    'glass-action inline-flex h-10 items-center gap-2 whitespace-nowrap pl-1.5 pr-3.5 text-label font-semibold',
-    'lg:group-data-[sidebar-collapsed=true]/workspace:pl-3.5 lg:group-data-[sidebar-collapsed=true]/workspace:pr-5.5',
-    'lg:motion-safe:transition-[padding] lg:motion-safe:duration-[var(--sb-duration)] lg:motion-safe:ease-[var(--sb-ease)]',
-  )
 
   const learnerMap = useLearnerMap()
   // 统计与待办派生集中 memo：数据未变时（如切换视图）不重复计算
@@ -197,29 +193,23 @@ export default function DashboardPage() {
 
   return (
     <div className="dashboard-page mx-auto w-full max-w-page">
-      <PageHeader
-        className="dashboard-heading border-b-0 pb-0"
+      <WorkspaceHero
         title="工作台"
-        description="训练闭环的当前进度、数据趋势与需要处理的事项。"
+        description="跟进学员的训练进展、待办和场景任务。"
+        artwork={workspaceShapePlay}
         actions={
           <>
-            <Link to="/learners/new" className={glassActionClass}>
-              <span className="glass-action-icon size-[26px]" aria-hidden="true">
-                <Users className="size-4" strokeWidth={1.8} />
-              </span>
-              <span>新增学员</span>
+            <Link to="/learners/new" className="studio-button ui-action" data-variant="primary">
+              <Users aria-hidden="true" /> 新增学员
             </Link>
-            <Link to="/scenes/text" className={glassActionClass}>
-              <span className="glass-action-icon size-[26px]" aria-hidden="true">
-                <Box className="size-4" strokeWidth={1.8} />
-              </span>
-              <span>创建 3D 场景</span>
+            <Link to="/scenes/text" className="studio-button ui-action" data-variant="outline">
+              <Box aria-hidden="true" /> 创建 3D 场景
             </Link>
           </>
         }
-      >
-        {viewTabsBar}
-      </PageHeader>
+      />
+
+      <div className="my-4">{viewTabsBar}</div>
 
       <div className="space-y-5">
         <WorkflowCockpit
@@ -236,9 +226,9 @@ export default function DashboardPage() {
         >
           <div className="min-w-0 space-y-5">
             <DashboardTrendCard
-              learnerDates={learners.map((learner) => learner.createdAt)}
-              scriptDates={scripts.map((script) => script.createdAt)}
-              taskDates={tasks.map((task) => task.createdAt)}
+              learners={learners}
+              scripts={scripts}
+              tasks={tasks}
             />
             <RecentTasksCard tasks={recentTasks} learnerMap={learnerMap} />
             <SecondaryPanels

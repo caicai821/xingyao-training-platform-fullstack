@@ -110,6 +110,19 @@ describe('core training workflow', () => {
     }
   })
 
+  it('同年编号跨越 999 后继续递增，并发创建不重复，忽略其他年份和非数字编号', async () => {
+    const year = new Date().getFullYear()
+    const prefix = 'XS-' + year + '-'
+    await prisma.learner.createMany({
+      data: [prefix + '999', prefix + '1000', prefix + 'extra', 'XS-' + (year - 1) + '-9999']
+        .map((code) => ({ code, name: '林小溪', ageGroup: '6-8 岁' })),
+    })
+    const learners = await Promise.all(Array.from({ length: 6 }, () => createLearner()))
+    expect(learners.map((row) => row.code).sort()).toEqual(
+      Array.from({ length: 6 }, (_, index) => prefix + (1001 + index)),
+    )
+  })
+
   it('generates private scene scripts from saved goals and current monthly profile text', async () => {
     const learner = await createLearner()
     const headers = authHeaders(cookie)
@@ -442,6 +455,11 @@ describe('core training workflow', () => {
     expect(script.json().data.status).toBe('generated')
     expect(script.json().data.isDemo).toBe(true)
     expect(script.json().data.steps.length).toBe(4)
+    expect(script.json().data.history).toMatchObject([{ version: 1, note: '首次生成' }])
+    const unchanged = await app.inject({
+      method: 'PATCH', url: '/api/v1/training-scripts/' + scriptId, headers: authHeaders(cookie), payload: {},
+    })
+    expect(unchanged.json().data).toEqual(script.json().data)
 
     const blocked = await app.inject({
       method: 'POST',
@@ -468,6 +486,8 @@ describe('core training workflow', () => {
     expect(editedScript.statusCode).toBe(200)
     expect(editedScript.json().data.version).toBe(2)
     expect(editedScript.json().data.history.length).toBe(2)
+    expect(editedScript.json().data.steps).toEqual(script.json().data.steps)
+    expect(editedScript.json().data.sceneConfig).toEqual(script.json().data.sceneConfig)
 
     const confirmedScript = await app.inject({
       method: 'POST',

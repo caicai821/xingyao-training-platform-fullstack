@@ -17,6 +17,15 @@ export interface LoginResult {
 }
 
 export const authApi = {
+  registrationStatus(signal?: AbortSignal) {
+    return apiRequest<{ canRegister?: boolean }>('/bootstrap/status', { signal })
+  },
+  register(username: string, password: string, displayName: string) {
+    return apiRequest<AuthUser>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username, password, displayName }),
+    })
+  },
   login(username: string, password: string) {
     return apiRequest<LoginResult>('/auth/login', {
       method: 'POST',

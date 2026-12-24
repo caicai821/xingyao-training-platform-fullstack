@@ -29,6 +29,10 @@ interface PanoramaViewerProps {
   /** 减少动态：锚点切换直接跳转 */
   reducedMotion?: boolean
   projection?: WallProjection
+  /** 已是原始 2:1 全景时直接使用，不再尝试把 preview.png 替换为 panorama.png */
+  originalPanorama?: boolean
+  onPanoramaReady?: (ready: boolean) => void
+  onLoadState?: (state: 'loading' | 'ready' | 'error') => void
 }
 
 /**
@@ -122,6 +126,9 @@ export function PanoramaViewer({
   autoRotateDefault = true,
   reducedMotion = false,
   projection,
+  originalPanorama = false,
+  onPanoramaReady,
+  onLoadState,
 }: PanoramaViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
@@ -154,6 +161,17 @@ export function PanoramaViewer({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [hintVisible, setHintVisible] = useState(true)
   const [zoomLabel, setZoomLabel] = useState(100)
+
+  useEffect(() => {
+    onPanoramaReady?.(mode === 'pano' && !pending)
+    onLoadState?.(
+      mode === 'error' || mode === 'flat'
+        ? 'error'
+        : mode === 'pano' && !pending
+          ? 'ready'
+          : 'loading',
+    )
+  }, [mode, pending, onPanoramaReady, onLoadState])
 
   const emitView = useCallback(() => {
     onViewChangeRef.current?.({
@@ -222,7 +240,7 @@ export function PanoramaViewer({
       let lastStatus = 0
       let networkFailed = false
       let timedOut = false
-      for (const candidate of panoramaCandidates(src)) {
+      for (const candidate of originalPanorama ? [src] : panoramaCandidates(src)) {
         // 每个候选独立超时；外层卸载/换图时联动中止
         const candidateController = new AbortController()
         const onOuterAbort = () => candidateController.abort()
@@ -305,7 +323,7 @@ export function PanoramaViewer({
       controller.abort()
       if (revoked) URL.revokeObjectURL(revoked)
     }
-  }, [src, reloadToken])
+  }, [src, reloadToken, originalPanorama])
 
   useEffect(() => {
     if (mode !== 'pano') return
@@ -604,7 +622,7 @@ export function PanoramaViewer({
 
   if (mode === 'flat') {
     if (projection) {
-      return <p role="status" className="grid h-full place-items-center bg-ink-950 p-3 text-center text-label text-white">需要 360° 全景图才能投影。</p>
+      return <p role="status" className="grid h-full place-items-center bg-ink-950 p-4 text-center text-label text-white/80">此场景的预览图缺少可投影的 360° 全景，请选择其他场景。</p>
     }
     return (
       <div className={cn('relative isolate overflow-hidden bg-ink-950', className)}>

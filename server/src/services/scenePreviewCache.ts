@@ -46,13 +46,6 @@ function cacheKeyOf(url: string): string {
   return createHash('sha256').update(normalized).digest('hex')
 }
 
-const EXT_BY_TYPE: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/avif': 'avif',
-}
-
 export function isRemoteImageUrl(raw?: string | null): raw is string {
   if (!raw) return false
   try {
@@ -211,9 +204,4 @@ export async function prefetchPreview(config: AppConfig, url?: string | null): P
   } catch {
     return false
   }
-}
-
-/** 供静态挂载/调试时推测扩展名 */
-export function extensionFor(contentType: string): string {
-  return EXT_BY_TYPE[contentType] ?? 'bin'
 }

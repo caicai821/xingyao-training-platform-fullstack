@@ -5,11 +5,14 @@ dist
 .shots
 .env
 .env.local
-.env.desktop
 *.local
 .DS_Store
 .workbuddy/
+.qoder/
 shots/
+
+# 归档资料与旧版备份（不参与开发）
+_归档/
 
 # 运行时产物与本地数据（含敏感内容，禁止入库）
 logs/

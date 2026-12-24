@@ -26,7 +26,7 @@ export function PageHeader({
   className?: string
 }) {
   return (
-    <div className={cn('mb-5 border-b border-line pb-4', className)}>
+    <div className={cn('workspace-page-header mb-5 border-b border-line pb-4', className)}>
       {breadcrumbs && breadcrumbs.length > 0 && (
         <nav aria-label="面包屑" className="mb-2 flex flex-wrap items-center gap-1 text-caption text-ink-400">
           {breadcrumbs.map((item, index) => (

@@ -38,19 +38,36 @@ export interface DesktopTestResult {
   detail?: string
 }
 
+export interface DesktopQuickConnectResult {
+  ok: boolean
+  message?: string
+  url: string
+  hasPresetToken?: boolean
+  needsPassword?: boolean
+}
+
+export interface DesktopModelPreset extends Omit<ModelSettingsInput, 'apiKey'> {
+  hasPresetKey: boolean
+}
+
+type PresetOption = { usePresetKey?: boolean; usePresetToken?: boolean }
+
 export interface DesktopBridge {
   isDesktop: true
   getInfo(): Promise<DesktopInfo>
   getSceneConfig(): Promise<DesktopSceneConfig>
+  quickConnectScene(payload: { sshPassword?: string; token?: string }): Promise<DesktopQuickConnectResult>
   saveSceneConfig(payload: {
     mode?: 'mock' | 'real'
     url?: string
     token?: string
+    usePresetToken?: boolean
   }): Promise<DesktopSceneConfig>
-  testSceneConfig(payload: { url?: string; token?: string }): Promise<DesktopTestResult>
+  testSceneConfig(payload: { url?: string; token?: string; usePresetToken?: boolean }): Promise<DesktopTestResult>
   getDirectModelConfig(): Promise<ModelSettings>
-  saveDirectModelConfig(payload: ModelSettingsUpdate): Promise<ModelSettings>
-  testDirectModelConfig(payload: ModelSettingsInput): Promise<ModelConnectionTest>
+  getDirectModelPreset(): Promise<DesktopModelPreset>
+  saveDirectModelConfig(payload: ModelSettingsUpdate & PresetOption): Promise<ModelSettings>
+  testDirectModelConfig(payload: ModelSettingsInput & PresetOption): Promise<ModelConnectionTest>
   getAiConfig(): Promise<DesktopGatewayConfig>
   saveAiConfig(payload: {
     baseUrl?: string

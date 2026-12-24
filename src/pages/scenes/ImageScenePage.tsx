@@ -1,139 +1,38 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import {
-  ChevronDown,
-  FileImage,
-  Image as ImageIcon,
-  Save,
-  Send,
-  Trash2,
-  UploadCloud,
-} from 'lucide-react'
+import { useRef, useState } from 'react'
+import { FileImage, Image as ImageIcon, Trash2, UploadCloud } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { SceneTaskRelations } from '@/components/scenes/SceneTaskRelations'
+import { SceneActions, SceneAdjustment } from '@/components/scenes/SceneFormFields'
+import { useDescriptionForm } from '@/hooks/useSceneForm'
 import {
   Button,
   Card,
   Field,
   Input,
   SectionCard,
-  Select,
-  TagInput,
   Textarea,
 } from '@/components/ui'
 import { Badge, ProgressBar } from '@/components/ui/feedback'
-import {
-  COMPLEXITY_OPTIONS,
-  SCENE_ELEMENT_VOCAB,
-  SCENE_TYPES,
-} from '@/lib/constants'
-import { inVocab, profileDerived } from '@/lib/profileDerived'
-import { latestProfileFor } from '@/lib/selectors'
 import { cn, formatFileSize } from '@/lib/utils'
-import type { ImageReference, SceneComplexity, SceneGenerationInput } from '@/types'
+import type { ImageReference } from '@/types'
 
 const ACCEPTED = ['image/jpeg', 'image/png', 'image/webp']
 const MAX_SIZE = 2 * 1024 * 1024
 
-interface ImageSceneForm {
-  sceneName: string
-  scenePurpose: string
-  theme: string
-  prompt: string
-  sceneType: string
-  complexity: SceneComplexity
-  visualStyle: string[]
-  sensoryPrefs: string[]
-  keyElements: string[]
-  avoidElements: string[]
-  characters: string
-}
-
-const emptyForm: ImageSceneForm = {
-  sceneName: '',
-  scenePurpose: '',
-  theme: '',
-  prompt: '',
-  sceneType: '安静休息区',
-  complexity: '简洁',
-  visualStyle: [],
-  sensoryPrefs: [],
-  keyElements: [],
-  avoidElements: [],
-  characters: '',
-}
-
 export default function ImageScenePage() {
-  const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
-  const { learners, goals, scripts, profiles, services, refreshAll } = useAppData()
+  const { services } = useAppData()
   const { toast } = useToast()
-
-  // 关联外键从上下文自动带入，不再让用户选择
-  const queryLearnerId = searchParams.get('learner') ?? ''
-  const queryGoalId = searchParams.get('goal') ?? ''
-  const queryScriptId = searchParams.get('script') ?? ''
-
-  const learner = useMemo(
-    () =>
-      learners.find((item) => item.id === queryLearnerId) ??
-      [...learners].sort(
-        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-      )[0],
-    [learners, queryLearnerId],
-  )
-  const goal = useMemo(
-    () =>
-      goals.find((item) => item.id === queryGoalId) ??
-      [...goals]
-        .filter((item) => item.learnerId === learner?.id)
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0],
-    [goals, queryGoalId, learner?.id],
-  )
-  const script = useMemo(
-    () =>
-      scripts.find((item) => item.id === queryScriptId) ??
-      [...scripts]
-        .filter((item) => item.learnerId === learner?.id && item.status === 'confirmed')
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0],
-    [scripts, queryScriptId, learner?.id],
-  )
-  const profile = learner ? latestProfileFor(profiles, learner.id) : undefined
-  // 依赖完整 profile：fusionId 不变但画像内容更新时也要重新派生
-  const derived = useMemo(() => profileDerived(profile), [profile])
-
-  const [form, setForm] = useState<ImageSceneForm>(emptyForm)
+  const { form, update, errors, setErrors, busy, save, relations, learners, derived, payload } = useDescriptionForm('image')
+  const { learner, goal } = relations
   const [image, setImage] = useState<ImageReference | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [dragActive, setDragActive] = useState(false)
-  const [errors, setErrors] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState<'draft' | 'submit' | null>(null)
-  const [adjustOpen, setAdjustOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    setForm((previous) => ({
-      ...previous,
-      scenePurpose: previous.scenePurpose || goal?.title || '',
-      theme: previous.theme || goal?.title || '',
-      prompt: previous.prompt || script?.scenarioSummary || '',
-      sceneType: script?.sceneConfig.sceneType ?? previous.sceneType,
-      complexity: script?.sceneConfig.complexity ?? previous.complexity,
-      visualStyle: derived?.visualStyle ?? previous.visualStyle,
-      sensoryPrefs: derived?.sensoryPrefs ?? previous.sensoryPrefs,
-      keyElements: derived?.keyElements ?? previous.keyElements,
-      avoidElements: derived?.avoidElements ?? previous.avoidElements,
-    }))
-  }, [goal?.id, script?.id, derived?.fusionId])
-
-  const update = <K extends keyof ImageSceneForm>(key: K, value: ImageSceneForm[K]) => {
-    setForm((previous) => ({ ...previous, [key]: value }))
-    if (errors[key]) setErrors((previous) => ({ ...previous, [key]: '' }))
-  }
 
   const handleFile = async (file: File) => {
     setUploadError(null)
@@ -152,6 +51,7 @@ export default function ImageScenePage() {
         setUploadProgress(progress),
       )
       setImage(reference)
+      setErrors((previous) => ({ ...previous, image: '' }))
       toast({ title: '图片上传完成', description: reference.name })
     } catch (cause) {
       setUploadError(errorMessage(cause, '图片上传失败，请重新选择'))
@@ -168,58 +68,12 @@ export default function ImageScenePage() {
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
-  const validate = (forSubmit: boolean) => {
-    const nextErrors: Record<string, string> = {}
-    if (!form.sceneName.trim()) nextErrors.sceneName = '请填写场景名称'
-    if (forSubmit && !image) nextErrors.image = '请先上传一张参考图片'
-    setErrors(nextErrors)
-    if (Object.keys(nextErrors).length) {
-      toast({ tone: 'error', title: '请检查场景信息' })
-      return false
-    }
-    return true
-  }
-
   const saveTask = async (submit: boolean) => {
     if (uploading) {
       toast({ tone: 'error', title: '图片仍在上传中', description: '请等待上传完成后再提交。' })
       return
     }
-    if (!validate(submit)) return
-    setBusy(submit ? 'submit' : 'draft')
-    try {
-      const payload: SceneGenerationInput = {
-        sourceType: 'image',
-        sceneName: form.sceneName.trim(),
-        scenePurpose: form.scenePurpose.trim(),
-        prompt: form.prompt.trim(),
-        learnerId: learner?.id,
-        trainingGoalId: goal?.id,
-        scriptId: script?.id,
-        imageReferences: image ? [image] : [],
-        sceneConfig: {
-          theme: form.theme.trim() || undefined,
-          sceneType: form.sceneType,
-          complexity: form.complexity,
-          visualStyle: inVocab(form.visualStyle, 'visualStyle'),
-          sensoryPrefs: inVocab(form.sensoryPrefs, 'sensoryPrefs'),
-          keyElements: inVocab(form.keyElements, 'keyElements'),
-          avoidElements: inVocab(form.avoidElements, 'avoidElements'),
-          characters: form.characters,
-        },
-      }
-      const task = await services.tasks.create(payload, { submit })
-      await refreshAll(true)
-      toast({
-        title: submit ? '图像场景任务已提交' : '场景草稿已保存',
-        description: submit ? '可在任务详情中查看生成进度。' : '可在任务详情中补充图片后提交。',
-      })
-      navigate(`/scenes/tasks/${task.id}`)
-    } catch (cause) {
-      toast({ tone: 'error', title: '提交失败', description: errorMessage(cause) })
-    } finally {
-      setBusy(null)
-    }
+    await save({ ...payload, imageReferences: image ? [image] : [] }, submit)
   }
 
   return (
@@ -231,28 +85,19 @@ export default function ImageScenePage() {
           { label: '3D 场景生成', to: '/scenes' },
           { label: '图像上传创建' },
         ]}
-        actions={
-          <>
-            <Button
-              variant="outline"
-              icon={<Save />}
-              onClick={() => saveTask(false)}
-              loading={busy === 'draft'}
-              disabled={busy === 'submit' || uploading}
-            >
-              保存草稿
-            </Button>
-            <Button
-              icon={<Send />}
-              onClick={() => saveTask(true)}
-              loading={busy === 'submit'}
-              disabled={busy === 'draft' || uploading}
-            >
-              提交生成
-            </Button>
-          </>
-        }
+        actions={<SceneActions busy={busy} onSave={saveTask} disabled={uploading} />}
       />
+
+      <SectionCard
+        title="学员与训练目标"
+        description="可以创建独立场景，也可以关联到指定学员。"
+      >
+        <SceneTaskRelations
+          learners={learners}
+          relations={relations}
+          disabled={Boolean(busy)}
+        />
+      </SectionCard>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <SectionCard
@@ -450,127 +295,7 @@ export default function ImageScenePage() {
         </div>
       </SectionCard>
 
-      <SectionCard
-        title="调整场景参数"
-        description="默认采用画像派生值，展开后可按需微调。"
-        actions={
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={
-              <ChevronDown
-                className={cn('transition-transform', adjustOpen && 'rotate-180')}
-              />
-            }
-            onClick={() => setAdjustOpen((previous) => !previous)}
-          >
-            {adjustOpen ? '收起' : '展开'}
-          </Button>
-        }
-        contentClassName={adjustOpen ? undefined : 'hidden'}
-      >
-        {adjustOpen && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label="场景用途">
-                <Input
-                  value={form.scenePurpose}
-                  onChange={(event) => update('scenePurpose', event.target.value)}
-                  maxLength={40}
-                />
-              </Field>
-              <Field label="场景主题">
-                <Input
-                  value={form.theme}
-                  onChange={(event) => update('theme', event.target.value)}
-                  maxLength={50}
-                />
-              </Field>
-              <Field label="场景类型">
-                <Select
-                  value={form.sceneType}
-                  onChange={(event) => update('sceneType', event.target.value)}
-                >
-                  {SCENE_TYPES.map((type) => (
-                    <option key={type} value={type}>
-                      {type}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="环境复杂程度">
-                <div className="flex gap-2">
-                  {COMPLEXITY_OPTIONS.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => update('complexity', option as SceneComplexity)}
-                      className={cn(
-                        'flex-1 rounded-lg border px-2 py-2 text-label transition',
-                        form.complexity === option
-                          ? 'border-brand-300 bg-brand-50 font-medium text-brand-700'
-                          : 'border-line text-ink-500 hover:border-brand-200',
-                      )}
-                    >
-                      {option}
-                    </button>
-                  ))}
-                </div>
-              </Field>
-              <Field label="视觉风格">
-                <TagInput
-                  value={form.visualStyle}
-                  onChange={(value) => update('visualStyle', value)}
-                  suggestions={[...SCENE_ELEMENT_VOCAB.visualStyle]}
-                />
-              </Field>
-              <Field label="感官与环境偏好">
-                <TagInput
-                  value={form.sensoryPrefs}
-                  onChange={(value) => update('sensoryPrefs', value)}
-                  suggestions={[...SCENE_ELEMENT_VOCAB.sensoryPrefs]}
-                />
-              </Field>
-              <Field label="关键环境元素">
-                <TagInput
-                  value={form.keyElements}
-                  onChange={(value) => update('keyElements', value)}
-                  suggestions={[...SCENE_ELEMENT_VOCAB.keyElements]}
-                />
-              </Field>
-              <Field label="需要避免的环境元素">
-                <TagInput
-                  value={form.avoidElements}
-                  onChange={(value) => update('avoidElements', value)}
-                  suggestions={[...SCENE_ELEMENT_VOCAB.avoidElements]}
-                />
-              </Field>
-            </div>
-            <Field label="场景角色需求">
-              <Textarea
-                value={form.characters}
-                onChange={(event) => update('characters', event.target.value)}
-                className="min-h-[76px]"
-              />
-            </Field>
-          </div>
-        )}
-      </SectionCard>
-
-      <SectionCard title="关联信息" description="由当前训练上下文自动带入。">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          {[
-            ['关联学员', learner?.name ?? '未关联'],
-            ['训练目标', goal?.title ?? '未关联'],
-            ['训练脚本', script?.name ?? '未关联'],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <p className="text-caption text-ink-400">{label}</p>
-              <p className="mt-0.5 text-label text-ink-700">{value}</p>
-            </div>
-          ))}
-        </div>
-      </SectionCard>
+      <SceneAdjustment form={form} update={update} relations={relations} />
     </div>
   )
 }

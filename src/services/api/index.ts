@@ -5,13 +5,15 @@ import type {
   AbilityScores,
   Activity,
   AnalyzerResult,
-  AppSettings,
   AssessmentFusion,
   FusionOverride,
   InteractionEvidence,
   Learner,
   LearnerInput,
   MediaUploadResult,
+  NeuroFindingDefinition,
+  NeuroRecord,
+  NeuroRecordUpdateInput,
   ObservationSample,
   ProfileFeedback,
   ProfileRevision,
@@ -27,6 +29,7 @@ import type {
 import type {
   EvidenceService,
   MediaUploadOptions,
+  NeuroService,
   QuestionnaireSyncResult,
   SceneConfigInput,
   TrainingServices,
@@ -188,8 +191,55 @@ const evidenceService: EvidenceService = {
     ).then((payload) => payload.override),
 }
 
+const neuroService: NeuroService = {
+  listAll: (modality) =>
+    apiRequest<NeuroRecord[]>(
+      `/neuro-records${modality ? `?modality=${encode(modality)}` : ''}`,
+      { cache: 'no-store' },
+    ),
+  listByLearner: (learnerId, modality) =>
+    apiRequest<NeuroRecord[]>(
+      `/learners/${encode(learnerId)}/neuro-records${modality ? `?modality=${encode(modality)}` : ''}`,
+      { cache: 'no-store' },
+    ),
+  get: (id) => apiRequestOrNull<NeuroRecord>(`/neuro-records/${encode(id)}`, { cache: 'no-store' }),
+  listFindingDefinitions: () =>
+    apiRequest<NeuroFindingDefinition[]>('/neuro/finding-definitions', { cache: 'no-store' }),
+  uploadReport: (file, guardianConsent, onProgress) =>
+    apiUpload<{
+      id: string
+      name: string
+      size: number
+      type: string
+      url?: string
+      previewUrl?: string
+    }>(file, {
+      url: '/uploads',
+      fields: { purpose: 'NEURO_REPORT', guardianConsent },
+      onProgress,
+    }).then((payload) => ({
+      id: payload.id,
+      name: payload.name,
+      mimeType: payload.type,
+      size: payload.size,
+      url: payload.url ?? payload.previewUrl,
+    })),
+  createDraft: (learnerId, input) =>
+    apiRequest<NeuroRecord>(`/learners/${encode(learnerId)}/neuro-records`, post(input)),
+  update: (id, input: NeuroRecordUpdateInput) =>
+    apiRequest<NeuroRecord>(`/neuro-records/${encode(id)}`, patch(input)),
+  activate: (id) =>
+    apiRequest<NeuroRecord>(`/neuro-records/${encode(id)}/activate`, { method: 'POST' }),
+  voidRecord: (id, reason = '') =>
+    apiRequest<NeuroRecord>(`/neuro-records/${encode(id)}/void`, post({ reason })),
+}
+
 export const apiServices: TrainingServices = {
+  todos: {
+    list: () => apiRequest('/workspace/todos', { cache: 'no-store' }),
+  },
   learners: {
+    archive: (id) => apiRequest<Learner>(`/learners/${encode(id)}`, { method: 'DELETE' }),
     list: () => listAll<Learner>('/learners'),
     get: (id) => apiRequestOrNull<Learner>(`/learners/${encode(id)}`),
     create: (input: LearnerInput) => apiRequest<Learner>('/learners', post(input)),
@@ -264,6 +314,7 @@ export const apiServices: TrainingServices = {
       }),
   },
   tasks: {
+    providerStatus: (probe) => apiRequest(`/health/scene-provider${probe ? '?probe=1' : ''}`),
     list: () => listAll<SceneTask>('/scene-tasks'),
     async listByIds(ids) {
       const tasks: SceneTask[] = []
@@ -284,16 +335,16 @@ export const apiServices: TrainingServices = {
       apiRequest<SceneTask>(`/scene-tasks/${encode(id)}/cancel`, { method: 'POST' }),
     archive: (id) => apiRequest<void>(`/scene-tasks/${encode(id)}`, { method: 'DELETE' }),
     previewPrompt: (description, sceneConfig, signal) =>
-      apiRequest('/scene-tasks/prompt-preview', { ...post({ description, sceneConfig }), signal }),
+      apiRequest('/scene-tasks/prompt-preview', { ...post({ description, sceneConfig }), signal }, { timeoutMs: 125_000 }),
     translatePrompt: (prompt, signal) =>
-      apiRequest('/scene-tasks/prompt-translation', { ...post({ prompt }), signal }),
+      apiRequest('/scene-tasks/prompt-translation', { ...post({ prompt }), signal }, { timeoutMs: 65_000 }),
     // live 模式下任务状态由后端 Runner 推进，list() 已覆盖同步语义，无需额外请求。
     sync: async () => {},
   },
   assets: {
     list: () => listAll<SceneAsset>('/scene-assets'),
     get: (id) => apiRequestOrNull<SceneAsset>(`/scene-assets/${encode(id)}`),
-    archive: (id) => apiRequest<SceneAsset>(`/scene-assets/${encode(id)}/archive`, { method: 'POST' }),
+    archive: (id) => apiRequest<SceneAsset>(`/scene-assets/${encode(id)}`, { method: 'DELETE' }),
     searchOptions: (signal) => apiRequest('/scene-assets/search-options', { signal }),
     search: (input, signal) => apiRequest('/scene-assets/search', { ...post(input), signal }),
     getLibrary: (id) => apiRequest(`/scene-assets/${encode(id)}/library`),
@@ -321,16 +372,11 @@ export const apiServices: TrainingServices = {
     },
   },
   evidence: evidenceService,
+  neuro: neuroService,
   settings: {
-    get(): AppSettings {
-      return getSettings()
-    },
-    save(patchValue) {
-      return saveSettings(patchValue)
-    },
-    reset() {
-      return resetSettings()
-    },
+    get: getSettings,
+    save: saveSettings,
+    reset: resetSettings,
     async resetDemoData() {
       throw new Error('演示数据重置仅在演示模式下可用')
     },

@@ -1,29 +1,9 @@
 import { z } from 'zod'
 import { GOAL_SCENE_FIELDS, type GoalSceneField } from '../config/goalSceneOptions.js'
+import { FUSION_DIMENSION_KEYS, LEGACY_DIMENSION_KEYS } from '../config/fusionConfig.js'
 
-export const abilityDimensionKeys = [
-  'communication',
-  'social',
-  'attention',
-  'emotion',
-  'adaptation',
-  'dailyLiving',
-  'cognition',
-  'learning',
-] as const
-
-/** 融合层 12 维；abilityDimensionKeys 保持 legacy 8 键，供 dimensionInsights 使用 */
-export const fusionDimensionKeys = [
-  ...abilityDimensionKeys,
-  'motorCoordination',
-  'sensoryPerception',
-  'executiveFunction',
-  'peerPlay',
-] as const
-
-export type FusionDimensionKeyInput = (typeof fusionDimensionKeys)[number]
-
-export const dimensionKeySchema = z.enum(fusionDimensionKeys)
+export const abilityDimensionKeys = LEGACY_DIMENSION_KEYS
+export const dimensionKeySchema = z.enum(FUSION_DIMENSION_KEYS)
 
 export const learnerStatusSchema = z.enum(['active', 'paused', 'archived'])
 export const profileStatusSchema = z.enum(['unconfirmed', 'confirmed'])
@@ -71,6 +51,8 @@ export const createUserSchema = z.object({
   displayName: z.string().trim().min(1).max(80),
   role: z.enum(['ADMIN', 'USER']).default('USER'),
 })
+
+export const registerUserSchema = createUserSchema.omit({ role: true }).strict()
 
 /* ------------------------------ learner -------------------------------- */
 
@@ -273,51 +255,39 @@ export const scriptProfileEvidenceSchema = z.object({ learnerId: z.string().min(
 
 export const scriptGenerateSchema = z.union([promptScriptGenerateSchema, legacyScriptGenerateSchema])
 
+const scriptContentFields = {
+  name: z.string().trim().min(1).max(200),
+  objective: z.string().trim().max(2000),
+  scenarioSummary: z.string().trim().max(4000),
+  preparation: z.array(z.string().trim().min(1).max(300)).max(30),
+  environmentElements: z.array(z.string().trim().min(1).max(200)).max(30),
+  steps: z.array(scriptStepSchema).min(1).max(20),
+  sceneAdaptation: z.string().trim().max(4000),
+  cautions: z.array(z.string().trim().min(1).max(300)).max(30),
+  sceneConfig: scriptSceneConfigSchema,
+}
+
 export const scriptCreateSchema = z.object({
   learnerId: z.string().min(1),
   goalId: z.string().min(1),
-  name: z.string().trim().min(1).max(200),
-  objective: z.string().trim().max(2000).default(''),
-  scenarioSummary: z.string().trim().max(4000).default(''),
-  preparation: z.array(z.string().trim().min(1).max(300)).max(30).default([]),
-  environmentElements: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
-  steps: z.array(scriptStepSchema).min(1).max(20),
-  sceneAdaptation: z.string().trim().max(4000).default(''),
-  cautions: z.array(z.string().trim().min(1).max(300)).max(30).default([]),
-  sceneConfig: scriptSceneConfigSchema,
+  ...scriptContentFields,
+  objective: scriptContentFields.objective.default(''),
+  scenarioSummary: scriptContentFields.scenarioSummary.default(''),
+  preparation: scriptContentFields.preparation.default([]),
+  environmentElements: scriptContentFields.environmentElements.default([]),
+  sceneAdaptation: scriptContentFields.sceneAdaptation.default(''),
+  cautions: scriptContentFields.cautions.default([]),
   status: z.enum(['draft', 'generated']).default('draft'),
 })
 
-export const scriptUpdateSchema = z
-  .object({
-    name: z.string().trim().min(1).max(200),
-    objective: z.string().trim().max(2000),
-    scenarioSummary: z.string().trim().max(4000),
-    preparation: z.array(z.string().trim().min(1).max(300)).max(30),
-    environmentElements: z.array(z.string().trim().min(1).max(200)).max(30),
-    steps: z.array(scriptStepSchema).min(1).max(20),
-    sceneAdaptation: z.string().trim().max(4000),
-    cautions: z.array(z.string().trim().min(1).max(300)).max(30),
-    sceneConfig: scriptSceneConfigSchema,
-  })
-  .partial()
+// PATCH 只更新传入的字段，不能继承创建时的默认值。
+export const scriptUpdateSchema = z.object(scriptContentFields).partial()
 
 export const scriptUpdateQuery = z.object({
   versionNote: z.string().trim().max(200).optional(),
 })
 
-export const scriptRegenerateSchema = z
-  .object({
-    theme: z.string().trim().min(1).max(200),
-    sceneType: z.string().trim().min(1).max(80),
-    complexity: sceneComplexitySchema,
-    stepCount: z.number().int().min(2).max(8),
-    duration: z.number().int().min(5).max(60),
-    promptStyle: z.string().trim().max(80),
-    environmentPrefs: z.array(z.string().trim().min(1).max(120)).max(20),
-    avoidElements: z.array(z.string().trim().min(1).max(120)).max(20),
-  })
-  .partial()
+export const scriptRegenerateSchema = scriptSceneConfigSchema.partial()
 
 export const scriptListQuery = z.object({
   ...paginationQuery,

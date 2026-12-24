@@ -112,6 +112,8 @@ const concepts = groups.flatMap((group) => group.concepts.map(({ label, aliases 
 })))
 const lookup = new Map(concepts.flatMap((concept) => concept.terms.map((term) => [term, concept] as const)))
 
+const termsByLength = [...lookup.entries()].sort(([left], [right]) => right.length - left.length)
+
 type Reference = { label: string; exact: string; related: string[] }
 
 function referencesFor(keywords: string[], query?: string): Reference[] {
@@ -125,73 +127,86 @@ function referencesFor(keywords: string[], query?: string): Reference[] {
       continue
     }
 
-    const mentioned = [...lookup.entries()]
-      .filter(([term]) => text.includes(term))
-      .sort(([left], [right]) => right.length - left.length)
     let remaining = text
-    for (const [term, concept] of mentioned) {
+    for (const [term, concept] of termsByLength) {
       if (!remaining.includes(term)) continue
       if (!selected.has(concept.label)) {
         selected.set(concept.label, { label: concept.label, exact: term, related: concept.terms })
       }
       remaining = remaining.replaceAll(term, ' ')
     }
-    if (mentioned.length === 0) {
+    if (remaining === text) {
       const stripped = part.trim()
         .replace(/^(我)?(想(要|找|看看)?|希望有|找一个|找个|有没有)/, '')
         .replace(/(一点儿?|一些|的?(场景|空间|地方|环境))$/, '')
       for (const word of stripped.split(/\s+/).filter(Boolean)) {
-        selected.set(normalize(word), { label: word, exact: normalize(word), related: [] })
+        const exact = normalize(word)
+        selected.set(exact, { label: word, exact, related: [] })
       }
     }
   }
   return [...selected.values()]
 }
 
-function indexAsset<T extends SceneSearchAsset>(asset: T) {
-  return {
-    asset,
-    fields: [
-      { text: normalize([asset.name, asset.sceneType, ...(asset.searchableDetails ?? [])].join('|')), weight: 4 },
-      { text: normalize(asset.description), weight: 3 },
-      { text: normalize(asset.tags.join('|')), weight: 2 },
-    ],
-  }
+// 字段按权重从高到低排列，精确匹配加 2 分，同义词只取字段权重。
+function searchFields(asset: SceneSearchAsset) {
+  return [
+    normalize([asset.name, asset.sceneType, ...(asset.searchableDetails ?? [])].join('|')),
+    normalize(asset.description),
+    normalize(asset.tags.join('|')),
+  ]
 }
 
-function weight(fields: { text: string; weight: number }[], reference: Reference): number {
-  return fields.reduce((best, field) => {
-    if (field.text.includes(reference.exact)) return Math.max(best, field.weight + 2)
-    if (reference.related.some((term) => field.text.includes(term))) return Math.max(best, field.weight)
-    return best
-  }, 0)
+function weight(fields: string[], reference: Reference) {
+  // 最低精确分与最高同义词分相同，按优先级查到即可结束。
+  for (let index = 0; index < fields.length; index++) {
+    if (fields[index].includes(reference.exact)) return 6 - index
+  }
+  for (let index = 0; index < fields.length; index++) {
+    const text = fields[index]
+    for (const term of reference.related) {
+      if (text.includes(term)) return 4 - index
+    }
+  }
+  return 0
 }
 
 export function matchSceneAssets<T extends SceneSearchAsset>(assets: T[], keywords: string[], query?: string) {
   const references = referencesFor(keywords, query)
   if (!references.length) return []
-  return assets.map(indexAsset).flatMap(({ asset, fields }) => {
-    const evidence = references.map((reference) => ({ label: reference.label, weight: weight(fields, reference) }))
-      .filter((item) => item.weight > 0)
-    return evidence.length ? [{
-      asset,
-      matchedKeywords: evidence.map((item) => item.label),
-      score: evidence.reduce((total, item) => total + item.weight, 0),
-    }] : []
-  }).sort((a, b) => b.matchedKeywords.length - a.matchedKeywords.length || b.score - a.score)
+  const matches = []
+  for (const asset of assets) {
+    const fields = searchFields(asset)
+    const matchedKeywords: string[] = []
+    let score = 0
+    for (const reference of references) {
+      const points = weight(fields, reference)
+      if (!points) continue
+      matchedKeywords.push(reference.label)
+      score += points
+    }
+    if (score) matches.push({ asset, matchedKeywords, score })
+  }
+  return matches.sort((a, b) => b.matchedKeywords.length - a.matchedKeywords.length || b.score - a.score)
 }
 
 export function sceneSearchGroups(assets: SceneSearchAsset[]): SceneSearchGroup[] {
-  const indexed = assets.map(indexAsset)
+  // 选项只关心是否出现，字段间隔开，避免跨字段拼出不存在的词。
+  const texts = assets.map((asset) => searchFields(asset).join('\0'))
   return groups.flatMap(({ title, concepts }) => {
-    const options = concepts.map(({ label }) => label)
+    const options = concepts.flatMap(({ label }) => {
+      const terms = lookup.get(normalize(label))!.terms
+      return texts.some((text) => terms.some((term) => text.includes(term))) ? [label] : []
+    })
     if (title === '场景空间') {
-      const types = assets.map((asset) => asset.sceneType.trim())
-        .filter((value) => value.length >= 2 && value.length <= 24 && !lookup.has(normalize(value)))
-      options.push(...new Set(types))
+      // 自定义类型本身就在来源资产的可搜索字段中，只须排除空词和否定条件。
+      const types = new Set(assets.map((asset) => asset.sceneType.trim()))
+      for (const type of types) {
+        if (type.length >= 2 && type.length <= 24 && !lookup.has(normalize(type)) && referencesFor([type]).length) {
+          options.push(type)
+        }
+      }
     }
-    const supported = options.filter((label) =>
-      referencesFor([label]).some((reference) => indexed.some(({ fields }) => weight(fields, reference) > 0)))
-    return supported.length ? [{ title, options: supported }] : []
+    return options.length ? [{ title, options }] : []
   })
 }

@@ -7,6 +7,8 @@ import { AuthProvider } from './context/AuthContext'
 import { ToastProvider } from './context/ToastContext'
 import { ThemeProvider } from './context/ThemeContext'
 import './index.css'
+import './styles/desktop-sync.css'
+import './styles/neuro-modules.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

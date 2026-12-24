@@ -219,9 +219,6 @@ export function PsychTestResultView({
           />
         )}
         <Alert tone="success" title="相对优势" description={result.summary.strengths} />
-        <p className="border-t border-line pt-3 text-[11px] leading-4 text-ink-400">
-          仅作训练参考。
-        </p>
       </SectionCard>
 
       <SectionCard title="答题明细" contentClassName="p-0">

@@ -22,6 +22,32 @@ export async function lockLearnerProfile(tx: Prisma.TransactionClient, learnerId
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`learner-profile:${learnerId}`}, 0))`
 }
 
+export async function appendProfileRevision(
+  tx: Prisma.TransactionClient,
+  profileId: string,
+  action: string,
+  snapshot: unknown,
+  actorId: string | undefined,
+  note = '',
+) {
+  const last = await tx.abilityProfileRevision.findFirst({
+    where: { profileId },
+    orderBy: { revision: 'desc' },
+    select: { revision: true },
+  })
+  await tx.abilityProfileRevision.create({
+    data: {
+      profileId,
+      revision: (last?.revision ?? 0) + 1,
+      action,
+      snapshot: snapshot as Prisma.InputJsonValue,
+      note,
+      createdById: actorId,
+    },
+    select: { id: true },
+  })
+}
+
 /** 用新权重刷新当前画像。既有分数来源、修订和个性化文字留档。 */
 export async function reweightStoredProfiles(prisma: PrismaClient, tauDays: number): Promise<number> {
   const profiles = await prisma.abilityProfile.findMany({
@@ -41,7 +67,7 @@ export async function reweightStoredProfiles(prisma: PrismaClient, tauDays: numb
         select: { learnerId: true },
       })
       if (!latest) return false
-      const previous = await tx.assessmentFusion.findUnique({ where: { id: previousFusionId } })
+      const previous = await tx.assessmentFusion.findUnique({ where: { id: previousFusionId }, select: { assessmentId: true } })
       const overrides: Partial<Record<FusionDimensionKey, number>> = {}
       for (const dimension of Array.isArray(snapshot.dimensions) ? snapshot.dimensions : []) {
         if (FUSION_DIMENSION_KEYS.includes(dimension.key) && isRecordedScore(dimension.override)) {
@@ -117,6 +143,7 @@ export async function refreshLockedProfileFromFusion(
 
   const existing = await tx.abilityProfile.findFirst({
     where: { learnerId },
+    select: { id: true, fusionSnapshot: true },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   })
   const changes = describeProfileScoreChanges(readCurrentFusion(existing?.fusionSnapshot)?.dimensions, result.dimensions)
@@ -147,21 +174,14 @@ export async function refreshLockedProfileFromFusion(
         },
       })
 
-  const last = await tx.abilityProfileRevision.findFirst({
-    where: { profileId: profile.id },
-    orderBy: { revision: 'desc' },
-  })
-  await tx.abilityProfileRevision.create({
-    data: {
-      profileId: profile.id,
-      revision: (last?.revision ?? 0) + 1,
-      action:
-        input.revisionAction ?? (existing ? 'auto_updated' : 'auto_generated'),
-      snapshot: profile as unknown as Prisma.InputJsonValue,
-      note: [input.revisionNote, changes].filter(Boolean).join('\n'),
-      createdById: input.actorId,
-    },
-  })
+  await appendProfileRevision(
+    tx,
+    profile.id,
+    input.revisionAction ?? (existing ? 'auto_updated' : 'auto_generated'),
+    profile,
+    input.actorId,
+    [input.revisionNote, changes].filter(Boolean).join('\n'),
+  )
 
   await addActivity(tx, {
     type: 'PROFILE',

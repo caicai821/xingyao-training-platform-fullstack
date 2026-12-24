@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { CalendarDays, FileText, Pencil, Plus, Target } from 'lucide-react'
+import { Archive, CalendarDays, FileText, Pencil, Plus, Target } from 'lucide-react'
 import { useAppData, useLearnerMap } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { BulkRemoval } from '@/components/domain/BulkRemoval'
+import { RecordRemovalDialog } from '@/components/domain/RecordRemovalDialog'
 import { TrainingGoalFields } from '@/components/domain/TrainingGoalFields'
 import {
   Button,
@@ -33,7 +35,7 @@ import {
   GOAL_CATEGORIES,
   GOAL_STATUS_LABELS,
 } from '@/lib/constants'
-import { formatDate, relativeTime } from '@/lib/utils'
+import { formatDate, groupById, relativeTime } from '@/lib/utils'
 import { GoalSceneOptionsSummary } from '@/components/domain/ScriptSourceContent'
 import type {
   GoalStatus,
@@ -56,30 +58,24 @@ export default function GoalsPage() {
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [page, setPage] = useState(1)
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [goalToArchive, setGoalToArchive] = useState<TrainingGoal | null>(null)
   const [editId, setEditId] = useState<string | null>(null)
   const [editForm, setEditForm] = useState<TrainingGoalInput | null>(null)
 
   const detailGoal = goals.find((goal) => goal.id === detailId)
   const editGoal = goals.find((goal) => goal.id === editId)
   const detailLearner = detailGoal ? learnerMap.get(detailGoal.learnerId) : undefined
-  const detailScripts = detailGoal
-    ? scripts.filter((script) => script.goalId === detailGoal.id)
-    : []
+  const scriptsByGoal = useMemo(() => groupById(scripts, (script) => script.goalId), [scripts])
+  const detailScripts = detailGoal ? scriptsByGoal.get(detailGoal.id) ?? [] : []
 
   const rows = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    return goals
-      .filter((goal) => (learnerFilter === 'all' ? true : goal.learnerId === learnerFilter))
-      .filter((goal) => (statusFilter === 'all' ? true : goal.status === statusFilter))
-      .filter((goal) => (categoryFilter === 'all' ? true : goal.category === categoryFilter))
-      .filter((goal) => {
-        if (!keyword) return true
-        return (
-          goal.title.toLowerCase().includes(keyword) ||
-          goal.description.toLowerCase().includes(keyword)
-        )
-      })
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    return goals.filter((goal) =>
+      (learnerFilter === 'all' || goal.learnerId === learnerFilter) &&
+      (statusFilter === 'all' || goal.status === statusFilter) &&
+      (categoryFilter === 'all' || goal.category === categoryFilter) &&
+      (!keyword || goal.title.toLowerCase().includes(keyword) || goal.description.toLowerCase().includes(keyword)),
+    ).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   }, [categoryFilter, goals, learnerFilter, query, statusFilter])
 
   const paged = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
@@ -150,9 +146,18 @@ export default function GoalsPage() {
         title="训练目标"
         description="将能力画像中的关注方向转化为可观察、可练习的训练目标，并与学员档案保持关联。"
         actions={
-          <Link to={`/goals/new${learnerFilter !== 'all' ? `?learner=${learnerFilter}` : ''}`}>
-            <Button icon={<Plus />}>新建训练目标</Button>
-          </Link>
+          <>
+            <BulkRemoval
+              label="批量归档"
+              items={rows.filter((goal) => goal.status !== 'archived').map(({ id, title }) => ({ id, name: title }))}
+              description="归档所选训练目标，保留已关联的脚本和场景。"
+              onRemove={(id) => services.goals.update(id, { status: 'archived' })}
+              onFinished={() => refreshAll(true)}
+            />
+            <Link to={`/goals/new${learnerFilter !== 'all' ? `?learner=${learnerFilter}` : ''}`}>
+              <Button icon={<Plus />}>新建训练目标</Button>
+            </Link>
+          </>
         }
       />
 
@@ -283,7 +288,7 @@ export default function GoalsPage() {
               <TBody>
                 {paged.map((goal) => {
                   const learner = learnerMap.get(goal.learnerId)
-                  const relatedScripts = scripts.filter((script) => script.goalId === goal.id)
+                  const scriptCount = scriptsByGoal.get(goal.id)?.length ?? 0
                   return (
                     <TR key={goal.id} onClick={() => setDetailId(goal.id)}>
                       <TD>
@@ -308,8 +313,8 @@ export default function GoalsPage() {
                         <GoalStatusBadge status={goal.status} />
                       </TD>
                       <TD className="whitespace-nowrap">
-                        {relatedScripts.length > 0 ? (
-                          <span className="text-xs text-ink-600">{relatedScripts.length} 份</span>
+                        {scriptCount > 0 ? (
+                          <span className="text-xs text-ink-600">{scriptCount} 份</span>
                         ) : (
                           <span className="text-xs text-ink-300">—</span>
                         )}
@@ -336,6 +341,16 @@ export default function GoalsPage() {
                             <FileText className="size-3.5" />
                             生成脚本
                           </Link>}
+                          {goal.status !== 'archived' && (
+                            <button
+                              type="button"
+                              onClick={() => setGoalToArchive(goal)}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-ink-500 transition hover:bg-danger-50 hover:text-danger-600"
+                            >
+                              <Archive className="size-3.5" />
+                              归档
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => startEdit(goal)}
@@ -375,6 +390,18 @@ export default function GoalsPage() {
               <Button variant="outline" icon={<Pencil />} onClick={() => startEdit(detailGoal)}>
                 编辑目标
               </Button>
+              {detailGoal.status !== 'archived' && (
+                <Button
+                  variant="outline"
+                  icon={<Archive />}
+                  onClick={() => {
+                    setDetailId(null)
+                    setGoalToArchive(detailGoal)
+                  }}
+                >
+                  归档目标
+                </Button>
+              )}
               {detailGoal.status !== 'archived' && (
                 <Link to={`/scripts/new?learner=${detailGoal.learnerId}&goal=${detailGoal.id}`}>
                   <Button icon={<FileText />}>生成训练脚本</Button>
@@ -481,6 +508,19 @@ export default function GoalsPage() {
           </div>
         )}
       </Modal>
+
+      <RecordRemovalDialog
+        record={goalToArchive ? { id: goalToArchive.id, name: goalToArchive.title } : null}
+        title="归档训练目标"
+        description={(name) => `“${name}”将移入已归档状态，已有训练脚本和场景记录保留。可以在目标详情中重新调整状态。`}
+        confirmLabel="归档目标"
+        successTitle="训练目标已归档"
+        onRemove={async (id) => {
+          await services.goals.update(id, { status: 'archived' })
+          await refreshAll(true)
+        }}
+        onClose={() => setGoalToArchive(null)}
+      />
 
       <Modal
         open={Boolean(editGoal && editForm)}

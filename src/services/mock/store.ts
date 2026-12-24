@@ -41,6 +41,7 @@ function normalizeDb(raw: unknown): MockDatabase {
     fusionOverrides: source.fusionOverrides ?? [],
     profileFeedbacks: source.profileFeedbacks ?? [],
     profileRevisions: source.profileRevisions ?? [],
+    neuroRecords: source.neuroRecords ?? [],
   }
 }
 
@@ -78,13 +79,4 @@ export function resetDb(): MockDatabase {
   memoryDb = normalizeDb(seedDatabase())
   persistDb()
   return memoryDb
-}
-
-export function clearDbCache() {
-  memoryDb = null
-  try {
-    localStorage.removeItem(DB_KEY)
-  } catch {
-    // Ignore storage failures in demo mode.
-  }
 }

@@ -24,6 +24,7 @@ import {
   listScriptVersions,
   listScripts,
   regenerateScript,
+  requireScript,
   updateScript,
 } from '../services/scripts.js'
 import { buildPaginationMeta, resolvePagination } from '../utils/pagination.js'
@@ -126,7 +127,7 @@ export async function scriptRoutes(app: FastifyInstance, deps: RouteDeps) {
     schema: { tags: ['训练脚本'], summary: '读取生成场景用的提示词', params: idParamsSchema },
     preHandler: deps.requireAuth,
   }, async (request, reply) => {
-    const script = await getScript(deps.prisma, request.params.id)
+    const script = await requireScript(deps.prisma, request.params.id)
     if (script.source === 'LEGACY' || script.status !== 'CONFIRMED' || !script.scenePrompt?.trim()) {
       throw conflict('这份脚本没有可用于生成场景的提示词')
     }
@@ -190,53 +191,26 @@ export async function scriptRoutes(app: FastifyInstance, deps: RouteDeps) {
     },
   )
 
-  server.post(
-    '/training-scripts/:id/generate',
-    {
-      schema: {
-        tags: ['训练脚本'],
-        summary: '重新生成训练脚本',
-        params: idParamsSchema,
-        body: scriptRegenerateSchema,
+  for (const action of ['generate', 'regenerate']) {
+    server.post(
+      `/training-scripts/:id/${action}`,
+      {
+        schema: {
+          tags: ['训练脚本'],
+          summary: action === 'generate' ? '重新生成训练脚本' : '重新生成训练脚本（兼容别名）',
+          params: idParamsSchema,
+          body: scriptRegenerateSchema,
+        },
+        preHandler: deps.requireAuth,
       },
-      preHandler: deps.requireAuth,
-    },
-    async (request, reply) => {
-      const actor = currentUser(request)
-      const script = await regenerateScript(
-        deps.prisma,
-        deps.providers,
-        request.params.id,
-        request.body,
-        actor.id,
-      )
-      return sendData(reply, serializeScript(script))
-    },
-  )
-
-  server.post(
-    '/training-scripts/:id/regenerate',
-    {
-      schema: {
-        tags: ['训练脚本'],
-        summary: '重新生成训练脚本（兼容别名）',
-        params: idParamsSchema,
-        body: scriptRegenerateSchema,
+      async (request, reply) => {
+        const script = await regenerateScript(
+          deps.prisma, deps.providers, request.params.id, request.body, currentUser(request).id,
+        )
+        return sendData(reply, serializeScript(script))
       },
-      preHandler: deps.requireAuth,
-    },
-    async (request, reply) => {
-      const actor = currentUser(request)
-      const script = await regenerateScript(
-        deps.prisma,
-        deps.providers,
-        request.params.id,
-        request.body,
-        actor.id,
-      )
-      return sendData(reply, serializeScript(script))
-    },
-  )
+    )
+  }
 
   server.post(
     '/training-scripts/:id/duplicate',

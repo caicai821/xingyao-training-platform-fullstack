@@ -6,9 +6,9 @@ import {
   type ProfileUpdateInput,
 } from '../schemas/index.js'
 import { notFound } from '../utils/errors.js'
-import type { PageParams } from '../utils/pagination.js'
+import { readPage, type PageParams } from '../utils/pagination.js'
 import { addActivity, requireLearner, type Db } from './activities.js'
-import { lockLearnerProfile } from './profilePipeline.js'
+import { appendProfileRevision, lockLearnerProfile } from './profilePipeline.js'
 import {
   focusDimensions,
   fuseScores,
@@ -17,34 +17,10 @@ import {
   strengthDimensions,
 } from './fusion.js'
 
-async function profileSnapshot(db: Db, profileId: string) {
-  const profile = await db.abilityProfile.findUnique({ where: { id: profileId } })
+async function profileLearnerId(db: Db, id: string) {
+  const profile = await db.abilityProfile.findUnique({ where: { id }, select: { learnerId: true } })
   if (!profile) throw notFound('未找到对应的能力画像')
-  return profile
-}
-
-async function appendRevision(
-  db: Db,
-  profileId: string,
-  action: string,
-  snapshot: unknown,
-  actorId: string,
-  note = '',
-) {
-  const last = await db.abilityProfileRevision.findFirst({
-    where: { profileId },
-    orderBy: { revision: 'desc' },
-  })
-  await db.abilityProfileRevision.create({
-    data: {
-      profileId,
-      revision: (last?.revision ?? 0) + 1,
-      action,
-      snapshot: snapshot as Prisma.InputJsonValue,
-      note,
-      createdById: actorId,
-    },
-  })
+  return profile.learnerId
 }
 
 export async function listAssessments(
@@ -53,16 +29,13 @@ export async function listAssessments(
   page: PageParams,
 ) {
   const where = { isDemo: false, ...(learnerId ? { learnerId } : {}) }
-  const [total, items] = await Promise.all([
-    prisma.abilityAssessment.count({ where }),
-    prisma.abilityAssessment.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip: (page.page - 1) * page.pageSize,
-      take: page.pageSize,
+  return readPage(
+    page,
+    (range) => prisma.abilityAssessment.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => prisma.abilityAssessment.count({ where }),
+  )
 }
 
 export async function saveAssessment(
@@ -97,30 +70,25 @@ export async function saveAssessment(
   })
 }
 
-export interface ProfileListParams {
+export interface ProfileListParams extends PageParams {
   learnerId?: string
   status?: 'unconfirmed' | 'confirmed'
-  page: number
-  pageSize: number
 }
 
 export async function listProfiles(prisma: PrismaClient, params: ProfileListParams) {
   const where: Prisma.AbilityProfileWhereInput = {}
   if (params.learnerId) where.learnerId = params.learnerId
   if (params.status) where.status = params.status === 'confirmed' ? 'CONFIRMED' : 'UNCONFIRMED'
-  const [total, items] = await prisma.$transaction([
-    prisma.abilityProfile.count({ where }),
-    prisma.abilityProfile.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
+  return readPage(
+    params,
+    (range) => prisma.abilityProfile.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => prisma.abilityProfile.count({ where }),
+  )
 }
 
-export async function getProfile(prisma: PrismaClient, id: string) {
+export async function getProfile(prisma: Db, id: string) {
   const profile = await prisma.abilityProfile.findUnique({ where: { id } })
   if (!profile) throw notFound('未找到对应的能力画像')
   return profile
@@ -220,7 +188,7 @@ export async function generateProfile(
         createdById: actorId,
       },
     })
-    await appendRevision(tx, profile.id, 'generated', profile, actorId, '首次生成')
+    await appendProfileRevision(tx, profile.id, 'generated', profile, actorId, '首次生成')
     await addActivity(tx, {
       type: 'PROFILE',
       title: '能力画像已生成',
@@ -239,28 +207,19 @@ export async function updateProfile(
   actorId: string,
 ) {
   const data: Prisma.AbilityProfileUpdateInput = {
+    ...input,
     status: 'UNCONFIRMED',
     confirmedBy: { disconnect: true },
     confirmedAt: null,
   }
-  if (input.summary !== undefined) data.summary = input.summary
-  if (input.strengths !== undefined) data.strengths = input.strengths
-  if (input.developmentAreas !== undefined) data.developmentAreas = input.developmentAreas
-  if (input.recommendations !== undefined) data.recommendations = input.recommendations
-  if (input.dimensionInsights !== undefined) {
-    data.dimensionInsights = input.dimensionInsights
-  }
-  if (input.observationSnapshot !== undefined) {
-    data.observationSnapshot = input.observationSnapshot
-  }
 
   return prisma.$transaction(async (tx) => {
-    const { learnerId } = await profileSnapshot(tx, id)
+    const learnerId = await profileLearnerId(tx, id)
     await lockLearnerProfile(tx, learnerId)
-    const existing = await profileSnapshot(tx, id)
-    await appendRevision(tx, id, 'updated', existing, actorId, '保存修改')
+    const existing = await getProfile(tx, id)
+    await appendProfileRevision(tx, id, 'updated', existing, actorId, '保存修改')
     const profile = await tx.abilityProfile.update({ where: { id }, data })
-    const learner = await tx.learner.findUnique({ where: { id: profile.learnerId } })
+    const learner = await tx.learner.findUnique({ where: { id: profile.learnerId }, select: { name: true } })
     await addActivity(tx, {
       type: 'PROFILE',
       title: '能力画像已更新',
@@ -278,16 +237,16 @@ export async function confirmProfile(
   actorId: string,
 ) {
   return prisma.$transaction(async (tx) => {
-    const { learnerId } = await profileSnapshot(tx, id)
+    const learnerId = await profileLearnerId(tx, id)
     await lockLearnerProfile(tx, learnerId)
-    const existing = await profileSnapshot(tx, id)
+    const existing = await getProfile(tx, id)
     if (existing.status === 'CONFIRMED') return existing
-    await appendRevision(tx, id, 'confirmed', existing, actorId, '确认前快照')
+    await appendProfileRevision(tx, id, 'confirmed', existing, actorId, '确认前快照')
     const profile = await tx.abilityProfile.update({
       where: { id },
       data: { status: 'CONFIRMED', confirmedAt: new Date(), confirmedById: actorId },
     })
-    const learner = await tx.learner.findUnique({ where: { id: profile.learnerId } })
+    const learner = await tx.learner.findUnique({ where: { id: profile.learnerId }, select: { name: true } })
     await addActivity(tx, {
       type: 'PROFILE',
       title: '能力画像已确认',
@@ -301,7 +260,7 @@ export async function confirmProfile(
 
 export async function deleteProfile(prisma: PrismaClient, id: string, actorId: string) {
   await prisma.$transaction(async (tx) => {
-    const { learnerId } = await profileSnapshot(tx, id)
+    const learnerId = await profileLearnerId(tx, id)
     await lockLearnerProfile(tx, learnerId)
     const deleted = await tx.abilityProfile.deleteMany({ where: { id } })
     if (!deleted.count) throw notFound('未找到对应的能力画像')
@@ -321,17 +280,16 @@ export async function listProfileHistory(
   id: string,
   page: PageParams,
 ) {
-  await getProfile(prisma, id)
+  await profileLearnerId(prisma, id)
   const where = { profileId: id }
-  const [total, items] = await Promise.all([
-    prisma.abilityProfileRevision.count({ where }),
-    prisma.abilityProfileRevision.findMany({
+  return readPage(
+    page,
+    (range) => prisma.abilityProfileRevision.findMany({
       where,
-      include: { createdBy: true },
+      include: { createdBy: { select: { displayName: true } } },
       orderBy: { revision: 'desc' },
-      skip: (page.page - 1) * page.pageSize,
-      take: page.pageSize,
+      ...range,
     }),
-  ])
-  return { items, total }
+    () => prisma.abilityProfileRevision.count({ where }),
+  )
 }

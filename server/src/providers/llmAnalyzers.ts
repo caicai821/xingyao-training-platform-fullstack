@@ -1,4 +1,4 @@
-import type { AnalyzerProviderConfig, AsrConfig } from '../config/env.js'
+import { DEFAULT_LLM_MODEL, type AnalyzerProviderConfig, type AsrConfig } from '../config/env.js'
 import { SAMPLE_SCORING_VERSION, type HandwritingContext } from '../config/profileBasis.js'
 import {
   buildAnalyzerMessages,
@@ -17,6 +17,25 @@ import type {
 
 function truncate(text: string, limit: number): string {
   return text.length > limit ? text.slice(0, limit) : text
+}
+
+/** 非手写维度不使用 attainment；模型偶发附带无效值时忽略该字段，避免整次评分失败。 */
+function withoutAttainment(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const content = raw as Record<string, unknown>
+  if (!Array.isArray(content.dimensions)) return raw
+  return {
+    ...content,
+    dimensions: content.dimensions.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+      const entry = item as Record<string, unknown>
+      const basis = entry.ratingBasis
+      if (!basis || typeof basis !== 'object' || Array.isArray(basis)) return item
+      if (!('attainment' in (basis as Record<string, unknown>))) return item
+      const { attainment: _attainment, ...rest } = basis as Record<string, unknown>
+      return { ...entry, ratingBasis: rest }
+    }),
+  }
 }
 
 function classifyError(message: string): string {
@@ -65,7 +84,7 @@ export class LlmAnalyzer implements AnalyzerProvider {
 
   async analyze(req: AnalyzerRequest): Promise<AnalyzerResultPayload> {
     const startedAt = Date.now()
-    const model = this.config.model ?? 'deepseek-flash'
+    const model = this.config.model ?? DEFAULT_LLM_MODEL
     const base = {
       jobId: req.jobId,
       analyzerId: `llm-${this.kind}-${model}`.slice(0, 120),
@@ -96,6 +115,7 @@ export class LlmAnalyzer implements AnalyzerProvider {
         apiKey: this.config.token,
         model,
         thinking: this.config.thinking ?? 'disabled',
+        chatTemplateKwargs: this.config.chatTemplateKwargs,
         timeoutMs: this.config.timeoutMs,
       }
 
@@ -110,7 +130,7 @@ export class LlmAnalyzer implements AnalyzerProvider {
           { role: 'assistant', content: JSON.stringify(chat.data) },
           {
             role: 'user',
-            content: `上一次输出的 JSON 不符合要求：${reason}。请按系统规则重写，只保留有直接观察依据的维度，每项至多一次。`,
+            content: `上一次输出的 JSON 不符合要求：${reason}。请严格按系统规则重写，只输出一个 JSON 对象：{"dimensions":[{"key":"维度key","observationCode":"观察代码","score":3.5,"confidence":0.6,"evidenceText":"至少8字的具体证据","ratingBasis":{"method":"observedOutcome","task":"具体任务","rationale":"具体理由"}}],"sampleObservation":"一两句发现","warnings":[]}。每个评分维度必须同时包含 key、observationCode、score、confidence、evidenceText、ratingBasis（method、task、rationale；手写 observedOutcome 还需 attainment）；只保留有直接观察依据的维度，每项至多一次。若全部维度都无法评分，返回 {"dimensions":[],"unableToScore":"具体原因","warnings":[]}。`,
           },
         ]
         chat = await chatJson(chatConfig, repairMessages)
@@ -209,7 +229,8 @@ export class LlmAnalyzer implements AnalyzerProvider {
   }
 
   private normalize(raw: unknown, handwritingContext?: HandwritingContext): NormalizedContent {
-    const parsed = llmAnalyzerContentSchema.safeParse(raw)
+    const candidate = this.kind === 'handwriting' ? raw : withoutAttainment(raw)
+    const parsed = llmAnalyzerContentSchema.safeParse(candidate)
     if (!parsed.success) {
       const issue = parsed.error.issues[0]
       throw new Error(
@@ -218,9 +239,13 @@ export class LlmAnalyzer implements AnalyzerProvider {
     }
 
     const { dimensions: scores, unableToScore, warnings, sampleObservation } = parsed.data
-    if ((!scores.length && !unableToScore) || (scores.length && unableToScore)) {
+    if (!scores.length && !unableToScore) {
       throw new Error('分析结果必须提供有依据的维度评分，无法评分时须给出具体原因')
     }
+    // 模型有时在有部分可评分维度时也用 unableToScore 说明其余维度无法评分的原因：
+    // 保留已评分维度，把该说明并入 warnings，而不是让整次分析失败。
+    const notes = [...warnings]
+    if (unableToScore && scores.length) notes.push(`未评分维度：${unableToScore}`)
     const dimensions: AnalyzedDimension[] = []
     for (const item of scores) {
       if (this.kind === 'handwriting' && item.ratingBasis.method === 'observedOutcome' && !item.ratingBasis.attainment) {
@@ -230,6 +255,11 @@ export class LlmAnalyzer implements AnalyzerProvider {
       dimension.indicators.model = this.config.model ?? ''
       dimensions.push(dimension)
     }
-    return { dimensions, unableToScore, warnings, sampleObservation }
+    return {
+      dimensions,
+      unableToScore: scores.length ? undefined : unableToScore,
+      warnings: notes,
+      sampleObservation,
+    }
   }
 }

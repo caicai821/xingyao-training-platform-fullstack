@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Boxes, CheckCircle2, ExternalLink, FolderOpen, Loader2, PlugZap, RefreshCw, XCircle } from 'lucide-react'
+import { Boxes, Cable, CheckCircle2, ExternalLink, FolderOpen, Loader2, PlugZap, RefreshCw, XCircle } from 'lucide-react'
 import { Button, Field, Input, SectionCard, Select } from '@/components/ui'
 import { Alert, Badge, Skeleton, SkeletonText } from '@/components/ui/feedback'
 import { useToast } from '@/context/ToastContext'
@@ -21,8 +21,12 @@ export function DesktopSceneSettings() {
   const [token, setToken] = useState('')
   const [hasToken, setHasToken] = useState(false)
   const [savedTokenKind, setSavedTokenKind] = useState<'none' | 'os' | 'base64'>('none')
+  const [sshPassword, setSshPassword] = useState('')
+  const [hasPresetToken, setHasPresetToken] = useState(false)
+  const [needsPassword, setNeedsPassword] = useState(false)
   const [test, setTest] = useState<TestState>({ status: 'idle' })
   const [saving, setSaving] = useState(false)
+  const [connecting, setConnecting] = useState(false)
   const [restarting, setRestarting] = useState(false)
 
   useEffect(() => {
@@ -53,14 +57,36 @@ export function DesktopSceneSettings() {
 
   // 「真实模式」需要地址 + 令牌同时就位，后端才会真正调用混元世界适配器。
   // 缺任一项时不能显示为已接通，否则用户会以为 3D 任务走的是真实模型。
-  const effectiveHasToken = hasToken || token.trim().length > 0
+  const effectiveHasToken = hasToken || token.trim().length > 0 || hasPresetToken
   const realReady = Boolean(url.trim()) && effectiveHasToken
   const ready = mode === 'mock' || realReady
+
+  const quickConnect = async () => {
+    setConnecting(true)
+    setTest({ status: 'testing' })
+    try {
+      const result = await bridge.quickConnectScene({ sshPassword, token: token.trim() })
+      setMode('real')
+      setUrl(result.url)
+      setHasPresetToken(Boolean(result.hasPresetToken))
+      setNeedsPassword(Boolean(result.needsPassword))
+      setSshPassword('')
+      setTest({ status: result.ok ? 'ok' : 'fail', message: result.message || '一键直连未完成' })
+    } catch (cause) {
+      setTest({ status: 'fail', message: errorMessage(cause) })
+    } finally {
+      setConnecting(false)
+    }
+  }
 
   const runTest = async () => {
     setTest({ status: 'testing' })
     try {
-      const result = await bridge.testSceneConfig({ url, token: token || undefined })
+      const result = await bridge.testSceneConfig({
+        url,
+        token: token.trim() || undefined,
+        usePresetToken: hasPresetToken,
+      })
       setTest({ status: result.ok ? 'ok' : 'fail', message: result.message, detail: result.detail })
     } catch (cause) {
       setTest({ status: 'fail', message: errorMessage(cause) })
@@ -78,10 +104,12 @@ export function DesktopSceneSettings() {
         mode,
         url: url.trim(),
         token: token.trim() ? token.trim() : undefined,
+        usePresetToken: hasPresetToken,
       })
       setHasToken(saved.hasToken)
       setSavedTokenKind(saved.tokenSealedKind)
       setToken('')
+      setHasPresetToken(false)
       toast({
         title: '已保存并重启后台服务',
         description:
@@ -157,7 +185,9 @@ export function DesktopSceneSettings() {
                   effectiveHasToken ? (
                     <>
                       <CheckCircle2 className="size-3.5 text-success-600" />
-                      Token 已就绪（{hasToken ? (savedTokenKind === 'os' ? '系统加密' : '本地编码') : '待保存'}）
+                      {hasPresetToken && !hasToken && !token.trim()
+                        ? '已填入本机预设（待保存）'
+                        : `Token 已就绪（${hasToken ? (savedTokenKind === 'os' ? '系统加密' : '本地编码') : '待保存'}）`}
                     </>
                   ) : (
                     <>
@@ -177,7 +207,7 @@ export function DesktopSceneSettings() {
 
           <Field
             label="服务地址"
-            hint="形如 https://<服务器地址>/api/v1，末尾不要带 /jobs"
+            hint="通过 SSH 隧道连接时，使用 http://127.0.0.1:8100/api/v1"
             className="sm:max-w-[560px]"
           >
             <Input
@@ -203,7 +233,11 @@ export function DesktopSceneSettings() {
               type="password"
               value={token}
               autoComplete="off"
-              placeholder={hasToken ? '••••••••（已保存）' : '粘贴访问令牌'}
+              placeholder={
+                hasPresetToken && !token.trim()
+                  ? '••••••••（本机预设）'
+                  : hasToken ? '••••••••（已保存）' : '粘贴访问令牌'
+              }
               onChange={(event) => {
                 setToken(event.target.value)
                 setTest({ status: 'idle' })
@@ -211,13 +245,41 @@ export function DesktopSceneSettings() {
             />
           </Field>
 
+          {needsPassword && (
+            <Field
+              label="SSH 登录密码"
+              hint="填写后再点「一键直连」，首次连接成功后会在本机加密保存。"
+              className="sm:max-w-[560px]"
+            >
+              <Input
+                type="password"
+                autoComplete="off"
+                disabled={saving}
+                value={sshPassword}
+                onChange={(event) => setSshPassword(event.target.value)}
+              />
+            </Field>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
+            {typeof bridge.quickConnectScene === 'function' && (
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<Cable />}
+                onClick={() => void quickConnect()}
+                loading={connecting}
+                disabled={saving || restarting || test.status === 'testing' || (needsPassword && !sshPassword)}
+              >
+                一键直连
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
-              icon={test.status === 'testing' ? <Loader2 className="animate-spin" /> : <PlugZap />}
+              icon={test.status === 'testing' && !connecting ? <Loader2 className="animate-spin" /> : <PlugZap />}
               onClick={runTest}
-              disabled={test.status === 'testing' || !url.trim()}
+              disabled={test.status === 'testing' || connecting || !url.trim()}
             >
               测试连接
             </Button>
@@ -263,7 +325,7 @@ export function DesktopSceneSettings() {
 
           <p className="flex items-center gap-1.5 text-[11px] text-ink-400">
             <ExternalLink className="size-3" />
-            需要先在 GPU 服务器上启动适配器：bash start.sh（默认 8100 端口）
+            「一键直连」启动的隧道在后台运行，退出软件时会自动断开。
           </p>
         </div>
       )}

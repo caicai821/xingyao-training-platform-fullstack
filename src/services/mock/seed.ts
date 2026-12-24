@@ -13,6 +13,7 @@ import type {
   TrainingScript,
 } from '@/types'
 import { ABILITY_DIMENSIONS } from '@/lib/constants'
+import { seedNeuroRecords } from './neuroSeed'
 
 const daysAgo = (days: number, hour = 10) => {
   const d = new Date()
@@ -1457,4 +1458,5 @@ export const seedDatabase = (): MockDatabase => ({
   fusionOverrides: [],
   profileFeedbacks: [],
   profileRevisions: [],
+  neuroRecords: seedNeuroRecords(),
 })

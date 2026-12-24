@@ -1,7 +1,8 @@
+import { readPage, type PageParams } from '../utils/pagination.js'
 import { LearnerStatus, Prisma, type PrismaClient } from '@prisma/client'
 import type { LearnerCreateInput, LearnerUpdateInput } from '../schemas/index.js'
-import { conflict, notFound } from '../utils/errors.js'
-import { nextSequentialCode } from '../utils/codes.js'
+import { notFound } from '../utils/errors.js'
+import { createWithCode } from '../utils/codes.js'
 import { addActivity, requireLearner } from './activities.js'
 
 const statusMap = {
@@ -10,12 +11,10 @@ const statusMap = {
   archived: LearnerStatus.ARCHIVED,
 } as const
 
-export interface LearnerListParams {
+export interface LearnerListParams extends PageParams {
   q?: string
   status?: 'active' | 'paused' | 'archived'
   includeArchived?: boolean
-  page: number
-  pageSize: number
 }
 
 export async function listLearners(prisma: PrismaClient, params: LearnerListParams) {
@@ -34,16 +33,13 @@ export async function listLearners(prisma: PrismaClient, params: LearnerListPara
     ]
   }
 
-  const [total, items] = await prisma.$transaction([
-    prisma.learner.count({ where }),
-    prisma.learner.findMany({
-      where,
-      orderBy: { updatedAt: 'desc' },
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
+  return readPage(
+    params,
+    (range) => prisma.learner.findMany({
+      where, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => prisma.learner.count({ where }),
+  )
 }
 
 export async function getLearner(prisma: PrismaClient, id: string) {
@@ -57,45 +53,25 @@ export async function createLearner(
   input: LearnerCreateInput,
   actorId: string,
 ) {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const prefix = `XS-${new Date().getFullYear()}`
-    const code = await nextSequentialCode(prisma.learner, prefix)
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const learner = await tx.learner.create({
-          data: {
-            code,
-            name: input.name,
-            nickname: input.nickname?.trim() || null,
-            ageGroup: input.ageGroup,
-            status: statusMap[input.status],
-            traits: input.traits,
-            interests: input.interests,
-            communicationStyle: input.communicationStyle,
-            promptPreference: input.promptPreference,
-            environmentNotes: input.environmentNotes,
-            currentGoalText: input.currentGoalText,
-            notes: input.notes,
-            createdById: actorId,
-          },
-        })
-        await addActivity(tx, {
-          type: 'LEARNER',
-          title: '学员档案已创建',
-          detail: `${learner.name} · ${learner.code}`,
-          link: `/learners/${learner.id}`,
-          actorId,
-        })
-        return learner
-      })
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        continue
-      }
-      throw error
-    }
-  }
-  throw conflict('学员编号生成失败，请稍后重试')
+  return createWithCode(prisma, 'learner', async (tx, code) => {
+    const learner = await tx.learner.create({
+      data: {
+        ...input,
+        code,
+        nickname: input.nickname?.trim() || null,
+        status: statusMap[input.status],
+        createdById: actorId,
+      },
+    })
+    await addActivity(tx, {
+      type: 'LEARNER',
+      title: '学员档案已创建',
+      detail: `${learner.name} · ${learner.code}`,
+      link: `/learners/${learner.id}`,
+      actorId,
+    })
+    return learner
+  })
 }
 
 export async function updateLearner(
@@ -105,21 +81,13 @@ export async function updateLearner(
   actorId: string,
 ) {
   const existing = await requireLearner(prisma, id, { allowArchived: true })
-  const data: Prisma.LearnerUpdateInput = {}
-  if (input.name !== undefined) data.name = input.name
-  if (input.nickname !== undefined) data.nickname = input.nickname.trim() || null
-  if (input.ageGroup !== undefined) data.ageGroup = input.ageGroup
-  if (input.status !== undefined) {
-    data.status = statusMap[input.status]
-    data.archivedAt = input.status === 'archived' ? (existing.archivedAt ?? new Date()) : null
+  const { nickname, status, ...fields } = input
+  const data: Prisma.LearnerUpdateInput = { ...fields }
+  if (nickname !== undefined) data.nickname = nickname.trim() || null
+  if (status !== undefined) {
+    data.status = statusMap[status]
+    data.archivedAt = status === 'archived' ? (existing.archivedAt ?? new Date()) : null
   }
-  if (input.traits !== undefined) data.traits = input.traits
-  if (input.interests !== undefined) data.interests = input.interests
-  if (input.communicationStyle !== undefined) data.communicationStyle = input.communicationStyle
-  if (input.promptPreference !== undefined) data.promptPreference = input.promptPreference
-  if (input.environmentNotes !== undefined) data.environmentNotes = input.environmentNotes
-  if (input.currentGoalText !== undefined) data.currentGoalText = input.currentGoalText
-  if (input.notes !== undefined) data.notes = input.notes
 
   return prisma.$transaction(async (tx) => {
     const learner = await tx.learner.update({ where: { id }, data })

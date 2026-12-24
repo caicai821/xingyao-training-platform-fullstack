@@ -1,4 +1,4 @@
-import type { CameraAnchor, ScenePackage, SceneTrainingPlan } from '@/types/training'
+import type { CameraAnchor } from '@/types/training'
 
 /** 读取已登记的本地场景包，供历史训练链接使用。 */
 export interface LocalScenePackage {
@@ -37,26 +37,4 @@ export function getLocalPackage(id: string): LocalScenePackage | undefined {
 export function localPackageUrl(pkg: LocalScenePackage, file: string): string {
   const root = pkg.rootUrl.replace(/\/+$/, '')
   return `${root}/${file.replace(/^\/+/, '')}`
-}
-
-export function toScenePackage(
-  pkg: LocalScenePackage,
-  plan: SceneTrainingPlan,
-): ScenePackage {
-  return {
-    id: pkg.id,
-    assetId: pkg.id,
-    source: 'captured',
-    representation: '3dgs',
-    environmentUrl: localPackageUrl(pkg, pkg.splatFile),
-    proxyUrl: pkg.proxyFile ? localPackageUrl(pkg, pkg.proxyFile) : undefined,
-    plan,
-    actor: pkg.actorFile
-      ? {
-          id: `${pkg.id}-actor`,
-          label: '老师',
-          videoUrl: localPackageUrl(pkg, pkg.actorFile),
-        }
-      : undefined,
-  }
 }

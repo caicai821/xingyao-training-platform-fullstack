@@ -30,6 +30,7 @@ function createLazyMockServices(): TrainingServices {
     })
 
   return {
+    todos: lazyDomain('todos'),
     learners: lazyDomain('learners'),
     assessments: lazyDomain('assessments'),
     profiles: lazyDomain('profiles'),
@@ -40,6 +41,7 @@ function createLazyMockServices(): TrainingServices {
     activities: lazyDomain('activities'),
     uploads: lazyDomain('uploads'),
     evidence: lazyDomain('evidence'),
+    neuro: lazyDomain('neuro'),
     settings: {
       get: getSettings,
       save: saveSettings,

@@ -1,22 +1,10 @@
-import { isRecordedScore, PROFILE_BASIS } from './profileBasis.js'
+import { isRecordedScore, PROFILE_BASIS, PROFILE_BASIS_KEYS, type ProfileBasisKey } from './profileBasis.js'
 
 /**
  * 评分提示词、来源权重表与画像融合共用的观察规则。
  */
 
-export type FusionDimensionKey =
-  | 'communication'
-  | 'social'
-  | 'attention'
-  | 'emotion'
-  | 'adaptation'
-  | 'dailyLiving'
-  | 'cognition'
-  | 'learning'
-  | 'motorCoordination'
-  | 'sensoryPerception'
-  | 'executiveFunction'
-  | 'peerPlay'
+export type FusionDimensionKey = ProfileBasisKey
 
 export type EvidenceSource =
   | 'manual'
@@ -27,7 +15,7 @@ export type EvidenceSource =
   | 'interaction'
   | 'multimodal'
 
-export const LEGACY_DIMENSION_KEYS: FusionDimensionKey[] = [
+export const LEGACY_DIMENSION_KEYS = [
   'communication',
   'social',
   'attention',
@@ -36,15 +24,10 @@ export const LEGACY_DIMENSION_KEYS: FusionDimensionKey[] = [
   'dailyLiving',
   'cognition',
   'learning',
-]
+] as const satisfies readonly FusionDimensionKey[]
 
-export const FUSION_DIMENSION_KEYS: FusionDimensionKey[] = [
-  ...LEGACY_DIMENSION_KEYS,
-  'motorCoordination',
-  'sensoryPerception',
-  'executiveFunction',
-  'peerPlay',
-]
+export type AbilityDimensionKey = (typeof LEGACY_DIMENSION_KEYS)[number]
+export const FUSION_DIMENSION_KEYS = PROFILE_BASIS_KEYS
 
 export const FUSION_DIMENSION_LABELS = Object.fromEntries(
   FUSION_DIMENSION_KEYS.map((key) => [key, PROFILE_BASIS[key].shortName]),

@@ -7,23 +7,50 @@ export const projectionWalls = [
 ] as const
 
 export type ProjectionWall = typeof projectionWalls[number]['id']
+
+export const defaultOffset: ProjectionOffset = { right: 0, forward: 0 }
+
 export const defaultRoom = {
-  width: 4, depth: 4, height: 2.25, eyeFromLeft: 2, eyeFromFront: 2, eyeFromBottom: 1.15,
+  width: 4,
+  depth: 4,
+  height: 2.25,
+  eyeFromLeft: 2,
+  eyeFromFront: 2,
+  eyeFromBottom: 1.15,
 }
+
 export type ProjectionRoom = typeof defaultRoom
 export type ProjectionOffset = { right: number; forward: number }
+
 export interface WallProjection {
   wall: ProjectionWall
   room: ProjectionRoom
   offset?: ProjectionOffset
 }
 
+function inside(value: unknown, max: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    typeof max === 'number' &&
+    Number.isFinite(max) &&
+    value > 0 &&
+    value < max
+  )
+}
+
 export function validProjectionRoom(value: unknown): value is ProjectionRoom {
   if (!value || typeof value !== 'object') return false
-  const room = value as ProjectionRoom
-  return Object.keys(defaultRoom).every((key) => Number.isFinite(room[key as keyof ProjectionRoom])) &&
-    room.width > room.eyeFromLeft && room.eyeFromLeft > 0 &&
-    room.depth > room.eyeFromFront && room.eyeFromFront > 0 && room.height > 0
+  const { width, depth, height, eyeFromLeft, eyeFromFront, eyeFromBottom } =
+    value as ProjectionRoom
+  return (
+    inside(eyeFromLeft, width) &&
+    inside(eyeFromFront, depth) &&
+    typeof height === 'number' &&
+    Number.isFinite(height) &&
+    height > 0 &&
+    typeof eyeFromBottom === 'number' &&
+    Number.isFinite(eyeFromBottom)
+  )
 }
 
 export function applyWallProjection(
@@ -31,30 +58,36 @@ export function applyWallProjection(
   { wall, room, offset }: WallProjection,
   baseYaw: number,
   origin?: Vector3,
+  scale = 1,
 ) {
   const left = room.eyeFromLeft
   const right = room.width - left
   const front = room.eyeFromFront
   const back = room.depth - front
+  const bottom = -room.eyeFromBottom
+  const top = room.height + bottom
   const bounds = {
-    left: { left: -back, right: front, distance: left, yaw: Math.PI / 2 },
-    front: { left: -left, right, distance: front, yaw: 0 },
-    right: { left: -front, right: back, distance: right, yaw: -Math.PI / 2 },
+    left: { minX: -back, maxX: front, distance: left, yaw: Math.PI / 2 },
+    front: { minX: -left, maxX: right, distance: front, yaw: 0 },
+    right: { minX: -front, maxX: back, distance: right, yaw: -Math.PI / 2 },
   }[wall]
-  const scale = camera.near / bounds.distance
+  const nearScale = camera.near / bounds.distance
   if (origin) {
-    const { right: x, forward: z } = offset ?? { right: 0, forward: 0 }
-    camera.position.set(
-      origin.x + x * Math.cos(baseYaw) - z * Math.sin(baseYaw),
-      origin.y,
-      origin.z - z * Math.cos(baseYaw) - x * Math.sin(baseYaw),
-    )
+    const move = offset ?? defaultOffset
+    const dx = (move.right * Math.cos(baseYaw) - move.forward * Math.sin(baseYaw)) * scale
+    const dz = -(move.forward * Math.cos(baseYaw) + move.right * Math.sin(baseYaw)) * scale
+    camera.position.set(origin.x + dx, origin.y, origin.z + dz)
   }
   camera.rotation.set(0, baseYaw + bounds.yaw, 0, 'YXZ')
   camera.projectionMatrix.makePerspective(
-    bounds.left * scale, bounds.right * scale,
-    (room.height - room.eyeFromBottom) * scale, -room.eyeFromBottom * scale,
-    camera.near, camera.far, camera.coordinateSystem, camera.reversedDepth,
+    bounds.minX * nearScale,
+    bounds.maxX * nearScale,
+    top * nearScale,
+    bottom * nearScale,
+    camera.near,
+    camera.far,
+    camera.coordinateSystem,
+    camera.reversedDepth,
   )
   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
 }

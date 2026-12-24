@@ -29,6 +29,7 @@ const ALLOWED_MIME: Record<string, string> = {
   'video/mp4': '.mp4',
   'video/quicktime': '.mov',
   'video/webm': '.webm',
+  'application/pdf': '.pdf',
 }
 
 export type DetectedFormat =
@@ -46,10 +47,12 @@ export type DetectedFormat =
   | 'avif'
   | 'pdf'
 
+type UploadCategory = 'image' | 'audio' | 'video' | 'document'
+
 interface FormatInfo {
   mime: string
   ext: string
-  category: 'image' | 'audio' | 'video'
+  category: UploadCategory
 }
 
 /** 真正支持落库与分析的格式；其余格式给出明确提示 */
@@ -61,6 +64,7 @@ const SUPPORTED_FORMATS: Partial<Record<DetectedFormat, FormatInfo>> = {
   mp3: { mime: 'audio/mpeg', ext: '.mp3', category: 'audio' },
   mp4: { mime: 'video/mp4', ext: '.mp4', category: 'video' },
   webm: { mime: 'video/webm', ext: '.webm', category: 'video' },
+  pdf: { mime: 'application/pdf', ext: '.pdf', category: 'document' },
 }
 
 const UNSUPPORTED_LABELS: Partial<Record<DetectedFormat, string>> = {
@@ -69,7 +73,6 @@ const UNSUPPORTED_LABELS: Partial<Record<DetectedFormat, string>> = {
   tiff: 'TIFF 图片',
   heic: 'HEIC/HEIF（iPhone 照片）',
   avif: 'AVIF 图片',
-  pdf: 'PDF 文档',
 }
 
 /** 声明的 MIME → 魔数族；同一族的不同声明共享同一组魔数 */
@@ -94,6 +97,8 @@ function mimeFamily(mime: string): string | null {
     case 'audio/webm':
     case 'video/webm':
       return 'webm'
+    case 'application/pdf':
+      return 'pdf'
     default:
       return null
   }
@@ -183,8 +188,13 @@ function safeOriginalName(filename: string | undefined): string {
 
 interface SaveUploadOptions {
   maxBytes: number
-  imageOnly: boolean
-  evidence?: {
+  allowedCategories: UploadCategory[]
+  /** 命中允许格式之外的类型时的提示 */
+  notAllowedMessage?: string
+  /** 无法识别文件内容格式时的转换提示 */
+  unsupportedHint?: string
+  policy?: {
+    purpose: 'EVIDENCE' | 'NEURO_REPORT'
     category: string
     guardianConsent: boolean
   }
@@ -255,7 +265,7 @@ async function saveUploadInternal(
     throw new AppError(
       415,
       'UNSUPPORTED_FILE_TYPE',
-      '无法识别文件内容格式（文件可能损坏或扩展名不正确），请转换为 JPG、PNG 或 WebP 后重试',
+      `无法识别文件内容格式（文件可能损坏或扩展名不正确）。${options.unsupportedHint ?? '请转换为 JPG、PNG 或 WebP 后重试'}`,
     )
   }
   const format = SUPPORTED_FORMATS[detected]
@@ -265,12 +275,16 @@ async function saveUploadInternal(
     throw new AppError(
       415,
       'UNSUPPORTED_FILE_TYPE',
-      `文件实际格式为 ${label}，暂不支持。请转换为 JPG、PNG 或 WebP 后重新上传`,
+      `文件实际格式为 ${label}，暂不支持。${options.unsupportedHint ?? '请转换为 JPG、PNG 或 WebP 后重新上传'}`,
     )
   }
-  if (options.imageOnly && format.category !== 'image') {
+  if (!options.allowedCategories.includes(format.category)) {
     await unlink(tempPath).catch(() => undefined)
-    throw new AppError(415, 'UNSUPPORTED_FILE_TYPE', '仅支持 JPG、PNG 或 WebP 格式的图片')
+    throw new AppError(
+      415,
+      'UNSUPPORTED_FILE_TYPE',
+      options.notAllowedMessage ?? '文件格式不在当前上传入口的支持范围内',
+    )
   }
 
   const storageKey = path.posix.join(directory, `${baseName}${format.ext}`)
@@ -288,7 +302,7 @@ async function saveUploadInternal(
       ? declaredMime
       : format.mime
 
-  const evidence = options.evidence
+  const policy = options.policy
   try {
     const checksum = await sha256File(absolutePath)
     return await prisma.uploadFile.create({
@@ -300,13 +314,13 @@ async function saveUploadInternal(
         storageKey,
         checksum,
         uploadedById: actorId,
-        ...(evidence
+        ...(policy
           ? {
-              category: evidence.category,
-              purpose: 'EVIDENCE',
-              guardianConsent: evidence.guardianConsent,
-              consentAt: evidence.guardianConsent ? now : null,
-              consentById: evidence.guardianConsent ? actorId : null,
+              category: policy.category,
+              purpose: policy.purpose,
+              guardianConsent: policy.guardianConsent,
+              consentAt: policy.guardianConsent ? now : null,
+              consentById: policy.guardianConsent ? actorId : null,
               retentionUntil: new Date(
                 now.getTime() + config.evidenceRetentionDays * 86_400_000,
               ),
@@ -329,7 +343,8 @@ export async function saveUpload(
 ) {
   return saveUploadInternal(prisma, config, actorId, part, {
     maxBytes: config.maxUploadBytes,
-    imageOnly: true,
+    allowedCategories: ['image'],
+    notAllowedMessage: '仅支持 JPG、PNG 或 WebP 格式的图片',
   })
 }
 
@@ -355,9 +370,42 @@ export async function saveEvidenceUpload(
   }
   return saveUploadInternal(prisma, config, actorId, part, {
     maxBytes: config.maxEvidenceUploadBytes,
-    imageOnly: false,
-    evidence: {
+    allowedCategories: ['image', 'audio', 'video'],
+    policy: {
+      purpose: 'EVIDENCE',
       category: options.category ?? 'EVIDENCE',
+      guardianConsent: options.guardianConsent,
+    },
+  })
+}
+
+/**
+ * 神经评估报告原件上传：仅允许 PDF 或常见图片，purpose=NEURO_REPORT。
+ * 只能通过登录会话读取（不接受通用短期签名链接），与证据媒体和场景素材隔离。
+ */
+export async function saveNeuroReportUpload(
+  prisma: PrismaClient,
+  config: AppConfig,
+  actorId: string,
+  part: MultipartFile,
+  options: { guardianConsent: boolean },
+) {
+  if (config.guardianConsentRequired && !options.guardianConsent) {
+    part.file.resume()
+    throw new AppError(
+      403,
+      'GUARDIAN_CONSENT_REQUIRED',
+      '上传儿童神经评估报告前必须取得监护人同意',
+    )
+  }
+  return saveUploadInternal(prisma, config, actorId, part, {
+    maxBytes: config.maxEvidenceUploadBytes,
+    allowedCategories: ['image', 'document'],
+    notAllowedMessage: '仅支持 PDF、JPG、PNG 或 WebP 格式的报告原件',
+    unsupportedHint: '请上传 PDF、JPG、PNG 或 WebP 格式的报告原件',
+    policy: {
+      purpose: 'NEURO_REPORT',
+      category: 'NEURO_REPORT',
       guardianConsent: options.guardianConsent,
     },
   })

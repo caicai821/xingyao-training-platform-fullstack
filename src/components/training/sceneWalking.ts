@@ -2,13 +2,16 @@ import type { PerspectiveCamera } from 'three'
 
 const walkingKeys = new Set(['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'])
 
+/**
+ * 三墙同步漫游的键盘输入：焦点在主控按钮上时，用方向键 / WASD 产生前后左右位移。
+ * onStep(right, forward) 由调用方换算为米并累加到投影偏移。
+ */
 export function enableSceneWalking(
   control: HTMLElement,
-  camera: PerspectiveCamera,
   speed: number,
   canMove: () => boolean,
-  onMoveStart: () => void,
-  render: () => void,
+  onStep: (right: number, forward: number) => void,
+  onMoveStart?: () => void,
 ) {
   const held = new Set<string>()
   let frame = 0
@@ -21,17 +24,17 @@ export function enableSceneWalking(
   }
 
   const move = (now: number) => {
-    const forward = Number(held.has('arrowup') || held.has('w')) - Number(held.has('arrowdown') || held.has('s'))
-    const right = Number(held.has('arrowright') || held.has('d')) - Number(held.has('arrowleft') || held.has('a'))
+    const forward =
+      Number(held.has('arrowup') || held.has('w')) -
+      Number(held.has('arrowdown') || held.has('s'))
+    const right =
+      Number(held.has('arrowright') || held.has('d')) -
+      Number(held.has('arrowleft') || held.has('a'))
     const elapsed = Math.max(0, Math.min((now - lastTime) / 1000, 0.05))
     lastTime = now
-
     if (forward || right) {
-      const distance = speed * elapsed / Math.hypot(forward, right)
-      const yaw = camera.rotation.y
-      camera.position.x += (right * Math.cos(yaw) - forward * Math.sin(yaw)) * distance
-      camera.position.z -= (forward * Math.cos(yaw) + right * Math.sin(yaw)) * distance
-      render()
+      const distance = (speed * elapsed) / Math.hypot(forward, right)
+      onStep(right * distance, forward * distance)
     }
     frame = requestAnimationFrame(move)
   }
@@ -42,7 +45,7 @@ export function enableSceneWalking(
     event.preventDefault()
     held.add(key)
     if (frame) return
-    onMoveStart()
+    onMoveStart?.()
     lastTime = performance.now()
     frame = requestAnimationFrame(move)
   }
@@ -53,7 +56,7 @@ export function enableSceneWalking(
 
   control.addEventListener('keydown', onKeyDown)
   control.addEventListener('keyup', onKeyUp)
-  control.addEventListener('blur', stop)
+  control.addEventListener('focusout', stop)
   window.addEventListener('blur', stop)
   document.addEventListener('visibilitychange', stop)
 
@@ -63,9 +66,32 @@ export function enableSceneWalking(
       stop()
       control.removeEventListener('keydown', onKeyDown)
       control.removeEventListener('keyup', onKeyUp)
-      control.removeEventListener('blur', stop)
+      control.removeEventListener('focusout', stop)
       window.removeEventListener('blur', stop)
       document.removeEventListener('visibilitychange', stop)
     },
   }
+}
+
+/** 场景漫游（3DGS 自由行走）仍按相机朝向移动，保留原来的调用签名。 */
+export function enableCameraWalking(
+  control: HTMLElement,
+  camera: PerspectiveCamera,
+  speed: number,
+  canMove: () => boolean,
+  onMoveStart: () => void,
+  render: () => void,
+) {
+  return enableSceneWalking(
+    control,
+    speed,
+    canMove,
+    (rightDistance, forwardDistance) => {
+      const yaw = camera.rotation.y
+      camera.position.x += rightDistance * Math.cos(yaw) - forwardDistance * Math.sin(yaw)
+      camera.position.z -= forwardDistance * Math.cos(yaw) + rightDistance * Math.sin(yaw)
+      render()
+    },
+    onMoveStart,
+  )
 }

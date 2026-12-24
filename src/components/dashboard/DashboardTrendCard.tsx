@@ -32,27 +32,29 @@ const dotTones: Record<MultiTrendSeries['tone'], string> = {
 }
 
 export function DashboardTrendCard({
-  learnerDates,
-  scriptDates,
-  taskDates,
+  learners,
+  scripts,
+  tasks,
 }: {
-  learnerDates: string[]
-  scriptDates: string[]
-  taskDates: string[]
+  learners: { createdAt: string }[]
+  scripts: { createdAt: string }[]
+  tasks: { createdAt: string }[]
 }) {
   const [range, setRange] = useState<'14d' | '8w'>('14d')
   const now = useMemo(() => Date.now(), [])
 
   const labels = useMemo(() => buildLabels(range, now), [now, range])
   const series = useMemo<MultiTrendSeries[]>(() => {
-    const build = (dates: string[]) =>
-      range === '14d' ? dailySeries(dates, 14, now) : weeklySeries(dates, 8, now)
+    const build = (items: { createdAt: string }[]) => {
+      const dates = items.map((item) => item.createdAt)
+      return range === '14d' ? dailySeries(dates, 14, now) : weeklySeries(dates, 8, now)
+    }
     return [
-      { key: 'learner', label: '新增学员', tone: 'brand', values: build(learnerDates) },
-      { key: 'script', label: '训练脚本', tone: 'amber', values: build(scriptDates) },
-      { key: 'task', label: '场景任务', tone: 'accent', values: build(taskDates) },
+      { key: 'learner', label: '新增学员', tone: 'brand', values: build(learners) },
+      { key: 'script', label: '训练脚本', tone: 'amber', values: build(scripts) },
+      { key: 'task', label: '场景任务', tone: 'accent', values: build(tasks) },
     ]
-  }, [learnerDates, now, range, scriptDates, taskDates])
+  }, [learners, now, range, scripts, tasks])
 
   return (
     <SectionCard

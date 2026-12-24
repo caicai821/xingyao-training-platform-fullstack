@@ -23,6 +23,7 @@ const stateFile = path.join(logsDir, 'local-launcher.json')
 const stoppingFile = path.join(logsDir, 'local-launcher.stopping')
 const frontendPort = 5173
 const frontendUrl = `http://localhost:${frontendPort}`
+const asrTunnelScript = path.join(__dirname, 'asr-tunnel.ps1')
 
 function readEnvFile(file) {
   const result = {}
@@ -50,6 +51,15 @@ function log(message) {
 
 function fail(message) {
   console.error(`[星耀童行] ${message}`)
+}
+
+function formatExitCode(code) {
+  if (typeof code !== 'number') return String(code)
+  if (code < 0 || code > 0xffff) {
+    const hex = (code >>> 0).toString(16).toUpperCase().padStart(8, '0')
+    return `${code} (0x${hex})`
+  }
+  return String(code)
 }
 
 async function isHttpOk(url) {
@@ -119,7 +129,7 @@ function spawnLogged(name, args, cwd, logFile) {
   child.stdout.on('data', relay)
   child.stderr.on('data', relay)
   child.on('exit', (code) => {
-    stream.write(`\n===== ${name} 退出 code=${code} =====\n`)
+    stream.write(`\n===== ${name} 退出 code=${formatExitCode(code)} =====\n`)
     stream.end()
   })
   return child
@@ -143,6 +153,7 @@ function killTree(child) {
 
 let backendChild = null
 let frontendChild = null
+let asrTunnelChild = null
 let dbStartedByUs = false
 let shuttingDown = false
 
@@ -159,6 +170,7 @@ function writeState() {
         dbStartedByUs,
         backendPid: backendChild?.pid ?? null,
         frontendPid: frontendChild?.pid ?? null,
+        asrTunnelPid: asrTunnelChild?.pid ?? null,
       },
       null,
       2,
@@ -167,10 +179,87 @@ function writeState() {
   )
 }
 
+function recordAsrTunnelPid(pid) {
+  try {
+    if (!fs.existsSync(stateFile)) return
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    state.asrTunnelPid = pid
+    fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), 'utf8')
+  } catch {
+    // 复用已有启动器时状态文件可能不可写，不影响本次连通
+  }
+}
+
+function isLoopbackUrl(raw) {
+  try {
+    const url = new URL(raw)
+    return (
+      ['http:', 'https:'].includes(url.protocol) &&
+      ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname.toLowerCase())
+    )
+  } catch {
+    return false
+  }
+}
+
+async function isAsrReachable(baseUrl) {
+  try {
+    const response = await fetch(new URL('/health', baseUrl), {
+      signal: AbortSignal.timeout(1500),
+    })
+    await response.body?.cancel()
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function ensureAsrTunnel() {
+  if (process.platform !== 'win32') return
+  const asrBaseUrl = (serverEnvFile.ASR_BASE_URL || '').trim()
+  if (!asrBaseUrl || !isLoopbackUrl(asrBaseUrl)) return
+  if (await isAsrReachable(asrBaseUrl)) {
+    log('语音转写服务已连通，复用现有隧道。')
+    return
+  }
+  if (!fs.existsSync(asrTunnelScript)) {
+    fail('缺少语音转写隧道脚本 scripts/asr-tunnel.ps1，语音样本分析可能无法使用。')
+    return
+  }
+  log('正在建立语音转写 SSH 隧道…')
+  asrTunnelChild = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', asrTunnelScript],
+    { cwd: projectRoot, stdio: 'ignore', windowsHide: true },
+  )
+  asrTunnelChild.on('error', (error) => {
+    fail(`语音转写隧道启动失败：${error.message}`)
+    asrTunnelChild = null
+  })
+  asrTunnelChild.on('exit', (code) => {
+    if (asrTunnelChild && !shuttingDown) {
+      fail(`语音转写隧道进程退出（code=${formatExitCode(code)}），语音样本分析可能无法使用`)
+    }
+    asrTunnelChild = null
+  })
+  asrTunnelChild.unref()
+  recordAsrTunnelPid(asrTunnelChild.pid ?? null)
+  const deadline = Date.now() + 20000
+  while (Date.now() < deadline) {
+    if (await isAsrReachable(asrBaseUrl)) {
+      log('语音转写 SSH 隧道已连通。')
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  fail('语音转写隧道在 20 秒内未连通，请检查 GPU 服务器上的 funasr-server 或 SSH 配置。')
+}
+
 async function cleanup(exitCode = 0) {
   if (shuttingDown) return
   shuttingDown = true
   log('正在停止本次启动的服务…')
+  killTree(asrTunnelChild)
   killTree(frontendChild)
   killTree(backendChild)
   if (dbStartedByUs) {
@@ -194,9 +283,16 @@ process.on('SIGTERM', () => void cleanup(0))
 process.on('SIGHUP', () => void cleanup(0))
 
 async function main() {
-  const major = Number(process.versions.node.split('.')[0])
-  if (major < 20) {
+  const [nodeMajorText = '0', nodeMinorText = '0'] = process.versions.node.split('.')
+  const nodeMajor = Number(nodeMajorText)
+  const nodeMinor = Number(nodeMinorText)
+  if (nodeMajor < 20 || (nodeMajor === 20 && nodeMinor < 19)) {
     throw new Error(`需要 Node.js 20.19 或更高版本，当前为 ${process.versions.node}`)
+  }
+  if (process.platform === 'win32' && nodeMajor === 24 && nodeMinor < 16) {
+    throw new Error(
+      `Windows 上 Node.js 24.0-24.15 存在本机 TCP 连接崩溃问题（0xC0000409），当前为 ${process.versions.node}；请通过「启动项目.bat」启动以自动使用修复版运行时，或升级到 Node.js 24.16 及以上。`,
+    )
   }
 
   const viteBin = path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js')
@@ -208,6 +304,7 @@ async function main() {
   // 已有完整服务在运行：直接打开浏览器，不接管生命周期。
   if ((await isHttpOk(backendHealthUrl)) && (await isHttpOk(frontendUrl))) {
     log('检测到项目已在运行，直接打开浏览器。')
+    await ensureAsrTunnel()
     openBrowser(frontendUrl)
     return
   }
@@ -246,7 +343,7 @@ async function main() {
     backendChild.on('exit', (code) => {
       if (!shuttingDown) {
         const externalStop = fs.existsSync(stoppingFile)
-        if (!externalStop) fail(`后端进程退出（code=${code}），详见 logs/local-backend.log`)
+        if (!externalStop) fail(`后端进程退出（code=${formatExitCode(code)}），详见 logs/local-backend.log`)
         void cleanup(externalStop ? 0 : 1)
       }
     })
@@ -268,7 +365,7 @@ async function main() {
     frontendChild.on('exit', (code) => {
       if (!shuttingDown) {
         const externalStop = fs.existsSync(stoppingFile)
-        if (!externalStop) fail(`前端进程退出（code=${code}），详见 logs/local-frontend.log`)
+        if (!externalStop) fail(`前端进程退出（code=${formatExitCode(code)}），详见 logs/local-frontend.log`)
         void cleanup(externalStop ? 0 : 1)
       }
     })
@@ -276,6 +373,7 @@ async function main() {
     await waitForHttp(frontendUrl, '前端')
   }
 
+  await ensureAsrTunnel()
   writeState()
   log(`启动完成：${frontendUrl}`)
   log('首次使用请在页面创建管理员账号（账号至少 3 位、密码至少 8 位）。')

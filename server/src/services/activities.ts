@@ -23,6 +23,7 @@ export async function addActivity(
   },
 ): Promise<void> {
   await db.activity.create({
+    select: { id: true },
     data: {
       type: input.type,
       title: input.title,
@@ -35,7 +36,7 @@ export async function addActivity(
 
 export async function listActivities(prisma: PrismaClient, limit: number) {
   return prisma.activity.findMany({
-    include: { actor: true },
+    include: { actor: { select: { displayName: true } } },
     orderBy: { at: 'desc' },
     take: limit,
   })

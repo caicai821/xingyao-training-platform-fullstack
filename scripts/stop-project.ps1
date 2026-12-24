@@ -3,7 +3,7 @@ $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'node-runtime.ps1')
 
 try {
-  $runtime = Resolve-NodeRuntime -ProjectRoot $root
+  $runtime = Resolve-NodeRuntime -ProjectRoot $root -AllowUnsafeVersion
   $env:Path = "$(Split-Path -Parent $runtime.NodePath);$env:Path"
   & $runtime.NodePath (Join-Path $PSScriptRoot 'stop-local.mjs')
   exit $LASTEXITCODE

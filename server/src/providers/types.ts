@@ -1,3 +1,4 @@
+import type { ScriptGenerateInput } from '../schemas/index.js'
 import type { HandwritingContext } from '../config/profileBasis.js'
 import type { AnalyzerMode, ProviderMode } from '../config/env.js'
 import type { FusionDimensionKey } from '../config/fusionConfig.js'
@@ -14,16 +15,7 @@ export interface LearnerContext {
   environmentNotes: string
 }
 
-export interface ScriptSceneConfig {
-  theme: string
-  sceneType: string
-  complexity: '简洁' | '适中' | '丰富'
-  stepCount: number
-  duration: number
-  promptStyle: string
-  environmentPrefs: string[]
-  avoidElements: string[]
-}
+export type ScriptSceneConfig = ScriptGenerateInput['sceneConfig']
 
 export interface ScriptStepContent {
   id: string

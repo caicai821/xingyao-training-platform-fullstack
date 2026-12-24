@@ -1,7 +1,7 @@
 import type { CookieSerializeOptions } from '@fastify/cookie'
 import type { FastifyInstance } from 'fastify'
 import type { ZodTypeProvider } from 'fastify-type-provider-zod'
-import { createUserSchema, loginSchema } from '../schemas/index.js'
+import { createUserSchema, loginSchema, registerUserSchema } from '../schemas/index.js'
 import {
   createUser,
   listUsers,
@@ -10,6 +10,7 @@ import {
 } from '../services/auth.js'
 import { serializeUser } from '../utils/serializers.js'
 import { currentUser } from '../middleware/auth.js'
+import { forbidden } from '../utils/errors.js'
 import { sendCreated, sendData } from './helpers.js'
 import type { RouteDeps } from './types.js'
 
@@ -25,6 +26,25 @@ function cookieOptions(deps: RouteDeps): CookieSerializeOptions {
 
 export async function authRoutes(app: FastifyInstance, deps: RouteDeps) {
   const server = app.withTypeProvider<ZodTypeProvider>()
+
+  server.post(
+    '/auth/register',
+    {
+      schema: {
+        tags: ['身份验证'],
+        summary: '注册训练指导账号',
+        body: registerUserSchema,
+      },
+      config: { rateLimit: { max: 5, timeWindow: '15 minutes' } },
+    },
+    async (request, reply) => {
+      if (!deps.config.selfRegistrationEnabled || (await deps.prisma.user.count()) === 0) {
+        throw forbidden('当前工作区暂未开放账号注册')
+      }
+      const user = await createUser(deps.prisma, { ...request.body, role: 'USER' })
+      return sendCreated(reply, serializeUser(user))
+    },
+  )
 
   server.post(
     '/auth/login',

@@ -21,7 +21,7 @@ function readSidebarCollapsed(): boolean {
 export function AppLayout() {
   const { loading, initialized, error, refreshAll, updateSettings, settings } = useAppData()
   const location = useLocation()
-  const { theme, setTheme } = useTheme()
+  const { theme, palette, setTheme, setPalette } = useTheme()
   const [mobileNav, setMobileNav] = useState<'unopened' | 'open' | 'closed'>('unopened')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
   const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
@@ -126,16 +126,20 @@ export function AppLayout() {
                 className="sb-desktop-menu"
                 pathname={location.pathname}
                 theme={theme}
+                palette={palette}
                 inactive={sidebarCollapsed}
                 onThemeChange={setTheme}
+                onPaletteChange={setPalette}
               />
               <Sidebar
                 className="sb-desktop-menu"
                 pathname={location.pathname}
                 theme={theme}
+                palette={palette}
                 collapsed
                 inactive={!sidebarCollapsed}
                 onThemeChange={setTheme}
+                onPaletteChange={setPalette}
               />
             </div>
             <button
@@ -179,7 +183,9 @@ export function AppLayout() {
             <Sidebar
               pathname={location.pathname}
               theme={theme}
+              palette={palette}
               onThemeChange={setTheme}
+              onPaletteChange={setPalette}
               onClose={closeMobile}
               onNavigate={closeMobile}
             />
@@ -187,7 +193,7 @@ export function AppLayout() {
         </div>
       )}
 
-      <div className="lg:col-start-2">
+      <div className="workspace-content lg:col-start-2">
         <Topbar onOpenSidebar={() => setMobileNav('open')} />
         {loading && initialized && (
           <div className="h-px w-full overflow-hidden bg-brand-50">

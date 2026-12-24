@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { isAnalyzerConfigured, isAsrConfigured, isProviderConfigured } from '../config/env.js'
 import { resolveProfileTextModel } from '../providers/monthlyDimensions.js'
 import { probeSceneConnection } from '../providers/sceneConnection.js'
+import { quickConnectSceneProvider } from '../services/sceneTunnel.js'
 import { sendData } from './helpers.js'
 import type { RouteDeps } from './types.js'
 
@@ -25,6 +26,19 @@ export async function healthRoutes(app: FastifyInstance, deps: RouteDeps) {
     if (!request.query.probe) return sendData(reply, { status: 'configured' })
     const result = await probeSceneConnection(provider.url, provider.token)
     return sendData(reply, { ...result, checkedAt: new Date().toISOString() })
+  })
+
+  app.withTypeProvider<ZodTypeProvider>().post('/health/scene-provider/quick-connect', {
+    schema: {
+      tags: ['系统'],
+      summary: '一键直连场景生成服务（管理员）',
+      description:
+        '服务未连通且地址指向本机回环端口时，在后端所在机器建立 SSH 隧道（密钥免密），并验证生成服务与访问令牌。',
+    },
+    preHandler: [deps.requireAuth, deps.requireAdminRole],
+  }, async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    return sendData(reply, await quickConnectSceneProvider(deps.config))
   })
 
   app.get(

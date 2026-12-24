@@ -1,5 +1,7 @@
+import { latestByLearner } from '@/lib/selectors'
 import { deriveInteractionProfileEvidence } from '../../../server/src/config/interactionProfileEvidence'
 import { matchSceneAssets, sceneConfigSearchDetails, sceneSearchGroups } from '../../../server/src/services/sceneMatching'
+import { generatedSceneAssetName } from '../../../server/src/utils/sceneAssetName'
 import { isCurrentProfileEvidence, isRecordedScore, PROFILE_BASIS_VERSION, questionnaireRating } from '../../../server/src/config/profileBasis'
 import { describeProfileFusion, describeProfileScoreChanges } from '../../../server/src/config/sampleEvidenceText'
 import type {
@@ -9,7 +11,6 @@ import type {
   Activity,
   AnalyzerKind,
   AnalyzerResult,
-  AppSettings,
   AssessmentFusion,
   FusionDimensionKey,
   FusionDimensionScore,
@@ -48,6 +49,7 @@ import type {
   TrainingServices,
 } from '../contracts'
 import { getSettings, resetSettings, saveSettings } from '../settingsStore'
+import { neuroService } from './neuro'
 import { loadDb, resetDb, writeDb } from './store'
 
 const clone = <T>(value: T): T => structuredClone(value)
@@ -75,12 +77,15 @@ function addActivity(
   db.activities = db.activities.slice(0, ACTIVITY_LIMIT)
 }
 
-function nextCode(codes: string[], prefix: string) {
-  const max = codes.reduce((current, code) => {
-    const sequence = Number(code.split('-').pop())
-    return Number.isFinite(sequence) ? Math.max(current, sequence) : current
-  }, 0)
-  return `${prefix}-${String(max + 1).padStart(3, '0')}`
+function nextCode(records: { code: string }[], kind: string) {
+  const start = `${kind}-${new Date().getFullYear()}-`
+  let max = 0
+  for (const { code } of records) {
+    if (!code.startsWith(start)) continue
+    const suffix = code.slice(start.length)
+    if (/^\d+$/.test(suffix)) max = Math.max(max, Number(suffix))
+  }
+  return start + String(max + 1).padStart(3, '0')
 }
 
 function findLearner(db: MockDatabase, id: string): Learner {
@@ -304,7 +309,12 @@ function createAssetForTask(db: MockDatabase, task: SceneTask): SceneAsset {
   const asset: SceneAsset = {
     id: uid('asset'),
     taskId: task.id,
-    name: task.sceneName,
+    name: generatedSceneAssetName({
+      prompt: task.prompt ?? '',
+      sceneName: task.sceneName,
+      sceneType: task.sceneConfig.sceneType,
+      keyElements: task.sceneConfig.keyElements,
+    }) ?? task.sceneName,
     sceneType: task.sceneConfig.sceneType,
     description: task.scenePurpose || (task.sourceType === 'script' ? task.sceneName : truncate(task.prompt ?? '', 90)),
     learnerId: task.learnerId,
@@ -656,7 +666,7 @@ const evidenceService: EvidenceService = {
       status: 'failed',
       dimensions: [],
       warnings: [],
-      error: { code: 'PROVIDER_NOT_CONFIGURED', message: '请连接外接分析模型后重新分析样本。' },
+      error: { code: 'PROVIDER_NOT_CONFIGURED', message: '请先配置分析模型（自部署 Qwen 或外接 API）后重新分析样本。' },
       mode: 'mock',
     }
     sample.status = 'failed'
@@ -968,7 +978,48 @@ function searchableMockAssets() {
 }
 
 export const mockServices: TrainingServices = {
+  todos: {
+    async list() {
+      await mockWait(0.2)
+      const db = loadDb()
+      const latestProfiles = latestByLearner(db.profiles)
+      const profiles = db.learners.flatMap(({ id, name }) =>
+        latestProfiles.get(id)?.status === 'unconfirmed'
+          ? [{ kind: 'profile' as const, id, title: name, status: 'unconfirmed' as const }]
+          : [],
+      )
+      const scripts = db.scripts
+        .filter(({ status }) => status === 'generated')
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(({ id, name }) => ({ kind: 'script' as const, id, title: name, status: 'generated' as const }))
+      const tasks = db.tasks
+        .slice()
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .flatMap(({ id, sceneName, status }) =>
+          status === 'pending' || status === 'queued' || status === 'generating'
+            ? [{ kind: 'task' as const, id, title: sceneName, status }]
+            : [],
+        )
+      return [...profiles, ...scripts, ...tasks]
+    },
+  },
   learners: {
+    async archive(id) {
+      await mockWait()
+      const db = loadDb()
+      const learner = findLearner(db, id)
+      if (learner.status !== 'archived') {
+        Object.assign(learner, { status: 'archived', updatedAt: nowISO() })
+        addActivity(db, {
+          type: 'learner',
+          title: '学员档案已归档',
+          detail: learner.name,
+          link: `/learners/${id}`,
+        })
+        writeDb(db)
+      }
+      return clone(learner)
+    },
     async list() {
       await mockWait()
       return clone(loadDb().learners).sort(
@@ -987,10 +1038,7 @@ export const mockServices: TrainingServices = {
       const learner: Learner = {
         ...input,
         id: uid('learner'),
-        code: nextCode(
-          db.learners.map((item) => item.code),
-          'XS-2026',
-        ),
+        code: nextCode(db.learners, 'XS'),
         createdAt: timestamp,
         updatedAt: timestamp,
       }
@@ -1232,10 +1280,7 @@ export const mockServices: TrainingServices = {
       const timestamp = nowISO()
       const script: TrainingScript = {
         id: uid('script'),
-        code: nextCode(
-          db.scripts.map((item) => item.code),
-          'JB-2026',
-        ),
+        code: nextCode(db.scripts, 'JB'),
         learnerId: input.learnerId,
         goalId: input.goalId,
         status: 'generated',
@@ -1363,10 +1408,7 @@ export const mockServices: TrainingServices = {
       const copy: TrainingScript = {
         ...clone(source),
         id: uid('script'),
-        code: nextCode(
-          db.scripts.map((item) => item.code),
-          'JB-2026',
-        ),
+        code: nextCode(db.scripts, 'JB'),
         name: `${source.name}（副本）`,
         status: 'draft',
         version: 1,
@@ -1392,6 +1434,9 @@ export const mockServices: TrainingServices = {
   },
 
   tasks: {
+    async providerStatus() {
+      return { status: 'mock' as const }
+    },
     async previewPrompt() {
       throw new Error('请连接后端服务生成英文提示词，或直接填写提示词')
     },
@@ -1409,7 +1454,7 @@ export const mockServices: TrainingServices = {
       await mockWait(0.25)
       const db = loadDb()
       syncTasks(db)
-      return clone(db.tasks)
+      return db.tasks
         .filter((task) => !task.archivedAt)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
         .map(hydrateTask)
@@ -1443,10 +1488,7 @@ export const mockServices: TrainingServices = {
       } satisfies SceneTask['sceneConfig']
       const task: SceneTask = {
         id: uid('task'),
-        code: nextCode(
-          db.tasks.map((item) => item.code),
-          'RW-2026',
-        ),
+        code: nextCode(db.tasks, 'RW'),
         sourceType: input.sourceType,
         sceneName: input.sceneName,
         scenePurpose: input.scenePurpose ?? '',
@@ -1663,16 +1705,11 @@ export const mockServices: TrainingServices = {
   },
 
   evidence: evidenceService,
+  neuro: neuroService,
   settings: {
-    get(): AppSettings {
-      return getSettings()
-    },
-    save(patch) {
-      return saveSettings(patch)
-    },
-    reset() {
-      return resetSettings()
-    },
+    get: getSettings,
+    save: saveSettings,
+    reset: resetSettings,
     async resetDemoData() {
       await mockWait(0.8)
       resetDb()

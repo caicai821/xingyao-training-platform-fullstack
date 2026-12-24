@@ -21,23 +21,46 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showDemoBadge: true,
 }
 
+function isRelativePath(value: string) {
+  return /^\/(?![/\\])[^\s]*$/.test(value)
+}
+
+function parseHttpUrl(value: string): URL | null {
+  if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) return null
+  const url = new URL(value)
+  if (!url.hostname || url.username || url.password || url.search || url.hash) return null
+  return url
+}
+
+function isLocalHost(hostname: string) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  return host === 'localhost' || host === '::1' || host === '0.0.0.0' || host.startsWith('127.')
+}
+
 /**
- * 开发环境的历史配置迁移：
- * 早期 .env 把 API 写死为 http://localhost:4000，页面若从 127.0.0.1 打开，
- * 会变成跨站请求，SameSite=Lax 的会话 Cookie 被浏览器丢弃，表现为“登录成功但不跳转”。
- * 这里把旧的本地绝对地址改回同源相对路径，由 Vite 的 /api 代理转发。
+ * 历史配置迁移与异常地址兜底：
+ * - 早期 .env 把 API 写死为 http://localhost:4000，或本地服务地址被误填成
+ *   http://127.0.0.:8100/api/v1 之类的无效/旧端口地址，会让登录请求发到不存在的服务，
+ *   页面报“无法连接后端服务”。本地/回环地址统一改回同源相对路径，由 Vite 的 /api 代理转发，
+ *   会话 Cookie 也保持第一方；无法解析的地址回退到默认值。
  */
-function normalizeDevSettings(settings: AppSettings): AppSettings {
-  if (!env.DEV) return settings
-  const localBase = /^https?:\/\/(?:localhost|127\.0\.0\.1):4000\/api\/v1\/?$/i
-  const localUpload = /^https?:\/\/(?:localhost|127\.0\.0\.1):4000\/api\/v1\/uploads\/?$/i
-  const legacyRelativeUpload = /^\/api\/v1\/uploads\/?$/i
+function normalizeSettings(settings: AppSettings): AppSettings {
   const next = { ...settings }
-  if (localBase.test(next.apiBaseUrl.trim())) next.apiBaseUrl = '/api/v1'
-  if (
-    localUpload.test(next.uploadUrl.trim()) ||
-    legacyRelativeUpload.test(next.uploadUrl.trim())
-  ) {
+  const api = next.apiBaseUrl.trim()
+  const upload = next.uploadUrl.trim()
+  const apiUrl = parseHttpUrl(api)
+  if (!isRelativePath(api) && !apiUrl) {
+    next.apiBaseUrl = DEFAULT_SETTINGS.apiBaseUrl
+  } else if (apiUrl && (isLocalHost(apiUrl.hostname) || apiUrl.port === '4000')) {
+    next.apiBaseUrl = '/api/v1'
+  }
+
+  const uploadUrl = parseHttpUrl(upload)
+  if (!isRelativePath(upload) && !uploadUrl) {
+    next.uploadUrl = DEFAULT_SETTINGS.uploadUrl
+  } else if (uploadUrl && (isLocalHost(uploadUrl.hostname) || uploadUrl.port === '4000')) {
+    next.uploadUrl = '/uploads'
+  } else if (env.DEV && /^\/api\/v1\/uploads\/?$/i.test(upload)) {
     next.uploadUrl = '/uploads'
   }
   return next
@@ -60,9 +83,9 @@ export function getSettings(): AppSettings {
     const merged = raw
       ? { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) }
       : { ...DEFAULT_SETTINGS }
-    cached = normalizeDevSettings(merged)
+    cached = normalizeSettings(merged)
   } catch {
-    cached = normalizeDevSettings({ ...DEFAULT_SETTINGS })
+    cached = normalizeSettings({ ...DEFAULT_SETTINGS })
   }
   return cached
 }

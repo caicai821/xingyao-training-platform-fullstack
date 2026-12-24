@@ -347,6 +347,37 @@ describe('LlmAnalyzer', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('部分维度可评分且同时带 unableToScore 时保留评分并把说明并入 warnings', async () => {
+    const raw = {
+      ...dimensionPayload('handwriting'),
+      unableToScore: '转写未标注说话人，人际互动无法核对；没有情绪表达记录。',
+    }
+    const fetchMock = vi.fn().mockResolvedValue(chatResponse(JSON.stringify(raw)))
+    vi.stubGlobal('fetch', fetchMock)
+    const analyzer = new LlmAnalyzer('handwriting', analyzerConfig, asrConfig, fakeMedia('handwriting'))
+    const result = await analyzer.analyze({
+      jobId: 'job-partial', kind: 'handwriting', sampleId: 's7', learnerId: 'learner-1', filePath: 'C:/tmp/page.jpg',
+    })
+    expect(result.status).toBe('succeeded')
+    expect(result.dimensions).toHaveLength(1)
+    expect(result.warnings).toEqual(['未评分维度：转写未标注说话人，人际互动无法核对；没有情绪表达记录。'])
+  })
+
+  it('非手写维度附带无效 attainment 时忽略该字段而不是判为失败', async () => {
+    const raw = dimensionPayload('motion')
+    raw.dimensions[0].ratingBasis = {
+      ...raw.dimensions[0].ratingBasis,
+      attainment: '达到大部分要求',
+    } as typeof raw.dimensions[0]['ratingBasis']
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(chatResponse(JSON.stringify(raw))))
+    const analyzer = new LlmAnalyzer('motion', analyzerConfig, asrConfig, fakeMedia('motion'))
+    const result = await analyzer.analyze({
+      jobId: 'job-motion', kind: 'motion', sampleId: 's8', learnerId: 'learner-1', filePath: 'C:/tmp/video.mp4',
+    })
+    expect(result.status).toBe('succeeded')
+    expect(result.dimensions).toHaveLength(1)
+  })
+
   it('无法辨认作答时带回模型给出的具体原因', async () => {
     const reason = '题面被反光遮挡，无法核对作答，请换角度重拍。'
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(chatResponse(JSON.stringify({
@@ -420,6 +451,8 @@ describe('Analyzer 配置', () => {
       LLM_BASE_URL: 'https://api.deepseek.com',
       LLM_API_KEY: 'test-key',
       LLM_MODEL: 'deepseek-flash',
+      LLM_THINKING: 'disabled',
+      LLM_CHAT_TEMPLATE_KWARGS: '',
       ASR_API_KEY: '',
     })
     expect(config.handwritingProvider).toMatchObject({
@@ -429,8 +462,52 @@ describe('Analyzer 配置', () => {
       model: 'deepseek-flash',
       thinking: 'disabled',
     })
+    expect(config.handwritingProvider.chatTemplateKwargs).toBeUndefined()
     expect(isAnalyzerConfigured(config.handwritingProvider)).toBe(true)
     expect(isAnalyzerConfigured(config.speechProvider, config.speechAsr)).toBe(true)
+  })
+
+  it('自部署 Qwen 的 chat_template_kwargs 会透传到分析器和请求体', async () => {
+    const config = loadConfig({
+      ...base,
+      HANDWRITING_PROVIDER: 'llm',
+      LLM_BASE_URL: 'http://127.0.0.1:18080/v1',
+      LLM_API_KEY: 'test-key',
+      LLM_MODEL: 'qwen4-35b-a3b',
+      LLM_THINKING: 'auto',
+      LLM_CHAT_TEMPLATE_KWARGS: '{"enable_thinking":false,"reasoning_effort":"off"}',
+      ASR_API_KEY: '',
+    })
+    expect(config.handwritingProvider).toMatchObject({
+      mode: 'llm',
+      url: 'http://127.0.0.1:18080/v1',
+      model: 'qwen4-35b-a3b',
+      thinking: 'auto',
+      chatTemplateKwargs: { enable_thinking: false, reasoning_effort: 'off' },
+    })
+
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      expect(body.chat_template_kwargs).toEqual({ enable_thinking: false, reasoning_effort: 'off' })
+      expect(body.thinking).toBeUndefined()
+      return chatResponse(JSON.stringify(dimensionPayload('handwriting')))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const analyzer = new LlmAnalyzer('handwriting', config.handwritingProvider, config.speechAsr, fakeMedia('handwriting'))
+    const result = await analyzer.analyze({
+      jobId: 'job-qwen', kind: 'handwriting', sampleId: 'sample-qwen',
+      learnerId: 'learner-1', filePath: 'C:/tmp/handwriting.jpg',
+    })
+    expect(result.status).toBe('succeeded')
+    expect(result.meta).toMatchObject({ model: 'qwen4-35b-a3b' })
+  })
+
+  it('LLM_CHAT_TEMPLATE_KWARGS 不是 JSON 对象时给出明确错误', () => {
+    expect(() => loadConfig({ ...base, LLM_CHAT_TEMPLATE_KWARGS: 'not-json' }))
+      .toThrow('LLM_CHAT_TEMPLATE_KWARGS')
+    expect(() => loadConfig({ ...base, LLM_CHAT_TEMPLATE_KWARGS: '[1,2]' }))
+      .toThrow('LLM_CHAT_TEMPLATE_KWARGS')
   })
 
   it('旧值 real 归一化为 http，缺少 URL/Token 时判定未配置', () => {

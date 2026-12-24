@@ -17,7 +17,7 @@ import {
 import { useAppData } from '@/context/AppDataContext'
 import { useAuth } from '@/context/AuthContext'
 import { SceneLibraryAdminPanel } from '@/components/scenes/SceneLibraryAdminPanel'
-import { getProjectionSource } from '@/components/scenes/ProjectionView'
+import { getProjectionSource, projectionUrl } from '@/components/scenes/sceneProjection'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -326,13 +326,20 @@ export default function AssetDetailPage() {
         }
         actions={
           <>
+            {getProjectionSource(asset, task) && (
+              <Link to={projectionUrl('asset', asset.id)}>
+                <Button variant="outline">三面墙投影</Button>
+              </Link>
+            )}
+            {getProjectionSource(asset, task, 'walk') && (
+              <Link to={projectionUrl('asset', asset.id, 'walk')}>
+                <Button variant="outline">三面墙漫游</Button>
+              </Link>
+            )}
             <Link to="/assets">
               <Button variant="outline">返回资产库</Button>
             </Link>
             <Button variant="outline" onClick={() => setArchiveOpen(true)}>移除资产</Button>
-            {getProjectionSource(asset, task) && <Link to={`/scenes/projection?asset=${encodeURIComponent(asset.id)}`}>
-              <Button variant="outline">打开三墙投影</Button>
-            </Link>}
             {task && !roamPreview && (
               <Link to={`/scenes/tasks/${task.id}`}>
                 <Button variant="outline" icon={<Box />}>

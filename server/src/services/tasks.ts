@@ -1,3 +1,4 @@
+import { readPage, type PageParams } from '../utils/pagination.js'
 import {
   Prisma,
   SceneSourceType,
@@ -15,10 +16,11 @@ import {
   notFound,
   providerNotConfigured,
 } from '../utils/errors.js'
-import { nextSequentialCode } from '../utils/codes.js'
+import { createWithCode } from '../utils/codes.js'
 import { addActivity, requireLearner } from './activities.js'
 
-export type TaskWithAsset = Prisma.SceneTaskGetPayload<{ include: { asset: true } }>
+const taskRelations = { asset: { select: { id: true, archivedAt: true } } } as const
+export type TaskWithAsset = Prisma.SceneTaskGetPayload<{ include: typeof taskRelations }>
 
 export const ACTIVE_SCENE_TASK_STATUSES: SceneTaskStatus[] = ['PENDING', 'QUEUED', 'GENERATING']
 
@@ -190,64 +192,50 @@ export async function createTask(
   const providerMode = config.sceneProvider.mode
   const isDemo = providerMode === 'mock'
 
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const code = await nextSequentialCode(prisma.sceneTask, `RW-${new Date().getFullYear()}`)
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const task = await tx.sceneTask.create({
-          data: {
-            code,
-            sourceType: sourceMap[input.sourceType],
-            sceneName: input.sceneName,
-            scenePurpose: input.scenePurpose,
-            prompt: relations.prompt,
-            verbatimPrompt: relations.verbatimPrompt,
-            learnerId: relations.learnerId,
-            trainingGoalId: relations.goalId,
-            scriptId: relations.scriptId,
-            imageReferences: relations.images as Prisma.InputJsonValue,
-            sceneConfig: relations.sceneConfig as Prisma.InputJsonValue,
-            status: input.submit ? 'PENDING' : 'DRAFT',
-            progress: 0,
-            submittedAt: input.submit ? new Date() : null,
-            providerMode,
-            isDemo,
-            attempts: input.submit ? 1 : 0,
-            createdById: actorId,
-          },
-        })
-        if (relations.images.length > 0) {
-          await tx.sceneTaskFile.createMany({
-            data: relations.images.map((image) => ({
-              taskId: task.id,
-              fileId: image.id,
-            })),
-            skipDuplicates: true,
-          })
-        }
-        await addActivity(tx, {
-          type: 'TASK',
-          title: input.submit ? '场景任务已提交' : '场景任务草稿已保存',
-          detail: task.sceneName,
-          link: `/scenes/tasks/${task.id}`,
-          actorId,
-        })
-        return tx.sceneTask.findUniqueOrThrow({
-          where: { id: task.id },
-          include: { asset: true },
-        })
+  return createWithCode(prisma, 'sceneTask', async (tx, code) => {
+    const task = await tx.sceneTask.create({
+      data: {
+        code,
+        sourceType: sourceMap[input.sourceType],
+        sceneName: input.sceneName,
+        scenePurpose: input.scenePurpose,
+        prompt: relations.prompt,
+        verbatimPrompt: relations.verbatimPrompt,
+        learnerId: relations.learnerId,
+        trainingGoalId: relations.goalId,
+        scriptId: relations.scriptId,
+        imageReferences: relations.images as Prisma.InputJsonValue,
+        sceneConfig: relations.sceneConfig as Prisma.InputJsonValue,
+        status: input.submit ? 'PENDING' : 'DRAFT',
+        progress: 0,
+        submittedAt: input.submit ? new Date() : null,
+        providerMode,
+        isDemo,
+        attempts: input.submit ? 1 : 0,
+        createdById: actorId,
+      },
+    })
+    if (relations.images.length > 0) {
+      await tx.sceneTaskFile.createMany({
+        data: relations.images.map((image) => ({
+          taskId: task.id,
+          fileId: image.id,
+        })),
+        skipDuplicates: true,
       })
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        continue
-      }
-      throw error
     }
-  }
-  throw conflict('场景任务编号生成失败，请稍后重试')
+    await addActivity(tx, {
+      type: 'TASK',
+      title: input.submit ? '场景任务已提交' : '场景任务草稿已保存',
+      detail: task.sceneName,
+      link: `/scenes/tasks/${task.id}`,
+      actorId,
+    })
+    return { ...task, asset: null }
+  })
 }
 
-export interface TaskListParams {
+export interface TaskListParams extends PageParams {
   ids?: string[]
   q?: string
   status?:
@@ -261,8 +249,6 @@ export interface TaskListParams {
   learnerId?: string
   scriptId?: string
   sourceType?: 'text' | 'image' | 'script'
-  page: number
-  pageSize: number
 }
 
 export async function listTasks(prisma: PrismaClient, params: TaskListParams) {
@@ -279,23 +265,19 @@ export async function listTasks(prisma: PrismaClient, params: TaskListParams) {
       { sourceType: { not: 'SCRIPT' }, prompt: { contains: params.q, mode: 'insensitive' } },
     ]
   }
-  const [total, items] = await prisma.$transaction([
-    prisma.sceneTask.count({ where }),
-    prisma.sceneTask.findMany({
-      where,
-      include: { asset: true },
-      orderBy: { createdAt: 'desc' },
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
+  return readPage(
+    params,
+    (range) => prisma.sceneTask.findMany({
+      where, include: taskRelations, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => prisma.sceneTask.count({ where }),
+  )
 }
 
 export async function getTask(prisma: PrismaClient, id: string): Promise<TaskWithAsset> {
   const task = await prisma.sceneTask.findUnique({
     where: { id },
-    include: { asset: true },
+    include: taskRelations,
   })
   if (!task || task.archivedAt) throw notFound('未找到对应的场景任务')
   return task
@@ -367,7 +349,7 @@ export async function retryTask(
 
 export async function archiveTask(prisma: PrismaClient, id: string, actorId: string) {
   await prisma.$transaction(async (tx) => {
-    const task = await tx.sceneTask.findUnique({ where: { id }, include: { asset: true } })
+    const task = await tx.sceneTask.findUnique({ where: { id }, include: taskRelations })
     if (!task) throw notFound('未找到对应的场景任务')
     if (task.archivedAt) return
     if (ACTIVE_SCENE_TASK_STATUSES.includes(task.status) || task.errorCode === 'CANCEL_PENDING') {
@@ -398,7 +380,7 @@ export async function archiveTask(prisma: PrismaClient, id: string, actorId: str
 
 export async function cancelTask(prisma: PrismaClient, id: string, actorId: string) {
   return prisma.$transaction(async (tx) => {
-    const task = await tx.sceneTask.findUnique({ where: { id }, include: { asset: true } })
+    const task = await tx.sceneTask.findUnique({ where: { id }, include: taskRelations })
     if (!task || task.archivedAt) throw notFound('未找到对应的场景任务')
     if (task.status === 'CANCELLED') return task
 
@@ -412,7 +394,7 @@ export async function cancelTask(prisma: PrismaClient, id: string, actorId: stri
       },
     })
     if (!updated.count) {
-      const current = await tx.sceneTask.findUniqueOrThrow({ where: { id }, include: { asset: true } })
+      const current = await tx.sceneTask.findUniqueOrThrow({ where: { id }, include: taskRelations })
       if (current.status === 'CANCELLED' && current.attempts === task.attempts) return current
       throw invalidTransition('任务已结束或状态已变化，请刷新后查看')
     }
@@ -423,6 +405,6 @@ export async function cancelTask(prisma: PrismaClient, id: string, actorId: stri
       link: `/scenes/tasks/${id}`,
       actorId,
     })
-    return tx.sceneTask.findUniqueOrThrow({ where: { id }, include: { asset: true } })
+    return tx.sceneTask.findUniqueOrThrow({ where: { id }, include: taskRelations })
   })
 }

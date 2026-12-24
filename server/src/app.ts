@@ -27,10 +27,12 @@ import { goalRoutes } from './routes/goals.js'
 import { healthRoutes } from './routes/health.js'
 import { learnerRoutes } from './routes/learners.js'
 import { modelSettingsRoutes } from './routes/modelSettings.js'
+import { neuroRoutes } from './routes/neuro.js'
 import { profileRoutes } from './routes/profiles.js'
 import { sceneRoutes } from './routes/scenes.js'
 import { scriptRoutes } from './routes/scripts.js'
 import { uploadRoutes } from './routes/uploads.js'
+import { workspaceRoutes } from './routes/workspace.js'
 import { startTaskRunner, type RunnerLogger } from './services/taskRunner.js'
 import { ModelSettings } from './services/modelSettings.js'
 import { reweightStoredProfiles } from './services/profilePipeline.js'
@@ -418,7 +420,9 @@ export async function buildApp(options: BuildAppOptions = {}) {
     sceneRoutes,
     uploadRoutes,
     activityRoutes,
+    workspaceRoutes,
     evidenceRoutes,
+    neuroRoutes,
   ]
 
   for (const plugin of routePlugins) {

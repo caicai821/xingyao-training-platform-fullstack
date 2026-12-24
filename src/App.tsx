@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { BrandMark } from '@/components/brand/BrandMark'
 import { useAppData } from '@/context/AppDataContext'
@@ -9,6 +9,8 @@ import LoginPage from '@/pages/LoginPage'
 import SetupPage from '@/pages/SetupPage'
 import NotFoundPage from '@/pages/NotFoundPage'
 import { apiRequest } from '@/services/http'
+import { neuroEditHref, neuroNewHref, neuroRecordHref } from '@/lib/neuroRoutes'
+import type { NeuroModality } from '@/types'
 
 // 其余页面按路由懒加载，各自成块；Three.js 只随全景查看相关页面加载。
 const DashboardPage = lazy(() => import('@/pages/DashboardPage'))
@@ -23,6 +25,9 @@ const AbilityMultimodalPage = lazy(() => import('@/pages/profiles/AbilityMultimo
 const AbilityReferencePage = lazy(() => import('@/pages/profiles/AbilityReferencePage'))
 const PsychTestPage = lazy(() => import('@/pages/profiles/PsychTestPage'))
 const AbilityAnalysisPage = lazy(() => import('@/pages/profiles/AbilityAnalysisPage'))
+const NeuroRecordsPage = lazy(() => import('@/pages/profiles/NeuroRecordsPage'))
+const NeuroRecordFormPage = lazy(() => import('@/pages/profiles/NeuroRecordFormPage'))
+const NeuroRecordDetailPage = lazy(() => import('@/pages/profiles/NeuroRecordDetailPage'))
 const GoalsPage = lazy(() => import('@/pages/goals/GoalsPage'))
 const GoalFormPage = lazy(() => import('@/pages/goals/GoalFormPage'))
 const ScriptsPage = lazy(() => import('@/pages/scripts/ScriptsPage'))
@@ -130,6 +135,57 @@ function BootstrapGate({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
+function NeuroLegacyRedirect({ mode }: { mode: 'new' | 'detail' | 'edit' }) {
+  const { learnerId = '', recordId = '' } = useParams()
+  const { search } = useLocation()
+  const { services } = useAppData()
+  const requestedModality: NeuroModality = new URLSearchParams(search).get('modality') === 'bci'
+    ? 'bci'
+    : 'fnirs'
+  const [target, setTarget] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    if (mode === 'new') {
+      setTarget(neuroNewHref(learnerId, requestedModality))
+      return () => {
+        alive = false
+      }
+    }
+    void services.neuro
+      .get(recordId)
+      .then((record) => {
+        if (!alive) return
+        const modality = record?.modality ?? requestedModality
+        setTarget(
+          mode === 'edit'
+            ? neuroEditHref(learnerId, recordId, modality)
+            : neuroRecordHref(learnerId, recordId, modality),
+        )
+      })
+      .catch(() => {
+        if (!alive) return
+        setTarget(
+          mode === 'edit'
+            ? neuroEditHref(learnerId, recordId, requestedModality)
+            : neuroRecordHref(learnerId, recordId, requestedModality),
+        )
+      })
+    return () => {
+      alive = false
+    }
+  }, [learnerId, mode, recordId, requestedModality, services])
+
+  if (!target) {
+    return (
+      <div className="flex min-h-[50vh] items-center justify-center text-label text-ink-500">
+        正在打开报告…
+      </div>
+    )
+  }
+  return <Navigate to={target} replace />
+}
+
 export default function App() {
   return (
     <>
@@ -156,6 +212,21 @@ export default function App() {
             <Route path="profiles/reference" element={<AbilityReferencePage />} />
             <Route path="profiles/reference/test" element={<PsychTestPage />} />
             <Route path="profiles/analysis" element={<AbilityAnalysisPage />} />
+            <Route path="neuro" element={<Navigate to="/neuro/fnirs" replace />} />
+            <Route path="neuro/fnirs" element={<NeuroRecordsPage modality="fnirs" />} />
+            <Route path="neuro/bci" element={<NeuroRecordsPage modality="bci" />} />
+            <Route path="neuro/fnirs/:learnerId/new" element={<NeuroRecordFormPage />} />
+            <Route path="neuro/bci/:learnerId/new" element={<NeuroRecordFormPage />} />
+            <Route path="neuro/fnirs/:learnerId/:recordId" element={<NeuroRecordDetailPage />} />
+            <Route path="neuro/bci/:learnerId/:recordId" element={<NeuroRecordDetailPage />} />
+            <Route path="neuro/fnirs/:learnerId/:recordId/edit" element={<NeuroRecordFormPage />} />
+            <Route path="neuro/bci/:learnerId/:recordId/edit" element={<NeuroRecordFormPage />} />
+            <Route path="neuro/:learnerId/new" element={<NeuroLegacyRedirect mode="new" />} />
+            <Route path="neuro/:learnerId/:recordId" element={<NeuroLegacyRedirect mode="detail" />} />
+            <Route path="neuro/:learnerId/:recordId/edit" element={<NeuroLegacyRedirect mode="edit" />} />
+            <Route path="profiles/:learnerId/neuro/new" element={<NeuroLegacyRedirect mode="new" />} />
+            <Route path="profiles/:learnerId/neuro/:recordId" element={<NeuroLegacyRedirect mode="detail" />} />
+            <Route path="profiles/:learnerId/neuro/:recordId/edit" element={<NeuroLegacyRedirect mode="edit" />} />
             <Route path="profiles/:learnerId" element={<ProfilePage />} />
             <Route path="goals" element={<GoalsPage />} />
             <Route path="goals/new" element={<GoalFormPage />} />

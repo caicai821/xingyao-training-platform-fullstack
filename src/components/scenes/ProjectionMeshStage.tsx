@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js'
+import { applySceneTransform } from '@/components/training/sceneTransform'
 import { applyWallProjection, type WallProjection } from './projectionRoom'
-import type { ProjectionSource } from './ProjectionView'
+import type { ProjectionLoadState } from './ProjectionView'
+import type { ProjectionSource } from './sceneProjection'
 
 function releaseModel(model: THREE.Object3D) {
   const materials = new Set<THREE.Material>()
@@ -17,44 +19,62 @@ function releaseModel(model: THREE.Object3D) {
     for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value)
     material.dispose()
   }
-  for (const texture of textures) {
+  textures.forEach((texture) => {
     texture.dispose()
     if (texture.image instanceof ImageBitmap) texture.image.close()
-  }
+  })
 }
 
 async function loadModel(source: ProjectionSource, signal: AbortSignal): Promise<THREE.Object3D> {
   const response = await fetch(source.url, { credentials: 'include', signal })
-  if (!response.ok) throw new Error('无法读取投影模型')
+  if (!response.ok) throw new Error('无法读取漫游模型')
   const buffer = await response.arrayBuffer()
   signal.throwIfAborted()
   if (source.format === 'ply') {
     const geometry = new PLYLoader().parse(buffer)
     if (!geometry.index?.count) {
       geometry.dispose()
-      throw new Error('此模型缺少用于漫游的表面网格')
+      throw new Error('模型缺少用于漫游的表面网格')
     }
     geometry.computeVertexNormals()
-    return new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
-      side: THREE.DoubleSide, vertexColors: geometry.hasAttribute('color'),
-    }))
+    return new THREE.Mesh(
+      geometry,
+      new THREE.MeshStandardMaterial({
+        vertexColors: geometry.hasAttribute('color'),
+        color: 'white',
+        side: THREE.DoubleSide,
+      }),
+    )
   }
   const manager = new THREE.LoadingManager()
   manager.setURLModifier((url) => {
-    if (/^(blob|data):/i.test(url)) return url
-    throw new Error('请选择包含所有资源的 GLB 模型')
+    if (/^(data|blob):/i.test(url)) return url
+    throw new Error('模型引用了外部文件，请使用完整的 GLB 模型')
   })
-  return (await new GLTFLoader(manager).parseAsync(buffer, '')).scene
+  const { scene } = await new GLTFLoader(manager).parseAsync(buffer, '')
+  scene.traverse((object) => {
+    if (object instanceof THREE.Mesh) {
+      for (const material of [object.material].flat()) material.side = THREE.DoubleSide
+    }
+  })
+  return scene
 }
 
-export default function ProjectionMeshStage({ source, projection }: {
+export default function ProjectionMeshStage({
+  source,
+  projection,
+  onLoadState,
+}: {
   source: ProjectionSource
   projection: WallProjection
+  onLoadState?: (state: ProjectionLoadState) => void
 }) {
   const container = useRef<HTMLDivElement>(null)
   const projectionRef = useRef(projection)
+  const sourceRef = useRef(source)
   const render = useRef<() => void>(() => {})
-  const [message, setMessage] = useState('正在读取投影模型…')
+  const [state, setState] = useState<ProjectionLoadState>('loading')
+  const [message, setMessage] = useState('')
 
   useEffect(() => {
     projectionRef.current = projection
@@ -62,15 +82,21 @@ export default function ProjectionMeshStage({ source, projection }: {
   }, [projection])
 
   useEffect(() => {
+    onLoadState?.(state)
+  }, [onLoadState, state])
+
+  useEffect(() => {
     const node = container.current
     if (!node) return
     let renderer: THREE.WebGLRenderer
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: false })
+      renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' })
     } catch {
-      setMessage('此设备无法开启 3D 投影。')
+      setState('error')
+      setMessage('此设备暂时无法开启 3D 预览')
       return
     }
+    const activeSource = sourceRef.current
     const controller = new AbortController()
     const scene = new THREE.Scene()
     scene.background = new THREE.Color(0x0b1220)
@@ -78,66 +104,90 @@ export default function ProjectionMeshStage({ source, projection }: {
     const light = new THREE.DirectionalLight(0xffffff, 1.1)
     light.position.set(3, 6, 4)
     scene.add(light)
-    const camera = new THREE.PerspectiveCamera()
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 1000)
     const origin = new THREE.Vector3()
     let model: THREE.Object3D | undefined
     let baseYaw = 0
-    renderer.domElement.className = 'h-full w-full'
+    let frameId = 0
+    camera.near = 1
+    camera.far = 1000
+    renderer.setPixelRatio(1)
+    renderer.domElement.className = 'block h-full w-full'
     node.appendChild(renderer.domElement)
-    const draw = () => {
-      if (!model) return
-      applyWallProjection(camera, projectionRef.current, baseYaw, origin)
-      renderer.render(scene, camera)
+
+    const scheduleRender = () => {
+      if (frameId || controller.signal.aborted) return
+      frameId = requestAnimationFrame(() => {
+        frameId = 0
+        if (!document.hidden && model) {
+          applyWallProjection(camera, projectionRef.current, baseYaw, origin)
+          renderer.render(scene, camera)
+        }
+      })
     }
-    render.current = draw
-    const observer = new ResizeObserver(() => {
+    render.current = scheduleRender
+    const measure = () => {
       renderer.setSize(Math.max(1, node.clientWidth), Math.max(1, node.clientHeight), false)
-      draw()
-    })
+      scheduleRender()
+    }
+    const observer = new ResizeObserver(measure)
     observer.observe(node)
-    void loadModel(source, controller.signal).then((loaded) => {
+    document.addEventListener('visibilitychange', scheduleRender)
+    measure()
+
+    void loadModel(activeSource, controller.signal).then((loaded) => {
       if (controller.signal.aborted) {
         releaseModel(loaded)
         return
       }
       model = loaded
-      if (source.sceneRotation) {
-        const rotation = new THREE.Euler(...source.sceneRotation.map(THREE.MathUtils.degToRad) as [number, number, number], 'YXZ')
-        model.quaternion.setFromEuler(rotation)
-        const pivot = new THREE.Vector3(...(source.scenePivot ?? [0, 0, 0]))
-        model.position.copy(pivot).sub(pivot.clone().applyQuaternion(model.quaternion))
-      }
+      applySceneTransform(model, activeSource.sceneRotation, activeSource.scenePivot)
       const bounds = new THREE.Box3().setFromObject(model)
-      if (bounds.isEmpty()) throw new Error('模型中没有可投影的场景')
+      if (bounds.isEmpty()) throw new Error('模型中没有可显示的场景')
       const size = bounds.getSize(new THREE.Vector3())
-      bounds.getCenter(origin)
-      origin.y = bounds.min.y + size.y * 0.55
-      if (source.anchor?.position) origin.set(...source.anchor.position)
-      const lookAt = source.anchor?.lookAt
-      baseYaw = lookAt ? Math.atan2(origin.x - lookAt[0], origin.z - lookAt[2]) : (source.anchor?.yaw ?? 0)
-      camera.near = Math.max(0.001, size.length() * 0.0001)
-      camera.far = Math.max(10, size.length() * 50)
+      camera.far = Math.max(size.length() * 50, 1)
+      if (activeSource.anchor?.position) origin.set(...activeSource.anchor.position)
+      else {
+        bounds.getCenter(origin)
+        origin.y = bounds.min.y + size.y * 0.55
+      }
+      const lookAt = activeSource.anchor?.lookAt
+      baseYaw = lookAt
+        ? Math.atan2(origin.x - lookAt[0], origin.z - lookAt[2])
+        : (activeSource.anchor?.yaw ?? 0)
       scene.add(model)
-      draw()
-      setMessage('')
+      scheduleRender()
+      setState('ready')
     }).catch((cause) => {
-      if (!controller.signal.aborted) setMessage(cause instanceof Error ? cause.message : '投影模型加载失败')
+      if (controller.signal.aborted) return
+      setMessage(cause instanceof Error ? cause.message : '漫游模型加载失败')
+      setState('error')
     })
+
     return () => {
       controller.abort()
       observer.disconnect()
+      cancelAnimationFrame(frameId)
+      document.removeEventListener('visibilitychange', scheduleRender)
       render.current = () => {}
       if (model) releaseModel(model)
       renderer.dispose()
       renderer.forceContextLoss()
       renderer.domElement.remove()
     }
-  }, [source])
+  }, [])
 
   return (
-    <div className="relative h-full w-full">
+    <div className="relative h-full w-full overflow-hidden bg-ink-950">
       <div ref={container} className="h-full w-full" />
-      {message && <p role="status" className="absolute inset-0 grid place-items-center bg-black p-3 text-center text-white">{message}</p>}
+      {state !== 'ready' && (
+        <p
+          role="status"
+          className="absolute inset-0 grid place-items-center bg-ink-950 p-3 text-center text-label text-white/80"
+        >
+          {message || '正在加载漫游模型…'}
+        </p>
+      )}
     </div>
   )
 }

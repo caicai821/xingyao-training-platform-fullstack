@@ -1,10 +1,11 @@
+import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { FileText, Users } from 'lucide-react'
 import type { AbilityProfile, Learner, TrainingScript } from '@/types'
 import { Avatar, SectionCard } from '@/components/ui'
 import { Badge } from '@/components/ui/feedback'
 import { ScriptStatusBadge } from '@/components/domain/StatusBadges'
-import { isSceneOnlyScript, latestProfileFor } from '@/lib/selectors'
+import { isSceneOnlyScript, latestByLearner } from '@/lib/selectors'
 import { relativeTime } from '@/lib/utils'
 
 export function SecondaryPanels({
@@ -16,6 +17,7 @@ export function SecondaryPanels({
   learners: Learner[]
   profiles: AbilityProfile[]
 }) {
+  const profileMap = useMemo(() => latestByLearner(profiles), [profiles])
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <SectionCard
@@ -68,7 +70,7 @@ export function SecondaryPanels({
           <p className="px-5 py-8 sm:px-6 text-center text-caption text-ink-400">暂无学员档案</p>
         ) : (
           learners.map((learner) => {
-            const profile = latestProfileFor(profiles, learner.id)
+            const profile = profileMap.get(learner.id)
             return (
               <Link
                 key={learner.id}

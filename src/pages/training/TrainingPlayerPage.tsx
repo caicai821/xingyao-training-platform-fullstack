@@ -710,11 +710,6 @@ export default function TrainingPlayerPage() {
                 </Link>
               )}
             </div>
-            <p className="mt-4 text-[10px] leading-5 text-white/30">
-              {resolved.isDemo
-                ? '演示数据：提示等级、独立完成率和时延只在本页展示，不写入画像。'
-                : '数据用途：提示等级、独立完成率、时延与观察点汇总会写入交互证据；仅作训练参考，不替代临床评估。'}
-            </p>
           </div>
         </div>
       </ScreenShell>

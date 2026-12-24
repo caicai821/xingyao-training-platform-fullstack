@@ -1,9 +1,11 @@
+import { readPage, type PageParams } from '../utils/pagination.js'
 import { randomUUID } from 'node:crypto'
 import { Prisma, ScriptStatus, type PrismaClient } from '@prisma/client'
 import { SCENE_ELEMENT_VOCAB } from '../config/fusionConfig.js'
 import { currentMonthlyDescriptions, monthlyDescriptionsNeedRefresh, monthlyObservationStart } from '../config/monthlyDimensionInsights.js'
 import type { Providers } from '../providers/index.js'
 import type {
+  LearnerContext,
   ProfileSnapshotForScript,
   ScriptSceneConfig,
 } from '../providers/types.js'
@@ -14,8 +16,8 @@ import type {
   ScriptUpdateInput,
 } from '../schemas/index.js'
 import { AppError, conflict, notFound } from '../utils/errors.js'
-import { nextSequentialCode } from '../utils/codes.js'
-import { addActivity, requireLearner } from './activities.js'
+import { createWithCode } from '../utils/codes.js'
+import { addActivity, requireLearner, type Db } from './activities.js'
 import { formatGoalBrief } from './goals.js'
 import { refreshMonthlyDimensionInsights } from './monthlyDimensionInsights.js'
 import {
@@ -33,38 +35,26 @@ const statusMap = {
   archived: ScriptStatus.ARCHIVED,
 } as const
 
-type ScriptWithVersions = Prisma.TrainingScriptGetPayload<{ include: { versions: true } }>
-
-function normalizeSteps(
-  steps: {
-    id?: string
-    title: string
-    trigger: string
-    prompt: string
-    expectedBehavior: string
-    completion: string
-    observationPoints: string[]
-  }[],
-) {
-  return steps.map((step) => ({
-    id: step.id ?? `step_${randomUUID()}`,
-    title: step.title,
-    trigger: step.trigger,
-    prompt: step.prompt,
-    expectedBehavior: step.expectedBehavior,
-    completion: step.completion,
-    observationPoints: step.observationPoints,
-  }))
+function normalizeSteps(steps: ScriptCreateInput['steps']) {
+  return steps.map((step) => ({ ...step, id: step.id ?? `step_${randomUUID()}` }))
 }
 
-async function findScriptWithVersions(
-  prisma: PrismaClient | Prisma.TransactionClient,
-  id: string,
-): Promise<ScriptWithVersions> {
-  const script = await prisma.trainingScript.findUnique({
-    where: { id },
-    include: { versions: true },
-  })
+function learnerContext(learner: LearnerContext): LearnerContext {
+  return {
+    id: learner.id,
+    name: learner.name,
+    nickname: learner.nickname,
+    ageGroup: learner.ageGroup,
+    traits: learner.traits,
+    interests: learner.interests,
+    communicationStyle: learner.communicationStyle,
+    promptPreference: learner.promptPreference,
+    environmentNotes: learner.environmentNotes,
+  }
+}
+
+export async function requireScript(db: Db, id: string) {
+  const script = await db.trainingScript.findUnique({ where: { id } })
   if (!script) throw notFound('未找到对应的训练脚本')
   return script
 }
@@ -82,14 +72,13 @@ async function assertGoal(prisma: PrismaClient, learnerId: string, goalId: strin
  * 读取画像融合快照：优先 goal.profileId，其次该 learner 最近 CONFIRMED 画像；
  * 融合数据取 profile.fusionSnapshot 或最新的 AssessmentFusion。
  */
-export async function loadProfileSnapshot(
+async function loadProfileSnapshot(
   prisma: PrismaClient,
   learnerId: string,
-  goalId: string,
+  profileId: string | null,
 ): Promise<ProfileSnapshotForScript | null> {
-  const goal = await prisma.trainingGoal.findUnique({ where: { id: goalId } })
-  let profile = goal?.profileId
-    ? await prisma.abilityProfile.findUnique({ where: { id: goal.profileId } })
+  let profile = profileId
+    ? await prisma.abilityProfile.findUnique({ where: { id: profileId } })
     : null
   if (!profile) {
     profile = await prisma.abilityProfile.findFirst({
@@ -170,7 +159,7 @@ async function appendVersion(
   note: string,
   actorId: string,
 ) {
-  await tx.scriptVersion.create({
+  return tx.scriptVersion.create({
     data: {
       scriptId: script.id,
       version: script.version,
@@ -194,13 +183,11 @@ async function lockScriptRow(tx: Prisma.TransactionClient, id: string) {
   await tx.$queryRaw`SELECT id FROM training_scripts WHERE id = ${id} FOR UPDATE`
 }
 
-export interface ScriptListParams {
+export interface ScriptListParams extends PageParams {
   learnerId?: string
   goalId?: string
   status?: 'draft' | 'generated' | 'confirmed' | 'archived'
   q?: string
-  page: number
-  pageSize: number
 }
 
 export async function listScripts(prisma: PrismaClient, params: ScriptListParams) {
@@ -215,20 +202,20 @@ export async function listScripts(prisma: PrismaClient, params: ScriptListParams
       { objective: { contains: params.q, mode: 'insensitive' } },
     ]
   }
-  const [total, items] = await prisma.$transaction([
-    prisma.trainingScript.count({ where }),
-    prisma.trainingScript.findMany({
-      where,
-      orderBy: { updatedAt: 'desc' },
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
+  return readPage(
+    params,
+    (range) => prisma.trainingScript.findMany({
+      omit: { scenePrompt: true, sourceDetails: true },
+      where, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => prisma.trainingScript.count({ where }),
+  )
 }
 
-export async function getScript(prisma: PrismaClient, id: string) {
-  return findScriptWithVersions(prisma, id)
+export async function getScript(db: Db, id: string) {
+  const script = await db.trainingScript.findUnique({ where: { id }, include: { versions: true } })
+  if (!script) throw notFound('未找到对应的训练脚本')
+  return script
 }
 
 export async function getProfileSceneEvidence(
@@ -238,6 +225,15 @@ export async function getProfileSceneEvidence(
   requireConsent: boolean,
 ) {
   await requireLearner(prisma, learnerId)
+  return readProfileSceneEvidence(prisma, providers, learnerId, requireConsent)
+}
+
+async function readProfileSceneEvidence(
+  prisma: PrismaClient,
+  providers: Providers,
+  learnerId: string,
+  requireConsent: boolean,
+) {
   let asOf = new Date()
   const profile = await prisma.abilityProfile.findFirst({
     where: { learnerId, isDemo: false },
@@ -299,7 +295,7 @@ export async function generatePromptScript(
       ...(goal.sceneOptions ? { sceneOptions: goal.sceneOptions } : {}),
     }
   } else {
-    const evidence = await getProfileSceneEvidence(prisma, providers, learner.id, requireConsent)
+    const evidence = await readProfileSceneEvidence(prisma, providers, learner.id, requireConsent)
     asOf = evidence.asOf
     const descriptions = evidence.descriptions.map(({ name, text }) => ({ name, text: anonymize(text) }))
     const guidance = input.source === 'profile' ? input.recommendation : undefined
@@ -330,55 +326,46 @@ export async function generatePromptScript(
   const scenePrompt = await providers.sceneScript(brief)
   const name = goal ? `${goal.title} · 训练脚本` : '能力画像训练脚本'
 
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const code = await nextSequentialCode(prisma.trainingScript, `JB-${asOf.getFullYear()}`)
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const script = await tx.trainingScript.create({
-          data: {
-            code,
-            name,
-            learnerId: learner.id,
-            goalId: goal?.id,
-            source: goal ? 'GOAL' : 'PROFILE',
-            scenePrompt,
-            sourceDetails,
-            profileWindowStart: goal ? null : monthlyObservationStart(asOf),
-            profileWindowEnd: goal ? null : asOf,
-            steps: [],
-            sceneConfig: {
-              theme: '',
-              sceneType: '其他自定义',
-              complexity: '适中',
-              stepCount: 0,
-              duration: 0,
-              promptStyle: '',
-              environmentPrefs: [],
-              avoidElements: [],
-            },
-            status: 'CONFIRMED',
-            confirmedAt: new Date(),
-            generatedBy: 'api',
-            isDemo: false,
-            createdById: actorId,
-          },
-          include: { versions: true },
-        })
-        await addActivity(tx, {
-          type: 'SCRIPT',
-          title: '训练脚本已生成',
-          detail: `${learner.name} · ${script.name}`,
-          link: `/scripts/${script.id}`,
-          actorId,
-        })
-        return script
-      })
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') continue
-      throw error
-    }
-  }
-  throw conflict('训练脚本编号生成失败，请稍后重试')
+  return saveNewScript(prisma, {
+    name,
+    learnerId: learner.id,
+    goalId: goal?.id,
+    source: goal ? 'GOAL' : 'PROFILE',
+    scenePrompt,
+    sourceDetails,
+    profileWindowStart: goal ? null : monthlyObservationStart(asOf),
+    profileWindowEnd: goal ? null : asOf,
+    steps: [],
+    sceneConfig: {
+      theme: '', sceneType: '其他自定义', complexity: '适中', stepCount: 0,
+      duration: 0, promptStyle: '', environmentPrefs: [], avoidElements: [],
+    },
+    status: 'CONFIRMED',
+    confirmedAt: new Date(),
+    generatedBy: 'api',
+    isDemo: false,
+  }, { actorId, learnerName: learner.name, title: '训练脚本已生成', asOf })
+}
+
+/** 创建时直接使用刚写入的脚本和首版快照，提示词脚本没有步骤版本。 */
+function saveNewScript(
+  prisma: PrismaClient,
+  data: Omit<Prisma.TrainingScriptUncheckedCreateInput, 'code' | 'createdById'>,
+  options: { actorId: string; title: string; learnerName?: string; versionNote?: string; asOf?: Date },
+) {
+  const { actorId, title, learnerName, versionNote } = options
+  return createWithCode(prisma, 'trainingScript', async (tx, code) => {
+    const script = await tx.trainingScript.create({ data: { ...data, code, createdById: actorId } })
+    const versions = versionNote ? [await appendVersion(tx, script, versionNote, actorId)] : []
+    await addActivity(tx, {
+      type: 'SCRIPT',
+      title,
+      detail: learnerName ? `${learnerName} · ${script.name}` : script.name,
+      link: `/scripts/${script.id}`,
+      actorId,
+    })
+    return { ...script, versions }
+  }, options.asOf)
 }
 
 export async function generateScript(
@@ -389,20 +376,10 @@ export async function generateScript(
 ) {
   const learner = await requireLearner(prisma, input.learnerId)
   const goal = await assertGoal(prisma, input.learnerId, input.goalId)
-  const snapshot = await loadProfileSnapshot(prisma, input.learnerId, input.goalId)
+  const snapshot = await loadProfileSnapshot(prisma, learner.id, goal.profileId)
 
   const content = await providers.script.generate({
-    learner: {
-      id: learner.id,
-      name: learner.name,
-      nickname: learner.nickname,
-      ageGroup: learner.ageGroup,
-      traits: learner.traits,
-      interests: learner.interests,
-      communicationStyle: learner.communicationStyle,
-      promptPreference: learner.promptPreference,
-      environmentNotes: learner.environmentNotes,
-    },
+    learner: learnerContext(learner),
     goalTitle: input.goalTitle.trim() || goal.title,
     sceneConfig: input.sceneConfig,
     expectedBehavior: input.expectedBehavior,
@@ -413,53 +390,23 @@ export async function generateScript(
   })
 
   const isDemo = providers.script.mode === 'mock'
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const code = await nextSequentialCode(prisma.trainingScript, `JB-${new Date().getFullYear()}`)
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const script = await tx.trainingScript.create({
-          data: {
-            code,
-            learnerId: input.learnerId,
-            goalId: input.goalId,
-            name: content.name,
-            objective: content.objective,
-            scenarioSummary: content.scenarioSummary,
-            status: 'GENERATED',
-            version: 1,
-            preparation: content.preparation,
-            environmentElements: content.environmentElements,
-            steps: content.steps as unknown as Prisma.InputJsonValue,
-            sceneAdaptation: content.sceneAdaptation,
-            cautions: content.cautions,
-            sceneConfig: input.sceneConfig,
-            generatedBy: isDemo ? 'mock' : 'api',
-            isDemo,
-            createdById: actorId,
-            ...(snapshot?.fusionId ? { profileFusionId: snapshot.fusionId } : {}),
-          },
-        })
-        await appendVersion(tx, script, '首次生成', actorId)
-        await addActivity(tx, {
-          type: 'SCRIPT',
-          title: '训练脚本已生成',
-          detail: `${learner.name} · ${script.name}`,
-          link: `/scripts/${script.id}`,
-          actorId,
-        })
-        return tx.trainingScript.findUniqueOrThrow({
-          where: { id: script.id },
-          include: { versions: true },
-        })
-      })
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        continue
-      }
-      throw error
-    }
-  }
-  throw conflict('训练脚本编号生成失败，请稍后重试')
+  return saveNewScript(prisma, {
+    learnerId: input.learnerId,
+    goalId: input.goalId,
+    name: content.name,
+    objective: content.objective,
+    scenarioSummary: content.scenarioSummary,
+    status: 'GENERATED',
+    preparation: content.preparation,
+    environmentElements: content.environmentElements,
+    steps: content.steps as unknown as Prisma.InputJsonValue,
+    sceneAdaptation: content.sceneAdaptation,
+    cautions: content.cautions,
+    sceneConfig: input.sceneConfig,
+    generatedBy: isDemo ? 'mock' : 'api',
+    isDemo,
+    profileFusionId: snapshot?.fusionId,
+  }, { actorId, learnerName: learner.name, title: '训练脚本已生成', versionNote: '首次生成' })
 }
 
 export async function createScript(
@@ -469,54 +416,13 @@ export async function createScript(
 ) {
   const learner = await requireLearner(prisma, input.learnerId)
   await assertGoal(prisma, input.learnerId, input.goalId)
-  const steps = normalizeSteps(input.steps)
-
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const code = await nextSequentialCode(prisma.trainingScript, `JB-${new Date().getFullYear()}`)
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const script = await tx.trainingScript.create({
-          data: {
-            code,
-            learnerId: input.learnerId,
-            goalId: input.goalId,
-            name: input.name,
-            objective: input.objective,
-            scenarioSummary: input.scenarioSummary,
-            status: statusMap[input.status],
-            version: 1,
-            preparation: input.preparation,
-            environmentElements: input.environmentElements,
-            steps,
-            sceneAdaptation: input.sceneAdaptation,
-            cautions: input.cautions,
-            sceneConfig: input.sceneConfig,
-            generatedBy: 'api',
-            isDemo: false,
-            createdById: actorId,
-          },
-        })
-        await appendVersion(tx, script, '手动创建', actorId)
-        await addActivity(tx, {
-          type: 'SCRIPT',
-          title: '训练脚本已创建',
-          detail: `${learner.name} · ${script.name}`,
-          link: `/scripts/${script.id}`,
-          actorId,
-        })
-        return tx.trainingScript.findUniqueOrThrow({
-          where: { id: script.id },
-          include: { versions: true },
-        })
-      })
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        continue
-      }
-      throw error
-    }
-  }
-  throw conflict('训练脚本编号生成失败，请稍后重试')
+  return saveNewScript(prisma, {
+    ...input,
+    status: statusMap[input.status],
+    steps: normalizeSteps(input.steps),
+    generatedBy: 'api',
+    isDemo: false,
+  }, { actorId, learnerName: learner.name, title: '训练脚本已创建', versionNote: '手动创建' })
 }
 
 export async function updateScript(
@@ -528,39 +434,18 @@ export async function updateScript(
 ) {
   return prisma.$transaction(async (tx) => {
     await lockScriptRow(tx, id)
-    const existing = await findScriptWithVersions(tx, id)
+    const existing = await requireScript(tx, id)
     if (existing.source !== 'LEGACY') throw conflict('请根据来源重新创建训练脚本')
     if (existing.status === 'ARCHIVED') {
       throw conflict('训练脚本已归档，无法继续修改')
     }
-    const contentKeys: (keyof ScriptUpdateInput)[] = [
-      'name',
-      'objective',
-      'scenarioSummary',
-      'preparation',
-      'environmentElements',
-      'steps',
-      'sceneAdaptation',
-      'cautions',
-      'sceneConfig',
-    ]
-    const changed = contentKeys.some((key) => input[key] !== undefined)
-    if (!changed) return existing
+    if (!Object.values(input).some((value) => value !== undefined)) return getScript(tx, id)
 
     const data: Prisma.TrainingScriptUpdateInput = {
+      ...input,
+      steps: input.steps && normalizeSteps(input.steps),
       version: existing.version + 1,
     }
-    if (input.name !== undefined) data.name = input.name
-    if (input.objective !== undefined) data.objective = input.objective
-    if (input.scenarioSummary !== undefined) data.scenarioSummary = input.scenarioSummary
-    if (input.preparation !== undefined) data.preparation = input.preparation
-    if (input.environmentElements !== undefined) {
-      data.environmentElements = input.environmentElements
-    }
-    if (input.steps !== undefined) data.steps = normalizeSteps(input.steps)
-    if (input.sceneAdaptation !== undefined) data.sceneAdaptation = input.sceneAdaptation
-    if (input.cautions !== undefined) data.cautions = input.cautions
-    if (input.sceneConfig !== undefined) data.sceneConfig = input.sceneConfig
     if (existing.status === 'CONFIRMED') {
       data.status = 'GENERATED'
       data.confirmedAt = null
@@ -573,7 +458,7 @@ export async function updateScript(
       versionNote?.trim() || '保存编辑',
       actorId,
     )
-    const script = await tx.trainingScript.update({ where: { id }, data })
+    const script = await tx.trainingScript.update({ where: { id }, data, include: { versions: true } })
     await addActivity(tx, {
       type: 'SCRIPT',
       title: '训练脚本已更新',
@@ -581,10 +466,7 @@ export async function updateScript(
       link: `/scripts/${script.id}`,
       actorId,
     })
-    return tx.trainingScript.findUniqueOrThrow({
-      where: { id },
-      include: { versions: true },
-    })
+    return script
   })
 }
 
@@ -593,18 +475,19 @@ export async function confirmScript(
   id: string,
   actorId: string,
 ) {
-  const existing = await findScriptWithVersions(prisma, id)
+  const existing = await requireScript(prisma, id)
   if (existing.status === 'ARCHIVED') {
     throw conflict('训练脚本已归档，无法确认')
   }
-  if (existing.status === 'CONFIRMED') return existing
+  if (existing.status === 'CONFIRMED') return getScript(prisma, id)
 
   return prisma.$transaction(async (tx) => {
     const script = await tx.trainingScript.update({
       where: { id },
+      include: { versions: true },
       data: { status: 'CONFIRMED', confirmedAt: new Date(), confirmedById: actorId },
     })
-    const learner = await tx.learner.findUnique({ where: { id: script.learnerId } })
+    const learner = await tx.learner.findUnique({ where: { id: script.learnerId }, select: { name: true } })
     await addActivity(tx, {
       type: 'SCRIPT',
       title: '训练脚本已确认',
@@ -612,10 +495,7 @@ export async function confirmScript(
       link: `/scripts/${script.id}`,
       actorId,
     })
-    return tx.trainingScript.findUniqueOrThrow({
-      where: { id },
-      include: { versions: true },
-    })
+    return script
   })
 }
 
@@ -623,19 +503,10 @@ export async function regenerateScript(
   prisma: PrismaClient,
   providers: Providers,
   id: string,
-  overrides: Partial<{
-    theme: string
-    sceneType: string
-    complexity: '简洁' | '适中' | '丰富'
-    stepCount: number
-    duration: number
-    promptStyle: string
-    environmentPrefs: string[]
-    avoidElements: string[]
-  }>,
+  overrides: Partial<ScriptSceneConfig>,
   actorId: string,
 ) {
-  const existing = await findScriptWithVersions(prisma, id)
+  const existing = await requireScript(prisma, id)
   if (existing.status === 'ARCHIVED') {
     throw conflict('训练脚本已归档，无法重新生成')
   }
@@ -647,34 +518,11 @@ export async function regenerateScript(
   const sceneConfig = {
     ...(existing.sceneConfig as Record<string, unknown>),
     ...overrides,
-  } as unknown as {
-    theme: string
-    sceneType: string
-    complexity: '简洁' | '适中' | '丰富'
-    stepCount: number
-    duration: number
-    promptStyle: string
-    environmentPrefs: string[]
-    avoidElements: string[]
-  }
+  } as ScriptSceneConfig
 
-  const snapshot = await loadProfileSnapshot(
-    prisma,
-    existing.learnerId,
-    existing.goalId,
-  )
+  const snapshot = await loadProfileSnapshot(prisma, existing.learnerId, goal.profileId)
   const content = await providers.script.generate({
-    learner: {
-      id: learner.id,
-      name: learner.name,
-      nickname: learner.nickname,
-      ageGroup: learner.ageGroup,
-      traits: learner.traits,
-      interests: learner.interests,
-      communicationStyle: learner.communicationStyle,
-      promptPreference: learner.promptPreference,
-      environmentNotes: learner.environmentNotes,
-    },
+    learner: learnerContext(learner),
     goalTitle: goal.title,
     sceneConfig,
     expectedBehavior: goal.successCriteria,
@@ -687,13 +535,14 @@ export async function regenerateScript(
   // Provider 调用在事务外；事务内先锁行再读版本，并发重新生成串行化
   return prisma.$transaction(async (tx) => {
     await lockScriptRow(tx, id)
-    const current = await findScriptWithVersions(tx, id)
+    const current = await requireScript(tx, id)
     if (current.status === 'ARCHIVED') {
       throw conflict('训练脚本已归档，无法重新生成')
     }
     await appendVersion(tx, current, '重新生成前自动保存', actorId)
     const script = await tx.trainingScript.update({
       where: { id },
+      include: { versions: true },
       data: {
         name: content.name,
         objective: content.objective,
@@ -720,10 +569,7 @@ export async function regenerateScript(
       link: `/scripts/${script.id}`,
       actorId,
     })
-    return tx.trainingScript.findUniqueOrThrow({
-      where: { id },
-      include: { versions: true },
-    })
+    return script
   })
 }
 
@@ -732,55 +578,25 @@ export async function duplicateScript(
   id: string,
   actorId: string,
 ) {
-  const source = await findScriptWithVersions(prisma, id)
+  const source = await requireScript(prisma, id)
   if (source.source !== 'LEGACY') throw conflict('请根据来源重新创建训练脚本')
 
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const code = await nextSequentialCode(prisma.trainingScript, `JB-${new Date().getFullYear()}`)
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const copy = await tx.trainingScript.create({
-          data: {
-            code,
-            learnerId: source.learnerId,
-            goalId: source.goalId,
-            name: `${source.name}（副本）`,
-            objective: source.objective,
-            scenarioSummary: source.scenarioSummary,
-            status: 'DRAFT',
-            version: 1,
-            preparation: source.preparation,
-            environmentElements: source.environmentElements,
-            steps: source.steps as Prisma.InputJsonValue,
-            sceneAdaptation: source.sceneAdaptation,
-            cautions: source.cautions,
-            sceneConfig: source.sceneConfig as Prisma.InputJsonValue,
-            generatedBy: source.generatedBy,
-            isDemo: source.isDemo,
-            createdById: actorId,
-          },
-        })
-        await appendVersion(tx, copy, '从已有脚本复制', actorId)
-        await addActivity(tx, {
-          type: 'SCRIPT',
-          title: '训练脚本已复制',
-          detail: copy.name,
-          link: `/scripts/${copy.id}`,
-          actorId,
-        })
-        return tx.trainingScript.findUniqueOrThrow({
-          where: { id: copy.id },
-          include: { versions: true },
-        })
-      })
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        continue
-      }
-      throw error
-    }
-  }
-  throw conflict('训练脚本编号生成失败，请稍后重试')
+  return saveNewScript(prisma, {
+    learnerId: source.learnerId,
+    goalId: source.goalId,
+    name: `${source.name}（副本）`,
+    objective: source.objective,
+    scenarioSummary: source.scenarioSummary,
+    status: 'DRAFT',
+    preparation: source.preparation,
+    environmentElements: source.environmentElements,
+    steps: source.steps as Prisma.InputJsonValue,
+    sceneAdaptation: source.sceneAdaptation,
+    cautions: source.cautions,
+    sceneConfig: source.sceneConfig as Prisma.InputJsonValue,
+    generatedBy: source.generatedBy,
+    isDemo: source.isDemo,
+  }, { actorId, title: '训练脚本已复制', versionNote: '从已有脚本复制' })
 }
 
 export async function archiveScript(
@@ -788,11 +604,12 @@ export async function archiveScript(
   id: string,
   actorId: string,
 ) {
-  const existing = await findScriptWithVersions(prisma, id)
-  if (existing.status === 'ARCHIVED') return existing
+  const existing = await requireScript(prisma, id)
+  if (existing.status === 'ARCHIVED') return getScript(prisma, id)
   return prisma.$transaction(async (tx) => {
     const script = await tx.trainingScript.update({
       where: { id },
+      include: { versions: true },
       data: { status: 'ARCHIVED', archivedAt: new Date() },
     })
     await addActivity(tx, {
@@ -802,10 +619,7 @@ export async function archiveScript(
       link: `/scripts/${script.id}`,
       actorId,
     })
-    return tx.trainingScript.findUniqueOrThrow({
-      where: { id },
-      include: { versions: true },
-    })
+    return script
   })
 }
 
@@ -821,10 +635,11 @@ export async function deleteScript(prisma: PrismaClient, id: string, actorId: st
 }
 
 export async function listScriptVersions(prisma: PrismaClient, id: string) {
-  await findScriptWithVersions(prisma, id)
+  const script = await prisma.trainingScript.findUnique({ where: { id }, select: { id: true } })
+  if (!script) throw notFound('未找到对应的训练脚本')
   return prisma.scriptVersion.findMany({
     where: { scriptId: id },
-    include: { createdBy: true },
+    include: { createdBy: { select: { displayName: true } } },
     orderBy: { savedAt: 'desc' },
   })
 }

@@ -1,0 +1,157 @@
+/* 神经评估与训练：近红外评估（暖色）与脑机接口训练（专业青绿）模块样式 */
+.neuro-module-page[data-module="fnirs"] {
+  --neuro-accent: var(--color-warning-500);
+  --neuro-accent-soft: var(--color-warning-50);
+  --neuro-accent-ink: var(--color-warning-600);
+  --neuro-hero-wash: color-mix(in srgb, var(--color-starlight-gold) 18%, transparent);
+}
+
+.neuro-module-page[data-module="bci"] {
+  --neuro-accent: var(--color-brand-500);
+  --neuro-accent-soft: var(--color-brand-50);
+  --neuro-accent-ink: var(--color-brand-700);
+  --neuro-hero-wash: color-mix(in srgb, var(--color-chart-accent) 16%, transparent);
+}
+
+.neuro-module-page .studio-hero {
+  background-image:
+    radial-gradient(ellipse at 82% 8%, var(--neuro-hero-wash), transparent 42%),
+    linear-gradient(132deg, var(--studio-hero-fill), color-mix(in srgb, var(--color-warm) 62%, var(--color-brand-100)));
+}
+
+.neuro-module-page .studio-hero__art img {
+  opacity: 0.45;
+}
+
+:root[data-theme="dark"] .neuro-module-page .studio-hero__art img {
+  opacity: 0.34;
+}
+
+.neuro-module-page[data-module="fnirs"] .studio-hero__art img {
+  object-position: right 62%;
+}
+
+@media (width < 48rem) {
+  .neuro-module-page .studio-hero__art img {
+    opacity: 0.18;
+  }
+
+  :root[data-theme="dark"] .neuro-module-page .studio-hero__art img {
+    opacity: 0.15;
+  }
+}
+
+.neuro-hero-select {
+  block-size: 2.5rem;
+  min-inline-size: 9rem;
+  border-radius: 999px;
+  border-color: color-mix(in srgb, var(--color-brand-300) 42%, var(--color-line-strong));
+  background-color: color-mix(in srgb, var(--color-surface) 88%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-surface) 80%, transparent), 0 2px 8px color-mix(in srgb, var(--color-ink-900) 5%, transparent);
+  padding-inline-start: 1rem;
+  padding-inline-end: 2.25rem;
+  backdrop-filter: blur(8px);
+}
+
+.neuro-hero-cta {
+  border-radius: 999px;
+  padding-inline: 1rem;
+}
+
+.neuro-module-page .neuro-stat-strip > div {
+  background-image: linear-gradient(145deg, color-mix(in srgb, var(--neuro-accent-soft) 84%, transparent), transparent 78%);
+  padding: 0.9rem 1.05rem;
+}
+
+.neuro-module-page .neuro-list-toolbar {
+  background-image: linear-gradient(155deg, color-mix(in srgb, var(--neuro-accent-soft) 56%, transparent), transparent 62%);
+}
+
+.neuro-module-page .neuro-icon-plate {
+  color: var(--neuro-accent-ink);
+  background: linear-gradient(145deg, var(--color-surface), color-mix(in srgb, var(--neuro-accent-soft) 88%, var(--color-surface)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuro-accent) 24%, transparent);
+}
+
+.neuro-module-page .neuro-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--neuro-accent-soft) 72%, var(--color-surface));
+  color: var(--color-ink-600);
+  padding: 0.2rem 0.6rem;
+  font-size: var(--text-caption);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.neuro-module-page .neuro-chip > svg {
+  block-size: 0.875rem;
+  inline-size: 0.875rem;
+  color: var(--neuro-accent-ink);
+}
+
+.neuro-record-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.neuro-record-card::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  background: linear-gradient(180deg, var(--neuro-accent), color-mix(in srgb, var(--neuro-accent) 35%, transparent));
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.neuro-record-card:hover,
+.neuro-record-card:focus-within {
+  border-color: color-mix(in srgb, var(--neuro-accent) 38%, var(--color-line-strong));
+}
+
+.neuro-record-card:hover::before,
+.neuro-record-card:focus-within::before {
+  opacity: 1;
+}
+
+.neuro-record-card:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--neuro-accent) 16%, transparent), var(--shadow-card);
+}
+
+.neuro-record-card__link:focus-visible {
+  outline: none;
+}
+
+.neuro-empty-card {
+  background-image:
+    radial-gradient(ellipse at 88% 0%, color-mix(in srgb, var(--neuro-accent-soft) 86%, transparent), transparent 52%),
+    linear-gradient(165deg, var(--color-surface), var(--color-warm));
+}
+
+.neuro-empty-card__icon {
+  color: var(--neuro-accent-ink);
+  background: linear-gradient(145deg, var(--color-surface), color-mix(in srgb, var(--neuro-accent-soft) 90%, var(--color-surface)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuro-accent) 22%, transparent), var(--shadow-card);
+}
+
+.neuro-empty-step-index {
+  color: var(--neuro-accent-ink);
+  background: color-mix(in srgb, var(--neuro-accent-soft) 85%, var(--color-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuro-accent) 20%, transparent);
+}
+
+.neuro-guide-icon {
+  color: var(--neuro-accent-ink);
+  background: color-mix(in srgb, var(--neuro-accent-soft) 86%, var(--color-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neuro-accent) 18%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neuro-record-card::before {
+    transition: none;
+  }
+}

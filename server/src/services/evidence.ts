@@ -30,7 +30,7 @@ import {
   notFound,
   forbidden,
 } from '../utils/errors.js'
-import type { PageParams } from '../utils/pagination.js'
+import { readPage, type PageParams } from '../utils/pagination.js'
 import { createSignedContentUrl, resolveUploadPath } from './uploads.js'
 import { requireLearner, type Db } from './activities.js'
 
@@ -117,16 +117,13 @@ function kindToAnalyzer(kind: string): AnalyzerKind {
 
 export async function listSamples(db: Db, learnerId: string | undefined, page: PageParams) {
   const where = learnerId ? { learnerId } : undefined
-  const [total, items] = await Promise.all([
-    db.observationSample.count({ where }),
-    db.observationSample.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip: (page.page - 1) * page.pageSize,
-      take: page.pageSize,
+  return readPage(
+    page,
+    (range) => db.observationSample.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => db.observationSample.count({ where }),
+  )
 }
 
 export async function getSample(db: Db, id: string) {
@@ -427,16 +424,13 @@ export async function listEvidences(db: Db, query: EvidenceQuery, page: PagePara
   if (query.learnerId) where.learnerId = query.learnerId
   if (query.source) where.source = query.source
   if (query.status) where.status = query.status.toUpperCase()
-  const [total, items] = await Promise.all([
-    db.abilityEvidence.count({ where }),
-    db.abilityEvidence.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip: (page.page - 1) * page.pageSize,
-      take: page.pageSize,
+  return readPage(
+    page,
+    (range) => db.abilityEvidence.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => db.abilityEvidence.count({ where }),
+  )
 }
 
 /** jobId 幂等：同一学员 + 来源 + 维度 + jobId 由数据库唯一键保证不重复 */
@@ -570,16 +564,13 @@ export async function computeFusion(
 
 export async function listFusions(db: Db, learnerId: string, page: PageParams) {
   const where = { learnerId }
-  const [total, items] = await Promise.all([
-    db.assessmentFusion.count({ where }),
-    db.assessmentFusion.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip: (page.page - 1) * page.pageSize,
-      take: page.pageSize,
+  return readPage(
+    page,
+    (range) => db.assessmentFusion.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => db.assessmentFusion.count({ where }),
+  )
 }
 
 /** 写 FusionOverride，并以该融合的全部 override 重算一条新融合 */
@@ -684,14 +675,11 @@ export async function createInteractionEvidence(
 
 export async function listProfileFeedbacks(db: Db, learnerId: string, page: PageParams) {
   const where = { learnerId }
-  const [total, items] = await Promise.all([
-    db.profileFeedback.count({ where }),
-    db.profileFeedback.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip: (page.page - 1) * page.pageSize,
-      take: page.pageSize,
+  return readPage(
+    page,
+    (range) => db.profileFeedback.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => db.profileFeedback.count({ where }),
+  )
 }

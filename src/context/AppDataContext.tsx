@@ -45,6 +45,7 @@ interface AppDataContextValue extends AppDataState {
   applyTask: (task: SceneTask) => void
   removeTask: (id: string) => void
   removeAsset: (id: string) => void
+  removeProfile: (id: string) => void
   removeScript: (id: string) => void
   updateSettings: (patch: Partial<AppSettings>) => void
   resetDemoData: () => Promise<void>
@@ -83,10 +84,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   // refreshTasks 独立序号：任务轮询与手动刷新并发时，同样丢弃过期响应。
   const tasksSeqRef = useRef(0)
   const failedTaskRefreshes = useRef(0)
+  const taskWriteSeq = useRef(0)
 
   const refreshAll = useCallback(
     async (silent = false) => {
       const seq = ++refreshSeqRef.current
+      const writeSeq = taskWriteSeq.current
       if (settings.apiMode === 'live' && authStatus !== 'authenticated') {
         setLoading(authStatus === 'loading')
         setError(null)
@@ -111,7 +114,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         tasksSeqRef.current += 1
         failedTaskRefreshes.current = 0
         setTaskRefreshError(null)
-        setData({ learners, assessments, profiles, goals, scripts, tasks, assets, activities })
+        // 全量请求发出后刚完成的任务写入优先，避免旧快照覆盖提交结果。
+        const written = taskWriteSeq.current !== writeSeq
+        setData((previous) => ({
+          learners, assessments, profiles, goals, scripts, assets,
+          tasks: written ? previous.tasks : tasks,
+          activities: written ? previous.activities : activities,
+        }))
       } catch (cause) {
         if (seq !== refreshSeqRef.current) return
         setError(cause instanceof Error ? cause.message : '数据加载失败，请稍后重试')
@@ -186,14 +195,27 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, [services, settings.apiMode])
 
   const applyTask = useCallback((task: SceneTask) => {
-    tasksSeqRef.current += 1
+    const taskSeq = ++tasksSeqRef.current
+    taskWriteSeq.current += 1
+    const allSeq = refreshSeqRef.current
     failedTaskRefreshes.current = 0
     setTaskRefreshError(null)
-    setData((previous) => ({
-      ...previous,
-      tasks: previous.tasks.map((item) => item.id === task.id ? task : item),
-    }))
-  }, [])
+    setData((previous) => {
+      const index = previous.tasks.findIndex((item) => item.id === task.id)
+      if (index < 0) return { ...previous, tasks: [task, ...previous.tasks] }
+      const tasks = previous.tasks.slice()
+      tasks[index] = task
+      return { ...previous, tasks }
+    })
+
+    // 创建、提交、重试和取消均返回完整任务。动态单独刷新，不阻塞详情页跳转。
+    void services.activities.list().then((activities) => {
+      if (taskSeq !== tasksSeqRef.current || allSeq !== refreshSeqRef.current) return
+      setData((previous) => ({ ...previous, activities }))
+    }).catch(() => {
+      // 任务已保存，保留现有动态，下次轮询或手动刷新时重试。
+    })
+  }, [services])
 
   const removeTask = useCallback((id: string) => {
     refreshSeqRef.current += 1
@@ -212,6 +234,14 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }))
   }, [])
 
+  const removeProfile = useCallback((id: string) => {
+    refreshSeqRef.current += 1
+    setData((previous) => ({
+      ...previous,
+      profiles: previous.profiles.filter((profile) => profile.id !== id),
+    }))
+  }, [])
+
   const removeScript = useCallback((id: string) => {
     refreshSeqRef.current += 1
     tasksSeqRef.current += 1
@@ -225,9 +255,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshAll()
-  }, [refreshAll, authStatus])
+  }, [refreshAll])
 
-  const activeTaskKey = data.tasks.filter(isTaskActive).map((task) => task.id).sort().join(',')
+  const activeTaskKey = useMemo(
+    () => data.tasks.filter(isTaskActive).map((task) => task.id).sort().join(','),
+    [data.tasks],
+  )
 
   useEffect(() => {
     if (!activeTaskKey || (settings.apiMode === 'live' && authStatus !== 'authenticated')) return
@@ -309,6 +342,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       applyTask,
       removeTask,
       removeAsset,
+      removeProfile,
       removeScript,
       updateSettings,
       resetDemoData,
@@ -326,6 +360,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       applyTask,
       removeTask,
       removeAsset,
+      removeProfile,
       removeScript,
       updateSettings,
       resetDemoData,

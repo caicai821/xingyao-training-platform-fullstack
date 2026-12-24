@@ -1,6 +1,7 @@
 import { readCurrentFusion, type FuseResult } from '../services/fusion.js'
 import { evidenceSourceWeight, jointSourceContribution, type FusionDimensionKey } from '../config/fusionConfig.js'
-import type { Prisma } from '@prisma/client'
+import type { TaskWithAsset } from '../services/tasks.js'
+import type { Prisma, SceneAsset } from '@prisma/client'
 
 type ScriptStep = {
   id: string
@@ -129,7 +130,8 @@ export function serializeGoal(goal: Prisma.TrainingGoalGetPayload<object>) {
   }
 }
 
-type ScriptWithOptionalVersions = Prisma.TrainingScriptGetPayload<object> & {
+type ScriptWithOptionalVersions = Omit<Prisma.TrainingScriptGetPayload<object>, 'scenePrompt' | 'sourceDetails'> & {
+  sourceDetails?: Prisma.JsonValue
   versions?: Prisma.ScriptVersionGetPayload<object>[]
 }
 
@@ -182,7 +184,7 @@ interface StoredImageReference {
 }
 
 export function serializeTask(
-  task: Prisma.SceneTaskGetPayload<{ include: { asset: true } }>,
+  task: TaskWithAsset,
   options: SerializerOptions,
 ) {
   const images = (task.imageReferences as unknown as StoredImageReference[] | null) ?? []
@@ -238,7 +240,7 @@ export function serializeTask(
 }
 
 export function serializeAsset(
-  asset: Prisma.SceneAssetGetPayload<{ include: { previewFile: true } }>,
+  asset: Omit<SceneAsset, 'libraryDraft' | 'libraryMetadata'>,
   options: SerializerOptions,
 ) {
   return {
@@ -255,8 +257,8 @@ export function serializeAsset(
     updatedAt: asset.updatedAt.toISOString(),
     tags: asset.tags,
     previewSeed: asset.previewSeed,
-    previewUrl: asset.previewFile
-      ? contentUrl(options, asset.previewFile.id)
+    previewUrl: asset.previewFileId
+      ? contentUrl(options, asset.previewFileId)
       : (asset.previewUrl ?? undefined),
     sceneFileUrl: asset.sceneFileUrl ?? undefined,
     sceneUrl: asset.sceneUrl ?? undefined,
@@ -269,7 +271,7 @@ export function serializeAsset(
 }
 
 export function serializeActivity(
-  activity: Prisma.ActivityGetPayload<{ include: { actor: true } }>,
+  activity: Prisma.ActivityGetPayload<{ include: { actor: { select: { displayName: true } } } }>,
 ) {
   return {
     id: activity.id,

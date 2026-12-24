@@ -1,10 +1,9 @@
 import { readCurrentFusion } from './fusion.js'
 import { questionnaireRating } from '../config/profileBasis.js'
-import { Prisma, type PrismaClient } from '@prisma/client'
+import type { PrismaClient } from '@prisma/client'
 import {
   DIMENSION_SOURCE_WEIGHTS,
   FUSION_DIMENSION_LABELS,
-  type FusionDimensionKey,
 } from '../config/fusionConfig.js'
 import type { QuestionnaireResultCreateInput } from '../schemas/index.js'
 import { badRequest } from '../utils/errors.js'
@@ -68,37 +67,23 @@ export async function applyQuestionnaireResult(
       data: { status: 'SUPERSEDED' },
     })
 
-    const rows = []
-    for (const dimension of dimensions) {
-      const key = dimension.key as FusionDimensionKey
-      const label = FUSION_DIMENSION_LABELS[key] ?? key
-      const data = {
-        score: dimension.rating,
+    const rows = await tx.abilityEvidence.createManyAndReturn({
+      data: dimensions.map(({ key, rating, percent }) => ({
+        learnerId,
+        source: 'questionnaire',
+        dimensionKey: key,
+        score: rating,
         confidence,
-        features: {
-          resultId: input.resultId,
-          mode: input.mode,
-          totalPercent: input.totalPercent,
-          percent: dimension.percent,
-        } as Prisma.InputJsonValue,
-        summary: `${modeLabel} · ${label}关注指数 ${dimension.percent}/100，对应参考分 ${dimension.rating}/5。`,
+        features: { resultId: input.resultId, mode: input.mode, totalPercent: input.totalPercent, percent },
+        summary: `${modeLabel} · ${FUSION_DIMENSION_LABELS[key] ?? key}关注指数 ${percent}/100，对应参考分 ${rating}/5。`,
         generatedBy: 'api',
         jobId,
-        status: 'ACTIVE',
         createdAt,
-      }
-      rows.push(
-        await tx.abilityEvidence.create({
-          data: {
-            learnerId,
-            source: 'questionnaire',
-            dimensionKey: dimension.key,
-            ...data,
-          },
-        }),
-      )
-    }
-    return rows
+      })),
+    })
+    // 批量插入没有返回顺序保证，接口沿用问卷维度顺序。
+    const byKey = new Map(rows.map((row) => [row.dimensionKey, row]))
+    return dimensions.map(({ key }) => byKey.get(key)!)
   })
 
   try {
@@ -106,10 +91,12 @@ export async function applyQuestionnaireResult(
       await lockLearnerProfile(tx, learnerId)
       const latestProfile = await tx.abilityProfile.findFirst({
         where: { learnerId },
+        select: { id: true, fusionSnapshot: true },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       })
       const activeRows = await tx.abilityEvidence.findMany({
         where: { id: { in: evidences.map((row) => row.id) }, status: 'ACTIVE' },
+        select: { id: true },
       })
       const snapshot = readCurrentFusion(latestProfile?.fusionSnapshot)
       const appliedIds = new Set(snapshot?.dimensions.flatMap((dimension) => dimension.evidenceRefs) ?? [])

@@ -21,3 +21,26 @@ export interface ModelConnectionTest {
   ok: boolean
   message: string
 }
+
+export type DirectModelQuickConnectStatus =
+  | 'online'
+  | 'offline'
+  | 'unauthorized'
+  | 'unverified'
+  | 'starting'
+  | 'unconfigured'
+  | 'invalid'
+  | 'external'
+
+export interface DirectModelQuickConnectResult {
+  ok: boolean
+  status: DirectModelQuickConnectStatus
+  message: string
+  /** 本次请求是否新建了 SSH 隧道 */
+  started: boolean
+  /** 本次请求是否启动了 GPU 服务器上的 Qwen 服务 */
+  serviceStarted: boolean
+  checkedAt: string
+  /** 连通后保存并生效的直连配置 */
+  config?: ModelSettings
+}

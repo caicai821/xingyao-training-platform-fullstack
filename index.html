@@ -9,7 +9,13 @@
       try {
         var storedTheme =
           localStorage.getItem('xingyao.theme') || localStorage.getItem('xingyao.sidebar.theme');
+        var storedPalette = localStorage.getItem('xingyao.palette');
+        var palette = ['jade', 'blue', 'violet', 'amber'].includes(storedPalette)
+          ? storedPalette
+          : 'jade';
         document.documentElement.dataset.theme = storedTheme === 'dark' ? 'dark' : 'light';
+        document.documentElement.dataset.palette = palette;
+        document.documentElement.classList.toggle('dark', storedTheme === 'dark');
         document.documentElement.style.backgroundColor =
           storedTheme === 'dark' ? '#0b1219' : '#f5f3ee';
         var themeColor = document.querySelector('meta[name="theme-color"]');

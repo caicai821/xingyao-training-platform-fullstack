@@ -5,7 +5,6 @@ import {
   Alert,
   Badge,
   Button,
-  EmptyState,
   ProgressBar,
   Spinner,
 } from '@/components/ui'
@@ -16,6 +15,7 @@ import {
   type PsychTestResult,
 } from '@/lib/psychTest'
 import type { QuestionnaireSyncResult } from '@/services/contracts'
+import { AnalysisEmptyState } from './AnalysisEmptyState'
 import { formatDateTime } from '@/lib/utils'
 
 export function QuestionnaireResultPanel({
@@ -37,8 +37,8 @@ export function QuestionnaireResultPanel({
 
   if (results.length === 0) {
     return (
-      <EmptyState
-        compact
+      <AnalysisEmptyState
+        kind="questionnaire"
         icon={<ClipboardCheck />}
         title="暂无测试题参考评分"
         description={

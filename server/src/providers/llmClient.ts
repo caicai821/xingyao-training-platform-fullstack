@@ -17,6 +17,7 @@ export interface LlmChatConfig {
   apiKey: string
   model: string
   thinking: LlmThinking
+  chatTemplateKwargs?: Record<string, unknown>
   timeoutMs: number
 }
 
@@ -79,6 +80,15 @@ async function readErrorMessage(response: Response): Promise<string> {
   return detail
 }
 
+function networkErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {
+    return (error as { code: string }).code
+  }
+  if ('cause' in error) return networkErrorCode((error as { cause?: unknown }).cause)
+  return undefined
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -93,9 +103,14 @@ async function fetchWithTimeout(
     if (error instanceof Error && error.name === 'AbortError') {
       throw new Error(`${serviceName}请求超时（${Math.round(timeoutMs / 1000)}s），请稍后重试`)
     }
-    throw new Error(
-      `无法连接${serviceName}：${error instanceof Error ? error.message : '网络请求失败'}`,
-    )
+    const message = error instanceof Error ? error.message : '网络请求失败'
+    const code = networkErrorCode(error)
+    const detail = code
+      ? code === 'ECONNREFUSED'
+        ? `${message}（${code}：目标服务未启动或 SSH 隧道未建立）`
+        : `${message}（${code}）`
+      : message
+    throw new Error(`无法连接${serviceName}：${detail}`)
   } finally {
     clearTimeout(timer)
   }
@@ -127,18 +142,47 @@ interface ChatCompletionResponse {
   message?: string
 }
 
-export async function probeLlmConnection(config: Pick<LlmChatConfig, 'baseUrl' | 'apiKey' | 'model'>) {
+function buildChatRequestBody(
+  config: Pick<LlmChatConfig, 'model' | 'thinking' | 'chatTemplateKwargs'>,
+  messages: ChatMessage[],
+  options: { maxTokens: number; temperature?: number },
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: config.model,
+    messages,
+    stream: false,
+    max_tokens: options.maxTokens,
+    response_format: { type: 'json_object' },
+  }
+  if (options.temperature !== undefined) body.temperature = options.temperature
+  // DeepSeek 默认开启思考模式，会显著增加结构化评分延迟；auto 时不传该字段
+  if (config.thinking !== 'auto') {
+    body.thinking = { type: config.thinking }
+  }
+  // 自部署 Qwen 等模型通过 chat_template_kwargs 控制思考；外接 DeepSeek 等留空时不发送
+  if (config.chatTemplateKwargs && Object.keys(config.chatTemplateKwargs).length > 0) {
+    body.chat_template_kwargs = config.chatTemplateKwargs
+  }
+  return body
+}
+
+export async function probeLlmConnection(
+  config: Pick<LlmChatConfig, 'baseUrl' | 'apiKey' | 'model'> &
+    Partial<Pick<LlmChatConfig, 'thinking' | 'chatTemplateKwargs'>>,
+) {
   try {
     const response = await fetch(buildChatCompletionsUrl(config.baseUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
-      body: JSON.stringify({
-        model: config.model,
-        messages: [{ role: 'user', content: '请只返回 JSON 对象 {"ok":true}。' }],
-        stream: false,
-        max_tokens: 512,
-        response_format: { type: 'json_object' },
-      }),
+      body: JSON.stringify(buildChatRequestBody(
+        {
+          model: config.model,
+          thinking: config.thinking ?? 'auto',
+          chatTemplateKwargs: config.chatTemplateKwargs,
+        },
+        [{ role: 'user', content: '请只返回 JSON 对象 {"ok":true}。' }],
+        { maxTokens: 512 },
+      )),
       redirect: 'error',
       signal: AbortSignal.timeout(20_000),
     })
@@ -169,18 +213,8 @@ async function requestChat(
   messages: ChatMessage[],
 ): Promise<{ content: string; latencyMs: number; requestId?: string }> {
   const url = buildChatCompletionsUrl(config.baseUrl)
-  const body: Record<string, unknown> = {
-    model: config.model,
-    messages,
-    stream: false,
-    max_tokens: 5000,
-    temperature: 0.2,
-    response_format: { type: 'json_object' },
-  }
-  // DeepSeek 默认开启思考模式，会显著增加结构化评分延迟；auto 时不传该字段
-  if (config.thinking !== 'auto') {
-    body.thinking = { type: config.thinking }
-  }
+  // 8192 给思考模式（Qwen reasoning）留出余量，避免修复重试时推理耗尽 max_tokens 返回空内容。
+  const body = buildChatRequestBody(config, messages, { maxTokens: 8192, temperature: 0.2 })
 
   const startedAt = Date.now()
   let response = await fetchWithTimeout(

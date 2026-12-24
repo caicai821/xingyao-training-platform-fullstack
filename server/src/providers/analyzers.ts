@@ -33,7 +33,7 @@ class MockAnalyzer implements AnalyzerProvider {
       analyzerVersion: SAMPLE_SCORING_VERSION,
       status: 'failed',
       dimensions: [],
-      error: { code: 'PROVIDER_NOT_CONFIGURED', message: '请配置外接分析模型后重新分析样本。' },
+      error: { code: 'PROVIDER_NOT_CONFIGURED', message: '请先配置分析模型（自部署 Qwen 或外接 API）后重新分析样本。' },
       warnings: [],
       isDemo: true,
       mode: 'mock',

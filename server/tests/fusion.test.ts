@@ -1,3 +1,4 @@
+import { ABILITY_DIMENSIONS, FUSION_DIMENSIONS, SCENE_ELEMENT_VOCAB as frontVocabulary } from '../../src/lib/constants'
 import { isCurrentProfileEvidence } from '../src/config/profileBasis.js'
 import { describeProfileScoreChanges } from '../src/config/sampleEvidenceText.js'
 import { readFileSync } from 'node:fs'
@@ -247,7 +248,7 @@ describe('fuseScores（确定性融合评分）', () => {
     }
     const result = fuseScores(legacyManual, [], { now })
     const legacyScores = result.dimensions
-      .filter((item) => LEGACY_DIMENSION_KEYS.includes(item.key))
+      .filter((item) => LEGACY_DIMENSION_KEYS.some((key) => key === item.key))
       .map((item) => item.score)
 
     expect(LEGACY_DIMENSION_KEYS).toHaveLength(8)
@@ -267,7 +268,7 @@ describe('fuseScores（确定性融合评分）', () => {
     )
     expect(result.overallScore).toBe(result.legacyOverallScore)
     // 新增 4 维缺证据时标记 insufficient，但不进入旧 8 维口径
-    const extra = result.dimensions.filter((item) => !LEGACY_DIMENSION_KEYS.includes(item.key))
+    const extra = result.dimensions.filter((item) => !LEGACY_DIMENSION_KEYS.some((key) => key === item.key))
     expect(extra).toHaveLength(4)
     expect(extra.every((item) => item.insufficient)).toBe(true)
   })
@@ -283,7 +284,6 @@ describe('3D 场景注入词与 HunyuanWorld 适配器词表对齐', () => {
     path.join(root, 'integrations/hunyuanworld-adapter/backends.py'),
     'utf8',
   )
-  const frontConstants = readFileSync(path.join(root, 'src/lib/constants.ts'), 'utf8')
 
   function pythonKeys(dictName: string): Set<string> {
     const match = adapter.match(new RegExp(`${dictName} = \\{([\\s\\S]*?)\\n\\}`))
@@ -310,14 +310,9 @@ describe('3D 场景注入词与 HunyuanWorld 适配器词表对齐', () => {
     }
   })
 
-  it('前端 constants.ts 与后端 fusionConfig.ts 词表一致', () => {
-    for (const [kind, words] of Object.entries(SCENE_ELEMENT_VOCAB)) {
-      const match = frontConstants.match(
-        new RegExp(`${kind}: \\[([^\\]]*)\\]`),
-      )
-      expect(match, `前端缺少 ${kind} 词表`).toBeTruthy()
-      const front = [...(match?.[1] ?? '').matchAll(/'([^']+)'/g)].map((item) => item[1])
-      expect(front).toEqual([...words])
-    }
+  it('前后端共用场景词表，评估和融合维度顺序一致', () => {
+    expect(frontVocabulary).toBe(SCENE_ELEMENT_VOCAB)
+    expect(ABILITY_DIMENSIONS.map(({ key }) => key)).toEqual(LEGACY_DIMENSION_KEYS)
+    expect(FUSION_DIMENSIONS.map(({ key }) => key)).toEqual(FUSION_DIMENSION_KEYS)
   })
 })

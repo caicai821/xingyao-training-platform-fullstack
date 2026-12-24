@@ -209,10 +209,6 @@ export function questionsForMode(mode: PsychTestMode): PsychQuestion[] {
   return mode === 'quick' ? PSYCH_QUESTIONS.filter((question) => question.short) : PSYCH_QUESTIONS
 }
 
-export function domainMeta(key: AbilityDimensionKey) {
-  return ABILITY_DIMENSIONS.find((dimension) => dimension.key === key)!
-}
-
 export function optionScore(question: PsychQuestion, optionIndex: number): number {
   const base = PSYCH_OPTIONS[optionIndex]?.score ?? 0
   return question.reverse ? PSYCH_MAX_OPTION_SCORE - base : base

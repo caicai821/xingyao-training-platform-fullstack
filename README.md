@@ -1,3 +1,14 @@
+# 星耀童行训练平台（网页版）
+
+本目录 `Desktop/XingyaoTongxing` 是**网页版**工程，同时保存网页版与桌面版共用的前端（`src/`）和后端（`server/`）源码。
+
+- 网页版日常启动：双击 `启动项目.bat`，停止用 `停止项目.bat`。
+- 桌面版工程已拆分到同级目录 `../xingyao桌面版`：
+  - `../xingyao桌面版/app/`：可直接运行的桌面程序；
+  - `../xingyao桌面版/desktop-src/`：Electron 外壳源码与打包脚本，构建时读取本目录源码；
+  - `../xingyao桌面版/gateway/`：桌面版配套的 AI 网关。
+- 常用命令：`npm run dev`（前端开发，5173）、`npm run typecheck`、`npm run build`；后端在 `server/` 下运行 `npm run dev`、`npm run typecheck`、`npm run test`。
+- 旧版备份、旧交付包、UI 截图/工具已归入 `_归档/`；科研参考资料在 `docs/reference/`。
 
 ---
 
@@ -78,24 +89,28 @@ npm test
 | `DATABASE_URL` | 必填 | PostgreSQL 连接串 |
 | `CORS_ORIGINS` | `http://localhost:5173,...` | 允许的前端来源 |
 | `PUBLIC_BASE_URL` | `http://localhost:4000` | 生成上传文件访问地址 |
-| `HANDWRITING_PROVIDER` / `SPEECH_PROVIDER` / `MOTION_PROVIDER` | `mock` | `mock` / `http`（自定义识别服务，旧值 `real` 兼容）/ `llm`（直连大模型） |
-| `LLM_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容大模型地址，不含 `/chat/completions` |
+| `HANDWRITING_PROVIDER` / `SPEECH_PROVIDER` / `MOTION_PROVIDER` | `mock` | `mock` / `http`（自定义识别服务，旧值 `real` 兼容）/ `llm`（直连大模型；默认回退到自部署 Qwen） |
+| `LLM_BASE_URL` | `http://127.0.0.1:18080/v1` | OpenAI 兼容大模型地址，不含 `/chat/completions`；默认指向自部署 Qwen（经 SSH 隧道），外接 DeepSeek 可改为 `https://api.deepseek.com` |
 | `LLM_API_KEY` | 空 | 大模型 API Key，仅后端读取，不会返回前端 |
-| `LLM_MODEL` | `deepseek-flash` | 视觉与文本评分使用的模型 |
-| `ASR_BASE_URL` / `ASR_API_KEY` | 复用 `LLM_*` | 语音转写服务；DeepSeek 默认 `/v1/tools/asr` |
-| `ASR_PATH` / `ASR_MODEL` | `/v1/tools/asr` / 空 | 切换到其他 OpenAI 兼容转写服务时覆盖 |
+| `LLM_MODEL` | `qwen4-35b-a3b` | 视觉与文本评分使用的模型；外接 DeepSeek 时改为 `deepseek-flash` |
+| `LLM_THINKING` | `disabled` | `disabled` / `enabled` / `auto`；Qwen 等非 DeepSeek 服务用 `auto`，不发送 `thinking` 字段 |
+| `LLM_CHAT_TEMPLATE_KWARGS` | 空 | 可选 JSON 对象；自部署 Qwen 用 `{"enable_thinking":true,"reasoning_effort":"low"}` 保持评分字段完整，外接 DeepSeek 留空 |
+| `ASR_BASE_URL` / `ASR_API_KEY` | 复用 `LLM_*` | 语音转写服务；默认保留外接 DeepSeek ASR（`https://api.deepseek.com`），自部署 Qwen 不含语音转写 |
+| `ASR_PATH` / `ASR_MODEL` | `/v1/tools/asr` / 空 | DeepSeek ASR 路径；切换到其他 OpenAI 兼容转写服务时覆盖为 `/v1/audio/transcriptions` 等 |
 | `ANALYZER_TIMEOUT_MS` | `180000` | 单次样本分析超时（视觉/视频抽帧通常远长于 30s） |
 | `FFMPEG_PATH` | 空 | 留空使用 `@ffmpeg-installer/ffmpeg` 内置二进制 |
 
-### 10.3 多模态样本真实识别（DeepSeek）
+### 10.3 多模态样本真实识别（自部署 Qwen，保留外接 API 选项）
 
-1. 在 `server` 目录执行 `npm install`（会安装内置 ffmpeg）。
-2. 编辑 `server/.env`：填写 `LLM_API_KEY`，并把
-   `HANDWRITING_PROVIDER` / `SPEECH_PROVIDER` / `MOTION_PROVIDER` 改为 `llm`。
-3. 启动后端后用 `GET /api/v1/health` 确认对应 Analyzer 的
-   `mode=llm`、`configured=true`、`speech.asrConfigured=true`。
-4. 手写图片直接送 `deepseek-flash` 视觉；语音经 ffmpeg 转 16k WAV 后走 ASR
-   再评分；视频经服务端抽 8 帧后走多图视觉。分析结果会写入能力证据并自动刷新画像，标注为“大模型生成，仅供教学参考”。
+如需一键建立 SSH 隧道，在本机 `server/.env` 中填写 `SCENE_TUNNEL_HOST`、端口、用户及密钥路径。场景、Qwen 与语音转写共用这组连接设置。主机留空时只检测已有服务。
+
+1. 先在部署 Qwen 的服务器上确认服务运行（`qwen4-local.service`），并在本机建立 SSH 隧道，使 `http://127.0.0.1:18080/v1` 可访问。可运行 Qwen 部署目录中的 `打开千问.cmd`，或执行 `Qwen4.ps1 -Action connect`；也可以由管理员在「系统设置 → 能力画像分析服务」点击「一键直连」，后端会按需启动远端 Qwen 服务、建立本机 SSH 隧道并验证密钥。隧道未启动时后端无法调用自部署模型。
+2. 在 `server` 目录执行 `npm install`（会安装内置 ffmpeg）。
+3. 编辑 `server/.env`：`LLM_BASE_URL=http://127.0.0.1:18080/v1`、`LLM_MODEL=qwen4-35b-a3b`、`LLM_API_KEY` 填自部署 Qwen 的密钥（来自服务器 `/home/linux/qwen4-35b-local/config/api.key`，可通过 `Qwen4.ps1 -Action key` 复制），并设置 `LLM_THINKING=auto`、`LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking":true,"reasoning_effort":"low"}`；把 `HANDWRITING_PROVIDER` / `SPEECH_PROVIDER` / `MOTION_PROVIDER` 设为 `llm`。
+4. 语音样本仍需语音转写：`ASR_BASE_URL=https://api.deepseek.com`、`ASR_API_KEY` 填原 DeepSeek 密钥、`ASR_PATH=/v1/tools/asr`。这样转写继续走外接 API，评分走自部署 Qwen。
+5. 启动后端后用 `GET /api/v1/health` 确认对应 Analyzer 的 `mode=llm`、`configured=true`、`speech.asrConfigured=true`。
+6. 手写图片直接送 `qwen4-35b-a3b` 视觉；语音经 ffmpeg 转 16k WAV 后走 ASR 再评分；视频经服务端抽 8 帧后走多图视觉。分析结果会写入能力证据并自动刷新画像，标注为“大模型生成，仅供教学参考”。
+7. **保留外接 API 选项**：管理员可在「系统设置 → 能力画像分析服务 → 模型 API 直连」填写外接 DeepSeek 等地址与密钥并启用，停用直连即恢复后端默认的 Qwen；也可以在 `server/.env` 中按模态设置 `HANDWRITING_PROVIDER_URL/TOKEN/MODEL` 等覆盖项，只让样本识别走外接 API，而画像综合和脚本生成继续使用 Qwen。
 
 ## 上架已有场景
 

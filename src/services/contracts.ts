@@ -19,6 +19,12 @@ import type {
   LearnerInput,
   MediaUploadResult,
   MultimodalAssetKind,
+  NeuroFindingDefinition,
+  NeuroModality,
+  NeuroRecord,
+  NeuroRecordInput,
+  NeuroRecordUpdateInput,
+  NeuroReportFile,
   ObservationKind,
   ObservationSample,
   ObservationScore,
@@ -46,10 +52,28 @@ import type {
 } from '@/types/sceneLibrary'
 
 export interface LearnerService {
+  archive(id: string): Promise<Learner>
   list(): Promise<Learner[]>
   get(id: string): Promise<Learner | null>
   create(input: LearnerInput): Promise<Learner>
   update(id: string, input: Partial<LearnerInput>): Promise<Learner>
+}
+
+export interface WorkspaceTodoService {
+  list(): Promise<WorkspaceTodo[]>
+}
+
+export type WorkspaceTodo =
+  | { kind: 'profile'; id: string; title: string; status: 'unconfirmed' }
+  | { kind: 'script'; id: string; title: string; status: 'generated' }
+  | { kind: 'task'; id: string; title: string; status: 'pending' | 'queued' | 'generating' }
+
+export interface SceneProviderStatus {
+  status: 'mock' | 'unconfigured' | 'configured' | 'unverified' | 'unauthorized' | 'online' | 'offline'
+  capabilities?: {
+    verbatimText?: boolean
+    originalPanorama?: boolean
+  }
 }
 
 export interface AssessmentService {
@@ -112,6 +136,7 @@ export type SceneConfigInput = {
 }
 
 export interface SceneTaskService {
+  providerStatus(probe?: boolean): Promise<SceneProviderStatus>
   list(): Promise<SceneTask[]>
   listByIds(ids: readonly string[]): Promise<SceneTask[]>
   get(id: string): Promise<SceneTask | null>
@@ -265,7 +290,28 @@ export interface EvidenceService {
   saveOverride(input: OverrideInput): Promise<FusionOverride>
 }
 
+/**
+ * 神经功能评估与训练方案（近红外 / 脑机接口）。
+ * 一期只归档、展示机构报告并沉淀标准化发现项，不参与十二维评分。
+ */
+export interface NeuroService {
+  listAll(modality?: NeuroModality): Promise<NeuroRecord[]>
+  listByLearner(learnerId: string, modality?: NeuroModality): Promise<NeuroRecord[]>
+  get(id: string): Promise<NeuroRecord | null>
+  listFindingDefinitions(): Promise<NeuroFindingDefinition[]>
+  uploadReport(
+    file: File,
+    guardianConsent: boolean,
+    onProgress?: (progress: number) => void,
+  ): Promise<NeuroReportFile>
+  createDraft(learnerId: string, input: NeuroRecordInput): Promise<NeuroRecord>
+  update(id: string, input: NeuroRecordUpdateInput): Promise<NeuroRecord>
+  activate(id: string): Promise<NeuroRecord>
+  voidRecord(id: string, reason?: string): Promise<NeuroRecord>
+}
+
 export interface TrainingServices {
+  todos: WorkspaceTodoService
   learners: LearnerService
   assessments: AssessmentService
   profiles: AbilityProfileService
@@ -276,6 +322,7 @@ export interface TrainingServices {
   activities: ActivityService
   uploads: UploadService
   evidence: EvidenceService
+  neuro: NeuroService
   settings: {
     get(): AppSettings
     save(patch: Partial<AppSettings>): AppSettings

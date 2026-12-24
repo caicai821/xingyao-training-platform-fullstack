@@ -2,12 +2,13 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import type { AppConfig, AnalyzerProviderConfig } from '../config/env.js'
+import { DEFAULT_LLM_MODEL, type AppConfig, type AnalyzerProviderConfig } from '../config/env.js'
 import { createModelProviders, type Providers } from '../providers/index.js'
 import { probeLlmConnection } from '../providers/llmClient.js'
 import { resolveProfileTextModel } from '../providers/monthlyDimensions.js'
 import { modelConnectionSchema, type ModelSaveInput, type ModelTestInput } from '../schemas/modelSettings.js'
 import { badRequest } from '../utils/errors.js'
+import { quickConnectQwenModel, type ModelQuickConnectResult } from './modelTunnel.js'
 
 const DEFAULT_ASR_PATH = '/audio/transcriptions'
 const ASR_PATH_PATTERN = /^\/(?![/\\])[^\s?#\\]+$/
@@ -80,6 +81,17 @@ function modelServiceUrl(value: string) {
   return url.username || url.password || url.search || url.hash ? undefined : url
 }
 
+function normalizedModelServiceUrl(value: string | undefined) {
+  const url = value ? modelServiceUrl(value) : undefined
+  if (!url) return undefined
+  return `${url.origin}${url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '')}`
+}
+
+function sameModelService(left: string | undefined, right: string | undefined) {
+  const normalized = normalizedModelServiceUrl(left)
+  return Boolean(normalized) && normalized === normalizedModelServiceUrl(right)
+}
+
 function resolveConnection(input: ModelTestInput, current: ModelTestInput): ModelTestInput {
   const url = modelServiceUrl(input.baseUrl)
   if (!url) {
@@ -112,6 +124,13 @@ function environmentConnection(config: AppConfig): ModelTestInput {
 }
 
 function applyDirectModel(base: ModelRuntime, connection: ModelTestInput): ModelRuntime {
+  // 同一服务地址保留环境里的 Qwen 思考开关；切换为外接 API 时不再发送 Qwen 专属参数。
+  const sameAsEnvironment = sameModelService(connection.baseUrl, base.config.sharedLlmProvider.url)
+  const keepTemplateKwargs = sameAsEnvironment
+  // 默认 Qwen 不含语音转写，环境里另配了外接 ASR（如 DeepSeek）时保留，避免保存直连把 ASR 指向 Qwen。
+  const preserveEnvironmentAsr = sameAsEnvironment &&
+    Boolean(base.config.speechAsr.url) &&
+    !sameModelService(base.config.speechAsr.url, connection.baseUrl)
   const shared: AnalyzerProviderConfig = {
     ...base.config.sharedLlmProvider,
     mode: 'llm',
@@ -119,6 +138,9 @@ function applyDirectModel(base: ModelRuntime, connection: ModelTestInput): Model
     token: connection.apiKey || undefined,
     model: connection.model,
     thinking: 'auto',
+    chatTemplateKwargs: keepTemplateKwargs
+      ? base.config.sharedLlmProvider.chatTemplateKwargs
+      : undefined,
   }
   const config: AppConfig = {
     ...base.config,
@@ -127,13 +149,15 @@ function applyDirectModel(base: ModelRuntime, connection: ModelTestInput): Model
     speechProvider: shared,
     motionProvider: shared,
     interactionProvider: base.config.interactionProvider.mode === 'llm' ? shared : base.config.interactionProvider,
-    speechAsr: {
-      ...base.config.speechAsr,
-      url: shared.url,
-      token: shared.token,
-      path: connection.asrPath,
-      model: connection.asrModel || undefined,
-    },
+    speechAsr: preserveEnvironmentAsr
+      ? base.config.speechAsr
+      : {
+          ...base.config.speechAsr,
+          url: shared.url,
+          token: shared.token,
+          path: connection.asrPath,
+          model: connection.asrModel || undefined,
+        },
   }
   return { config, providers: { ...base.providers, ...createModelProviders(config) } }
 }
@@ -174,7 +198,15 @@ export class ModelSettings {
   }
 
   test(input: ModelTestInput) {
-    return probeLlmConnection(resolveConnection(input, this.connection))
+    const connection = resolveConnection(input, this.connection)
+    const keepTemplateKwargs = sameModelService(connection.baseUrl, this.base.config.sharedLlmProvider.url)
+    return probeLlmConnection({
+      ...connection,
+      thinking: keepTemplateKwargs ? this.base.config.sharedLlmProvider.thinking : 'auto',
+      chatTemplateKwargs: keepTemplateKwargs
+        ? this.base.config.sharedLlmProvider.chatTemplateKwargs
+        : undefined,
+    })
   }
 
   save(input: ModelSaveInput) {
@@ -196,6 +228,42 @@ export class ModelSettings {
     this.connection = connection
     this.active = active
     return this.getPublicConfig()
+  }
+
+  /**
+   * 一键直连自部署 Qwen：启动远端服务（如未运行）、建立 SSH 隧道并验证模型，
+   * 成功后把 Qwen 保存为当前生效的直连配置（此前的外接 API 设置会被替换）。
+   */
+  async quickConnect(): Promise<ModelQuickConnectResult & { config?: ReturnType<ModelSettings['getPublicConfig']> }> {
+    const provider = this.base.config.sharedLlmProvider
+    const targetUrl = provider.url?.trim() ?? ''
+    const targetKey =
+      provider.token?.trim() ||
+      (sameModelService(targetUrl, this.connection.baseUrl) ? this.connection.apiKey : '')
+    const result = await quickConnectQwenModel({
+      sharedLlmProvider: { ...provider, token: targetKey || undefined },
+      qwenTunnel: this.base.config.qwenTunnel,
+      qwenServiceDir: this.base.config.qwenServiceDir,
+    })
+    if (!result.ok) return result
+    try {
+      const config = this.save({
+        enabled: true,
+        baseUrl: targetUrl,
+        model: provider.model?.trim() || DEFAULT_LLM_MODEL,
+        apiKey: targetKey,
+        asrPath: this.connection.asrPath || DEFAULT_ASR_PATH,
+        asrModel: this.connection.asrModel,
+      })
+      return { ...result, config }
+    } catch (error) {
+      return {
+        ...result,
+        ok: false,
+        status: 'unverified',
+        message: `Qwen 已连通，但保存直连配置失败：${error instanceof Error ? error.message : '未知错误'}`,
+      }
+    }
   }
 
   private persist(settings: StoredSettings) {

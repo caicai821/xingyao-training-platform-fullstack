@@ -14,6 +14,8 @@ import {
  * 前后端共用的确定性多源证据融合。
  */
 
+const legacyKeys = new Set<FusionDimensionKey>(LEGACY_DIMENSION_KEYS)
+
 export interface FusionInputRow {
   source: EvidenceSource
   score: number
@@ -186,7 +188,7 @@ export function fuseScores(
   })
 
   const observed = dimensions.filter((item): item is FusionDimensionScore & { score: number } => item.score !== null)
-  const legacy = observed.filter((item) => LEGACY_DIMENSION_KEYS.includes(item.key))
+  const legacy = observed.filter((item) => legacyKeys.has(item.key))
   const overallScore = observed.length
     ? round1(observed.reduce((sum, item) => sum + item.score, 0) / observed.length)
     : null

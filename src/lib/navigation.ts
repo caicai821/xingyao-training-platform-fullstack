@@ -1,12 +1,16 @@
 import {
+  Activity,
   Box,
+  BrainCircuit,
   ClipboardList,
   FileText,
   FolderOpen,
+  Grid3x3,
   Image as ImageIcon,
   LayoutDashboard,
   LayoutGrid,
   ListChecks,
+  Radar,
   ScanLine,
   Settings,
   Sparkles,
@@ -54,6 +58,16 @@ export const NAV_SECTIONS: NavSection[] = [
           { id: 'profile-analysis', label: '分析详情', to: '/profiles/analysis', icon: ScanLine },
         ],
       },
+      {
+        id: 'neuro',
+        label: '神经评估与训练',
+        to: '/neuro',
+        icon: BrainCircuit,
+        children: [
+          { id: 'neuro-fnirs', label: '近红外神经功能评估', to: '/neuro/fnirs', icon: Radar },
+          { id: 'neuro-bci', label: '脑机接口训练', to: '/neuro/bci', icon: Activity },
+        ],
+      },
     ],
   },
   {
@@ -69,6 +83,7 @@ export const NAV_SECTIONS: NavSection[] = [
     label: '3D 场景生成',
     items: [
       { id: 'scene-center', label: '场景生成', to: '/scenes', icon: Box },
+      { id: 'scene-projection', label: '三面墙投影', to: '/scenes/projection', icon: Grid3x3 },
       { id: 'scene-tasks', label: '生成任务', to: '/scenes/tasks', icon: ListChecks },
     ],
   },

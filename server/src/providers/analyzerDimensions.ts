@@ -8,7 +8,3 @@ export const ANALYZER_DIMENSIONS: Record<AnalyzerKind, FusionDimensionKey[]> = {
   interaction: FUSION_DIMENSION_KEYS.filter((key) => DIMENSION_SOURCE_WEIGHTS[key].interaction),
   multimodal: FUSION_DIMENSION_KEYS,
 }
-
-export function analyzerDimensionsOf(kind: AnalyzerKind): FusionDimensionKey[] {
-  return ANALYZER_DIMENSIONS[kind]
-}

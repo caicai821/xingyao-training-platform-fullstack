@@ -1,16 +1,15 @@
+import { readPage, type PageParams } from '../utils/pagination.js'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import type { AssetUpdateInput } from '../schemas/index.js'
 import { notFound } from '../utils/errors.js'
 import { addActivity } from './activities.js'
 
-export interface AssetListParams {
+export interface AssetListParams extends PageParams {
   q?: string
   learnerId?: string
   scriptId?: string
   taskId?: string
   includeArchived?: boolean
-  page: number
-  pageSize: number
 }
 
 export async function listAssets(prisma: PrismaClient, params: AssetListParams) {
@@ -26,23 +25,19 @@ export async function listAssets(prisma: PrismaClient, params: AssetListParams) 
       { description: { contains: params.q, mode: 'insensitive' } },
     ]
   }
-  const [total, items] = await prisma.$transaction([
-    prisma.sceneAsset.count({ where }),
-    prisma.sceneAsset.findMany({
-      where,
-      include: { previewFile: true },
-      orderBy: { createdAt: 'desc' },
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
+  return readPage(
+    params,
+    (range) => prisma.sceneAsset.findMany({
+      omit: { libraryDraft: true, libraryMetadata: true },
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
     }),
-  ])
-  return { items, total }
+    () => prisma.sceneAsset.count({ where }),
+  )
 }
 
 export async function getAsset(prisma: PrismaClient, id: string) {
   const asset = await prisma.sceneAsset.findUnique({
     where: { id },
-    include: { previewFile: true },
   })
   if (!asset) throw notFound('未找到对应的场景资产')
   return asset
@@ -51,7 +46,6 @@ export async function getAsset(prisma: PrismaClient, id: string) {
 export async function getAssetByTask(prisma: PrismaClient, taskId: string) {
   const asset = await prisma.sceneAsset.findUnique({
     where: { taskId },
-    include: { previewFile: true },
   })
   if (!asset) throw notFound('该任务尚未生成场景资产')
   return asset
@@ -84,7 +78,6 @@ export async function updateAsset(
             }
           : {}),
       },
-      include: { previewFile: true },
     })
     await addActivity(tx, {
       type: 'ASSET',
@@ -109,7 +102,6 @@ export async function archiveAsset(
     })
     const asset = await tx.sceneAsset.findUnique({
       where: { id },
-      include: { previewFile: true },
     })
     if (!asset) throw notFound('未找到对应的场景资产')
     if (count) {

@@ -19,18 +19,19 @@ import {
   TR,
 } from '@/components/ui'
 import { Badge } from '@/components/ui/feedback'
+import { BulkRemoval } from '@/components/domain/BulkRemoval'
 import { ScriptStatusBadge } from '@/components/domain/StatusBadges'
 import { DeleteTrainingScriptDialog } from '@/components/domain/DeleteTrainingScriptDialog'
 import { SCRIPT_STATUS_LABELS } from '@/lib/constants'
-import { formatDate, relativeTime } from '@/lib/utils'
-import { isSceneOnlyScript } from '@/lib/selectors'
+import { formatDate, groupById, relativeTime } from '@/lib/utils'
+import { isSceneOnlyScript, matchesScript } from '@/lib/selectors'
 import type { ScriptStatus, TrainingScript } from '@/types'
 
 const PAGE_SIZE = 8
 
 export default function ScriptsPage() {
   const navigate = useNavigate()
-  const { scripts, learners, tasks } = useAppData()
+  const { scripts, learners, tasks, services, removeScript, refreshAll } = useAppData()
   const [query, setQuery] = useState('')
   const [learnerFilter, setLearnerFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState<'all' | ScriptStatus>('all')
@@ -40,20 +41,14 @@ export default function ScriptsPage() {
   const learnerMap = useLearnerMap()
   const goalMap = useGoalMap()
 
+  const tasksByScript = useMemo(() => groupById(tasks, (task) => task.scriptId), [tasks])
   const rows = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    return scripts
-      .filter((script) => (learnerFilter === 'all' ? true : script.learnerId === learnerFilter))
-      .filter((script) => (statusFilter === 'all' ? true : script.status === statusFilter))
-      .filter((script) => {
-        if (!keyword) return true
-        return (
-          script.name.toLowerCase().includes(keyword) ||
-          script.code.toLowerCase().includes(keyword) ||
-          script.objective.toLowerCase().includes(keyword)
-        )
-      })
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    return scripts.filter((script) =>
+      (learnerFilter === 'all' || script.learnerId === learnerFilter) &&
+      (statusFilter === 'all' || script.status === statusFilter) &&
+      matchesScript(script, keyword),
+    ).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   }, [learnerFilter, query, scripts, statusFilter])
 
   const visiblePage = Math.min(page, Math.max(1, Math.ceil(rows.length / PAGE_SIZE)))
@@ -74,9 +69,20 @@ export default function ScriptsPage() {
         title="训练脚本"
         description="根据近一个月的能力画像或训练目标生成脚本，用于创建 3D 场景。"
         actions={
-          <Link to="/scripts/new">
-            <Button icon={<Plus />}>生成训练脚本</Button>
-          </Link>
+          <>
+            <BulkRemoval
+              items={rows.map(({ id, name, code }) => ({ id, name, detail: code }))}
+              description="永久删除所选脚本及其版本。已生成的场景资产保留。"
+              onRemove={async (id) => {
+                await services.scripts.delete(id)
+                removeScript(id)
+              }}
+              onFinished={() => refreshAll(true)}
+            />
+            <Link to="/scripts/new">
+              <Button icon={<Plus />}>生成训练脚本</Button>
+            </Link>
+          </>
         }
       />
 
@@ -190,7 +196,7 @@ export default function ScriptsPage() {
                 {paged.map((script) => {
                   const learner = learnerMap.get(script.learnerId)
                   const goal = script.goalId ? goalMap.get(script.goalId) : undefined
-                  const relatedTasks = tasks.filter((task) => task.scriptId === script.id)
+                  const taskCount = tasksByScript.get(script.id)?.length ?? 0
                   return (
                     <TR key={script.id} onClick={() => navigate(`/scripts/${script.id}`)}>
                       <TD>
@@ -229,8 +235,8 @@ export default function ScriptsPage() {
                         {isSceneOnlyScript(script) && script.status === 'confirmed' ? <Badge tone="success">可生成场景</Badge> : <ScriptStatusBadge status={script.status} />}
                       </TD>
                       <TD className="whitespace-nowrap">
-                        {relatedTasks.length ? (
-                          <span className="text-xs text-ink-600">{relatedTasks.length} 个</span>
+                        {taskCount ? (
+                          <span className="text-xs text-ink-600">{taskCount} 个</span>
                         ) : (
                           <span className="text-xs text-ink-300">—</span>
                         )}

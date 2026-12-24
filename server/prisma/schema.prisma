@@ -112,6 +112,8 @@ model User {
   sceneAssetSelections SceneAssetSelection[]
   uploads             UploadFile[]
   activities          Activity[]
+  neuroRecords        NeuroRecord[]             @relation("NeuroRecordCreator")
+  neuroRecordRevisions NeuroRecordRevision[]    @relation("NeuroRecordRevisionCreator")
 
   @@map("users")
 }
@@ -166,6 +168,8 @@ model Learner {
   interactionEvidences  InteractionEvidence[]
   fusions               AssessmentFusion[]
   profileFeedbacks      ProfileFeedback[]
+  neuroRecords          NeuroRecord[]
+  neuroFindings         NeuroFinding[]
 
   @@index([status])
   @@index([name])
@@ -495,6 +499,7 @@ model UploadFile {
   uploadedBy    User?         @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
   taskFiles     SceneTaskFile[]
   previewAssets SceneAsset[]  @relation("AssetPreviewFile")
+  neuroRecords  NeuroRecord[] @relation("NeuroReportFile")
 
   @@index([uploadedById, createdAt])
   @@map("upload_files")
@@ -666,4 +671,102 @@ model ProfileFeedback {
   @@index([learnerId, createdAt])
   @@index([profileId])
   @@map("profile_feedbacks")
+}
+
+/* ==========================================================================
+ * 神经功能评估与训练方案（近红外 / 脑机接口）
+ * 一期只负责报告归档、展示与标准化发现项，不写入 AbilityEvidence / 融合表。
+ * 状态类字段沿用 String；来源文件使用逻辑外键，便于归档与审计。
+ * ========================================================================== */
+
+model NeuroFindingDefinition {
+  key        String   @id
+  modality   String
+  label      String
+  valueType  String
+  groupLabel String   @default("")
+  sortOrder  Int      @default(0)
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@index([modality, sortOrder])
+  @@map("neuro_finding_definitions")
+}
+
+model NeuroRecord {
+  id               String    @id @default(cuid())
+  learnerId        String
+  modality         String
+  templateKey      String
+  templateVersion  Int       @default(1)
+  title            String
+  institutionName  String    @default("")
+  /// 报告日期按 UTC 零点保存，序列化为 YYYY-MM-DD
+  reportDate       DateTime
+  summary          String    @default("")
+  /// 按模板校验的报告内容（展示用），不直接被评分逻辑读取
+  content          Json
+  status           String    @default("draft")
+  revision         Int       @default(0)
+  sourceFileId     String?
+  createdById      String?
+  activatedAt      DateTime?
+  voidedAt         DateTime?
+  voidReason       String    @default("")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  learner    Learner               @relation(fields: [learnerId], references: [id], onDelete: Restrict)
+  createdBy  User?                 @relation("NeuroRecordCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  sourceFile UploadFile?           @relation("NeuroReportFile", fields: [sourceFileId], references: [id], onDelete: SetNull)
+  findings   NeuroFinding[]
+  revisions  NeuroRecordRevision[]
+
+  @@index([learnerId, modality, reportDate])
+  @@index([learnerId, status])
+  @@index([status])
+  @@map("neuro_records")
+}
+
+model NeuroFinding {
+  id           String   @id @default(cuid())
+  recordId     String
+  learnerId    String
+  modality     String
+  /// 稳定指标键；未来评分规则只引用这一列，不解析 content
+  findingKey   String
+  label        String
+  valueType    String
+  grade        String?
+  numericValue Float?
+  textValue    String?
+  unit         String   @default("")
+  rawText      String   @default("")
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  record  NeuroRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  learner Learner     @relation(fields: [learnerId], references: [id], onDelete: Restrict)
+
+  @@index([recordId, sortOrder])
+  @@index([learnerId, findingKey])
+  @@map("neuro_findings")
+}
+
+model NeuroRecordRevision {
+  id          String   @id @default(cuid())
+  recordId    String
+  revision    Int
+  action      String
+  snapshot    Json
+  note        String   @default("")
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  record    NeuroRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  createdBy User?       @relation("NeuroRecordRevisionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([recordId, revision])
+  @@index([recordId, createdAt])
+  @@map("neuro_record_revisions")
 }

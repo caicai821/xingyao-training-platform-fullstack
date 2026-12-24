@@ -3,7 +3,6 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import { z } from 'zod'
 import { conflict } from '../utils/errors.js'
 import { createUser } from '../services/auth.js'
-import { hashPassword } from '../utils/password.js'
 import { serializeUser } from '../utils/serializers.js'
 import { sendCreated, sendData } from './helpers.js'
 import type { RouteDeps } from './types.js'
@@ -45,6 +44,7 @@ export async function bootstrapRoutes(app: FastifyInstance, deps: RouteDeps) {
       return sendData(reply, {
         initialized: userCount > 0,
         needsAdmin: userCount === 0,
+        canRegister: deps.config.selfRegistrationEnabled && userCount > 0,
         userCount,
         version: '0.1.0',
       })
@@ -82,25 +82,4 @@ export async function bootstrapRoutes(app: FastifyInstance, deps: RouteDeps) {
       return sendCreated(reply, serializeUser(user))
     },
   )
-}
-
-// 供脚本复用：确保存在管理员（已存在则跳过）
-export async function ensureAdmin(
-  prisma: RouteDeps['prisma'],
-  input: { username: string; password: string; displayName: string },
-): Promise<{ created: boolean }> {
-  return prisma.$transaction(async (tx) => {
-    await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${BOOTSTRAP_ADMIN_LOCK})`)
-    const existing = await tx.user.findUnique({ where: { username: input.username } })
-    if (existing) return { created: false }
-    await tx.user.create({
-      data: {
-        username: input.username,
-        passwordHash: await hashPassword(input.password),
-        displayName: input.displayName,
-        role: 'ADMIN',
-      },
-    })
-    return { created: true }
-  })
 }

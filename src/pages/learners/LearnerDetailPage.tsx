@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
+  Archive,
   Box,
   ClipboardList,
   FileText,
@@ -13,6 +14,8 @@ import {
   UserRound,
 } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
+import { useAuth } from '@/context/AuthContext'
+import { RecordRemovalDialog } from '@/components/domain/RecordRemovalDialog'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Avatar,
@@ -47,9 +50,11 @@ import { formatDate, relativeTime } from '@/lib/utils'
 
 export default function LearnerDetailPage() {
   const { id } = useParams()
-  const { learners, assessments, profiles, goals, scripts, tasks, assets, loading, initialized } =
+  const { learners, assessments, profiles, goals, scripts, tasks, assets, loading, initialized, services, refreshAll } =
     useAppData()
+  const { status: authStatus, user } = useAuth()
   const [tab, setTab] = useState('profile')
+  const [archiveOpen, setArchiveOpen] = useState(false)
 
   const learner = learners.find((item) => item.id === id)
 
@@ -115,6 +120,11 @@ export default function LearnerDetailPage() {
         ]}
         actions={
           <>
+            {(user?.role === 'ADMIN' || authStatus === 'disabled') && learner.status !== 'archived' && (
+              <Button variant="outline" icon={<Archive />} onClick={() => setArchiveOpen(true)}>
+                归档档案
+              </Button>
+            )}
             <Link to={`/learners/${learner.id}/edit`}>
               <Button variant="outline" icon={<Pencil />}>
                 编辑档案
@@ -130,6 +140,19 @@ export default function LearnerDetailPage() {
             </Link>
           </>
         }
+      />
+
+      <RecordRemovalDialog
+        record={archiveOpen ? { id: learner.id, name: learner.name } : null}
+        title="归档学员档案"
+        description={(name) => `“${name}”的档案将标为已归档，已有画像、脚本及训练记录保留。可通过「已归档」状态筛选查看。`}
+        confirmLabel="归档档案"
+        successTitle="学员档案已归档"
+        onRemove={async (id) => {
+          await services.learners.archive(id)
+          await refreshAll(true)
+        }}
+        onClose={() => setArchiveOpen(false)}
       />
 
       <Card className="mb-5 p-5 sm:p-6">

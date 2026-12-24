@@ -151,18 +151,3 @@ export function compileObservationPlan(sceneType: string): SceneTrainingPlan {
     updatedAt: timestamp,
   }
 }
-
-/** 标定后更新锚点，保留其余计划内容。 */
-export function updatePlanAnchor(
-  plan: SceneTrainingPlan,
-  anchorId: string,
-  patch: Partial<SceneTrainingPlan['anchors'][number]>,
-): SceneTrainingPlan {
-  return {
-    ...plan,
-    anchors: plan.anchors.map((anchor) =>
-      anchor.id === anchorId ? { ...anchor, ...patch } : anchor,
-    ),
-    updatedAt: nowISO(),
-  }
-}

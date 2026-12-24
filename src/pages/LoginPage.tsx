@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
@@ -18,12 +18,14 @@ import { useToast } from '@/context/ToastContext'
 import { useAppData } from '@/context/AppDataContext'
 import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/context/ThemeContext'
+import { authApi } from '@/services/auth'
 import { errorMessageOf } from '@/services/http'
 import { cn } from '@/lib/utils'
 
 interface LoginErrors {
   username?: string
   password?: string
+  displayName?: string
 }
 
 const REMEMBER_KEY = 'xingyao.login.username'
@@ -69,19 +71,22 @@ export default function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const { toast } = useToast()
-  const { login } = useAuth()
+  const { login, register } = useAuth()
   const { settings, updateSettings } = useAppData()
   const { theme, setTheme } = useTheme()
 
   const isLive = settings.apiMode === 'live'
   const [username, setUsername] = useState(() => {
     try {
-      return window.localStorage.getItem(REMEMBER_KEY) ?? ''
+      return window.localStorage.getItem(REMEMBER_KEY) ?? (window.xingyao ? 'admin' : '')
     } catch {
       return ''
     }
   })
   const [password, setPassword] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  const [canRegister, setCanRegister] = useState(false)
+  const [registerMode, setRegisterMode] = useState(false)
   const [remember, setRemember] = useState(() => {
     try {
       return Boolean(window.localStorage.getItem(REMEMBER_KEY))
@@ -94,6 +99,19 @@ export default function LoginPage() {
   const [errors, setErrors] = useState<LoginErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (!isLive) return
+    const controller = new AbortController()
+    authApi.registrationStatus(controller.signal)
+      .then((status) => {
+        if (!controller.signal.aborted) setCanRegister(status.canRegister === true)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCanRegister(false)
+      })
+    return () => controller.abort()
+  }, [isLive])
+
   const redirectTo = (() => {
     const params = new URLSearchParams(location.search)
     // WorkspaceGuard 用 location.state.from 传递深链，作为 ?redirect 的回退。
@@ -103,15 +121,30 @@ export default function LoginPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (submitting) return
     const nextErrors: LoginErrors = {}
     if (!username.trim()) nextErrors.username = '请输入账号或手机号'
     if (!password) nextErrors.password = '请输入密码'
+    if (registerMode) {
+      if (!displayName.trim()) nextErrors.displayName = '请输入姓名'
+      if (!/^[a-zA-Z0-9._-]{3,64}$/.test(username.trim())) {
+        nextErrors.username = '请输入 3–64 位字母、数字、点、下划线或连字符'
+      }
+      if (password.length < 8) nextErrors.password = '密码至少 8 位'
+    }
     setErrors(nextErrors)
     setFormError(null)
     if (Object.keys(nextErrors).length) return
 
     setSubmitting(true)
     try {
+      if (registerMode) {
+        const user = await register(username.trim(), password, displayName.trim())
+        setUsername(user.username)
+        switchMode(false)
+        toast({ title: '注册成功', description: '请输入密码登录工作区。', tone: 'success' })
+        return
+      }
       await login(username.trim(), password)
       try {
         if (remember) window.localStorage.setItem(REMEMBER_KEY, username.trim())
@@ -122,10 +155,18 @@ export default function LoginPage() {
       toast({ title: '登录成功', description: '正在进入训练工作区。', tone: 'success' })
       navigate(redirectTo, { replace: true })
     } catch (error) {
-      setFormError(errorMessageOf(error, '登录失败，请检查账号与密码'))
+      setFormError(errorMessageOf(error, registerMode ? '注册失败，请稍后重试' : '登录失败，请检查账号与密码'))
     } finally {
       setSubmitting(false)
     }
+  }
+
+  function switchMode(next: boolean) {
+    setRegisterMode(next)
+    setPassword('')
+    setShowPassword(false)
+    setErrors({})
+    setFormError(null)
   }
 
   function switchToMock() {
@@ -166,13 +207,41 @@ export default function LoginPage() {
           <div className="flex flex-1 items-center justify-center py-8">
             <div className="w-full max-w-[400px]">
               <div>
-                <h1 className="text-page font-semibold text-ink-900">登录工作区</h1>
+                <h1 className="text-page font-semibold text-ink-900">
+                  {registerMode ? '注册账号' : '登录工作区'}
+                </h1>
                 <p className="mt-1 text-label leading-5 text-ink-500">
-                  使用分配给你的账号进入训练工作区。
+                  {registerMode ? '创建训练指导账号。' : '使用分配给你的账号进入训练工作区。'}
                 </p>
               </div>
 
               <form className="mt-7 space-y-4" onSubmit={handleSubmit} noValidate>
+                {registerMode && (
+                  <label className="block">
+                    <FieldLabel>姓名</FieldLabel>
+                    <input
+                      value={displayName}
+                      onChange={(event) => {
+                        setDisplayName(event.target.value)
+                        if (errors.displayName) {
+                          setErrors((prev) => ({ ...prev, displayName: undefined }))
+                        }
+                      }}
+                      autoComplete="name"
+                      maxLength={80}
+                      placeholder="请输入姓名"
+                      className={cn(
+                        'h-11 w-full rounded-xl border bg-white px-3 text-label text-ink-900 placeholder:text-ink-300 focus:outline-none focus:ring-[3px] focus:ring-brand-600/15',
+                        errors.displayName ? 'border-danger-300' : 'border-line',
+                      )}
+                    />
+                    {errors.displayName && (
+                      <span className="mt-1 flex items-center gap-1 text-caption text-danger-600">
+                        <AlertCircle className="size-3.5" /> {errors.displayName}
+                      </span>
+                    )}
+                  </label>
+                )}
                 <label className="block">
                   <FieldLabel>账号</FieldLabel>
                   <span className="relative block">
@@ -187,7 +256,8 @@ export default function LoginPage() {
                         if (errors.username) setErrors((prev) => ({ ...prev, username: undefined }))
                       }}
                       autoComplete="username"
-                      placeholder="请输入账号或手机号"
+                      maxLength={registerMode ? 64 : undefined}
+                      placeholder={registerMode ? '请输入账号' : '请输入账号或手机号'}
                       className={cn(
                         'h-11 w-full rounded-xl border bg-white pl-9 pr-3 text-label text-ink-900 placeholder:text-ink-300 focus:outline-none focus:ring-[3px] focus:ring-brand-600/15',
                         errors.username ? 'border-danger-300' : 'border-line',
@@ -215,8 +285,9 @@ export default function LoginPage() {
                         setPassword(event.target.value)
                         if (errors.password) setErrors((prev) => ({ ...prev, password: undefined }))
                       }}
-                      autoComplete="current-password"
-                      placeholder="请输入登录密码"
+                      autoComplete={registerMode ? 'new-password' : 'current-password'}
+                      maxLength={registerMode ? 200 : undefined}
+                      placeholder={registerMode ? '至少 8 位' : '请输入登录密码'}
                       className={cn(
                         'h-11 w-full rounded-xl border bg-white pl-9 pr-10 text-label text-ink-900 placeholder:text-ink-300 focus:outline-none focus:ring-[3px] focus:ring-brand-600/15',
                         errors.password ? 'border-danger-300' : 'border-line',
@@ -238,7 +309,7 @@ export default function LoginPage() {
                   )}
                 </label>
 
-                <div className="flex items-center justify-between text-caption">
+                {!registerMode && <div className="flex items-center justify-between text-caption">
                   <label className="flex items-center gap-2 text-ink-600">
                     <input
                       type="checkbox"
@@ -261,7 +332,7 @@ export default function LoginPage() {
                   >
                     忘记密码？
                   </button>
-                </div>
+                </div>}
 
                 {formError && (
                   <div className="flex items-start gap-2 rounded-xl border border-danger-100 bg-danger-50/70 px-3 py-2 text-caption text-danger-600">
@@ -278,24 +349,36 @@ export default function LoginPage() {
                 >
                   {submitting ? (
                     <>
-                      <Loader2 className="mr-1.5 size-4 animate-spin" /> 登录中…
+                      <Loader2 className="mr-1.5 size-4 animate-spin" /> {registerMode ? '注册中…' : '登录中…'}
                     </>
                   ) : (
-                    '登录'
+                    registerMode ? '注册账号' : '登录'
                   )}
                 </Button>
               </form>
+
+              {isLive && (canRegister || registerMode) && (
+                <button
+                  type="button"
+                  className="mx-auto mt-3 block px-3 py-1.5 text-label font-medium text-brand-600 hover:text-brand-700 disabled:opacity-60"
+                  disabled={submitting}
+                  onClick={() => switchMode(!registerMode)}
+                >
+                  {registerMode ? '返回登录' : '注册账号'}
+                </button>
+              )}
 
               <div className="mt-6 flex items-start gap-2.5 rounded-xl border border-line bg-white/70 px-3.5 py-3 text-caption leading-5 text-ink-500">
                 <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ink-400" />
                 <div className="min-w-0">
                   {isLive ? (
                     <>
-                      <p>真实 API 模式，请使用后端初始化的账号登录。</p>
+                      <p>当前工作区使用真实账号。</p>
                       <button
                         type="button"
                         onClick={switchToMock}
-                        className="mt-1 font-medium text-brand-600 transition hover:text-brand-700"
+                        disabled={submitting}
+                        className="mt-1 font-medium text-brand-600 transition hover:text-brand-700 disabled:opacity-60"
                       >
                         切换到演示模式
                       </button>

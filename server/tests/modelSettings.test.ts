@@ -27,6 +27,9 @@ function runtime() {
     LLM_BASE_URL: 'https://environment.test/v1',
     LLM_API_KEY: baselineKey,
     LLM_MODEL: 'environment-model',
+    LLM_CHAT_TEMPLATE_KWARGS: '{"enable_thinking":false}',
+    ASR_BASE_URL: 'https://asr.environment.test',
+    ASR_API_KEY: 'environment-asr-key',
   })
   return { config, providers: createProviders(config) }
 }
@@ -75,6 +78,32 @@ describe('网页模型直连设置', () => {
     expect(restarted.save({ enabled: false })).toMatchObject({ enabled: false, hasApiKey: true })
     expect(restarted.runtime.config.sharedLlmProvider.model).toBe('environment-model')
     expect(new ModelSettings(runtime()).getPublicConfig().enabled).toBe(false)
+  })
+
+  it('同一服务地址保留思考参数，切换外接 API 时清除', () => {
+    const base = runtime()
+    const settings = new ModelSettings(base)
+    settings.save({
+      ...input,
+      baseUrl: 'https://environment.test/v1/chat/completions',
+      model: 'environment-model',
+      apiKey: baselineKey,
+      enabled: true,
+    })
+    expect(settings.runtime.config.sharedLlmProvider.chatTemplateKwargs).toEqual({ enable_thinking: false })
+    // 默认模型与语音转写分属不同服务时，保存同一模型地址不应把 ASR 改到模型服务上。
+    expect(settings.runtime.config.speechAsr).toMatchObject({
+      url: 'https://asr.environment.test',
+      token: 'environment-asr-key',
+    })
+
+    settings.save({ ...input, enabled: true })
+    expect(settings.runtime.config.sharedLlmProvider.chatTemplateKwargs).toBeUndefined()
+    expect(settings.runtime.config.speechAsr).toMatchObject({
+      url: 'https://model.test/v1',
+      token: directKey,
+      path: input.asrPath,
+    })
   })
 
   it('只在同源服务复用保存的密钥，连接测试只返回摘要', async () => {

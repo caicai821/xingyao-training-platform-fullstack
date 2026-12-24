@@ -49,7 +49,6 @@ export default function TaskDetailPage() {
     scripts,
     assets,
     services,
-    refreshAll,
     refreshTasks,
     applyTask,
     taskRefreshError,
@@ -153,7 +152,6 @@ export default function TaskDetailPage() {
     setSubmitting(true)
     try {
       applyTask(await services.tasks.submit(task.id))
-      await refreshAll(true)
       toast({ title: '任务已提交', description: '场景生成服务正在处理，可在本页查看进度。' })
     } catch (cause) {
       toast({ tone: 'error', title: '提交失败', description: errorMessage(cause) })
@@ -166,7 +164,6 @@ export default function TaskDetailPage() {
     setRetrying(true)
     try {
       applyTask(await services.tasks.retry(task.id))
-      await refreshAll(true)
       setRetryOpen(false)
       toast({ title: '任务已重新提交', description: '正在重新生成场景，请稍候。' })
     } catch (cause) {
