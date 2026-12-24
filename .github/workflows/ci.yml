@@ -32,9 +32,14 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install frontend dependencies
+        run: npm ci
+
+      # 前端复用后端的场景类型，检查前需要安装对应的 Zod 依赖。
+      - name: Install backend dependencies
+        working-directory: server
         run: npm ci
 
       - name: Typecheck frontend
@@ -42,10 +47,6 @@ jobs:
 
       - name: Build frontend
         run: npm run build
-
-      - name: Install backend dependencies
-        working-directory: server
-        run: npm ci
 
       - name: Typecheck backend
         working-directory: server
