@@ -114,6 +114,7 @@ export type Capture = {
   segments: {
     segment: number
     frames: number
+    signalsHash?: string
     elapsed: number
     gaps: number
     missing: number

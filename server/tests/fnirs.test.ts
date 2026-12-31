@@ -395,6 +395,35 @@ describe('近红外独立权限及采集', () => {
       expect(report.items).toHaveLength(0)
       expect(report.channels).toHaveLength(48)
       expect(report.segment.frames).toBe(990)
+      const tail = url + '/frames?segment=1&page=20&pageSize=50&channel='
+      const a = await call(one, tail + '1')
+      const b = await call(one, tail + '48')
+      expect(a.total).toBe(990)
+      expect(a.frames).toHaveLength(40)
+      expect(b.frames).toHaveLength(40)
+      for (let i = 0; i < 40; i++) {
+        const { frame, elapsed, deviceMs } = a.frames[i]
+        expect(a.frames[i].channel).toBe(1)
+        expect(b.frames[i]).toMatchObject({ frame, elapsed, deviceMs, channel: 48 })
+      }
+      expect((await call(one, url + '/frames?page=21')).frames).toEqual([])
+      await call(two, tail + '1', undefined, 404)
+      await call(one, url + '/signals.csv', undefined, 403)
+      // 索引命中也要复核文件身份。损坏的封存文件既不能分页，也不能开始流式导出。
+      const saved = await db.fnirsSession.findUniqueOrThrow({
+        where: { id: url.split('/')[2] },
+        include: { captures: { where: { phase: 'FORMAL' } } },
+      })
+      const file = path.join(jobPath(saved, saved.captures[0].id), 'segment-1', 'signals.csv')
+      const original = await readFile(file)
+      try {
+        await appendFile(file, 'tamper')
+        await call(one, tail + '1', undefined, 409)
+        await call(admin, url + '/signals.csv', undefined, 409)
+      } finally {
+        await writeFile(file, original)
+      }
+      expect(await call(one, tail + '1')).toEqual(a)
       const f = await call(one, url + '/features')
       expect(f.matrix[0].stats.mean).toBeCloseTo(0.10360454, 7)
       expect(f.matrix[0].stats.range).toBeCloseTo(0.34294573, 7)

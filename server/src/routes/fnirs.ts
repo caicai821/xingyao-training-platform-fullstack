@@ -3,7 +3,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import type { FnirsSession } from '@prisma/client'
 import { Readable } from 'node:stream'
 import path from 'node:path'
-import { stat, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import { currentUser } from '../middleware/auth.js'
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js'
@@ -42,7 +42,7 @@ import {
   templateInfo,
 } from '../services/fnirs/jobs.js'
 import { aligned, component, features, query, segment, series, trace } from '../services/fnirs/signals.js'
-import { csvLine, qualityCsv, recordingCsv, recordingPage } from '../services/fnirs/recording.js'
+import { csvLine, qualityCsv, recordingCsv, recordingIndex, recordingPage } from '../services/fnirs/recording.js'
 import { selectHistory, type Report } from '../services/fnirs/reports.js'
 import { comparisonData } from '../services/fnirs/comparison.js'
 import { writePairNarrative, type PairRecord } from '../services/fnirs/narrative.js'
@@ -155,12 +155,7 @@ export async function fnirsRoutes(app: FastifyInstance, deps: RouteDeps) {
         const seg = (capture?.manifest as Capture | undefined)?.segments.find((entry) => entry.segment === number)
         if (!capture || !seg) throw notFound('暂无此采集段的封存信号')
         const file = path.join(jobPath(s, capture.id), 'segment-' + number, 'signals.csv')
-        const info = await stat(file).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') throw notFound('封存信号文件缺失')
-          throw error
-        })
-        if (!info.isFile()) throw notFound('封存信号文件缺失')
-        return { file, seg }
+        return { file, seg, index: await recordingIndex(file, seg) }
       }
       async function update(s: FnirsSession, from: string[], state: string, release = false) {
         if (!from.includes(s.state) || s.activeJob) throw conflict('测评阶段已变化')
@@ -691,9 +686,9 @@ export async function fnirsRoutes(app: FastifyInstance, deps: RouteDeps) {
       }, async (req, reply) => {
         const s = await session(req, req.params.id)
         const q = req.query
-        const { file, seg } = await recording(s, q.segment)
+        const { file, seg, index } = await recording(s, q.segment)
         const offset = ((q.page ?? 1) - 1) * q.pageSize
-        const frames = offset < seg.frames ? await recordingPage(file, q.segment, q.channel, offset, q.pageSize) : []
+        const frames = offset < seg.frames ? await recordingPage(file, q.segment, q.channel, offset, q.pageSize, index) : []
         return sendData(reply, { frames, total: seg.frames })
       })
       api.get('/sessions/:id/signals.csv', {
