@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button, IconButton, SectionCard } from '@/components/ui'
 import { fmt, useFnirs, type RecordedFrame, type Session } from '@/services/fnirs'
@@ -18,6 +18,7 @@ const flags: Record<string, string> = {
   UNPAIRED: '未配对',
 }
 const pageSize = 50
+type ScrollPosition = { page: number; left: number; top: number }
 
 export function FramePanel({
   sessionId, segment, channel, allowExport,
@@ -29,6 +30,7 @@ export function FramePanel({
 }) {
   const [page, setPage] = useState(1)
   const [attempt, setAttempt] = useState(0)
+  const position = useRef<ScrollPosition>({ page: 1, left: 0, top: 0 })
   const base = '/sessions/' + sessionId
   const url = base + '/frames?segment=' + segment + '&channel=' + channel + '&page=' + page + '&pageSize=' + pageSize
   return (
@@ -46,6 +48,7 @@ export function FramePanel({
         key={url + '-' + attempt}
         url={url}
         page={page}
+        position={position}
         go={setPage}
         retry={() => setAttempt((n) => n + 1)}
       />
@@ -54,15 +57,24 @@ export function FramePanel({
 }
 
 // 页码属于采集段，表格、输入和错误只属于当前通道的当页请求。
-function FramePage({ url, page, go, retry }: {
+function FramePage({ url, page, position, go, retry }: {
   url: string
   page: number
+  position: RefObject<ScrollPosition>
   go: (page: number) => void
   retry: () => void
 }) {
   const { data, error } = useFnirs<{ frames: RecordedFrame[]; total: number }>(url)
   const [draft, setDraft] = useState(String(page))
   const [invalid, setInvalid] = useState(false)
+  const viewport = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!viewport.current) return
+    // 换通道仍可查看同一行的同一波长。翻页从首行开始，保留横向位置。
+    const saved = position.current
+    viewport.current.scrollLeft = saved.left
+    viewport.current.scrollTop = saved.page === page ? saved.top : 0
+  }, [data, page, position])
   if (!data?.frames.length) {
     return (
       <div className="flex flex-wrap items-center gap-2 px-3 py-4 text-xs text-ink-600">
@@ -82,20 +94,26 @@ function FramePage({ url, page, go, retry }: {
   const totalPages = Math.ceil(data.total / pageSize)
   return (
     <>
-      <div className="max-h-[460px] overflow-auto">
+      <div
+        ref={viewport}
+        className="max-h-[460px] overflow-auto"
+        onScroll={({ currentTarget }) => {
+          position.current = { page, left: currentTarget.scrollLeft, top: currentTarget.scrollTop }
+        }}
+      >
         <table className="w-full min-w-[760px] text-left text-xs tabular-nums">
-          <thead className="sticky top-0 bg-warm text-ink-600">
+          <thead className="sticky top-0 z-10 bg-warm text-ink-600">
             <tr>
               {['设备帧号', '设备时间 (ms)', '段内时间 (s)', '接收时间戳 (ms)', '缺口',
                 ...waves.map((wave) => wave + ' nm 光强 / 在线质检')].map((label) => (
-                <th key={label} className="whitespace-nowrap px-2 py-1.5 font-medium">{label}</th>
+                <th key={label} scope="col" className="whitespace-nowrap px-2 py-1.5 font-medium first:sticky first:left-0 first:bg-warm first:shadow-[1px_0_var(--color-line)]">{label}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {data.frames.map((frame, index) => (
               <tr key={index} className="border-t border-line/60">
-                <td className="px-2 py-1.5 font-medium">{frame.frame}</td>
+                <td className="sticky left-0 bg-white px-2 py-1.5 font-medium shadow-[1px_0_var(--color-line)]">{frame.frame}</td>
                 <td className="px-2">{frame.deviceMs}</td>
                 <td className="px-2">{frame.elapsed == null ? '' : fmt(frame.elapsed, 4)}</td>
                 <td className="px-2">{frame.receivedEpochMs}</td>
