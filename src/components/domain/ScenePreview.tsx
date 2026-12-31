@@ -274,14 +274,7 @@ export function ScenePreview({
               演示预览
             </span>
           )}
-          <span className="svp-meta">
-            DRAFT <span className="svp-meta-extra">// VIEWPORT_01</span>
-          </span>
         </div>
-        <span className="svp-meta svp-meta-tr">
-          3D VIEWPORT <span className="svp-meta-extra">// SCALE: 1:1</span>
-        </span>
-        <span className="svp-meta svp-meta-bl">CAMERA: ISO_01</span>
       </div>
     </div>
   )

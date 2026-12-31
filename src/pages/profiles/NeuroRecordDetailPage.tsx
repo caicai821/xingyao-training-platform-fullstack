@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import {
   Activity,
   ArrowLeft,
@@ -32,6 +32,7 @@ import {
 } from '@/lib/neuroRoutes'
 import {
   NEURO_RECORD_STATUS_LABELS,
+  type NeuroModality,
   type NeuroRecord,
   type NeuroRecordStatus,
 } from '@/types'
@@ -50,9 +51,8 @@ function displayDateTime(value?: string) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-export default function NeuroRecordDetailPage() {
-  const { learnerId = '', recordId = '', modality: routeModality } = useParams()
-  const navigate = useNavigate()
+export default function NeuroRecordDetailPage({ routeModality }: { routeModality: NeuroModality }) {
+  const { learnerId = '', recordId = '' } = useParams()
   const { learners, services } = useAppData()
   const { toast } = useToast()
   const learner = learners.find((item) => item.id === learnerId)
@@ -81,19 +81,10 @@ export default function NeuroRecordDetailPage() {
     return () => { alive = false }
   }, [recordId, services, tick])
 
-  const loading = state.recordId !== recordId || (!state.record && !state.error)
+  const loading = state.recordId !== recordId || (state.record === undefined && !state.error)
   const record = state.record ?? undefined
-  const routeModalityValue = routeModality === 'bci' ? 'bci' : 'fnirs'
-
-  useEffect(() => {
-    if (!record || !routeModality) return
-    if (routeModality !== record.modality) {
-      navigate(neuroRecordHref(learnerId, recordId, record.modality), { replace: true })
-    }
-  }, [learnerId, navigate, record, recordId, routeModality])
-
-  const backHref = record ? neuroListHref(record.modality) : neuroListHref(routeModalityValue)
-  const editHref = neuroEditHref(learnerId, recordId, record?.modality ?? routeModalityValue)
+  const backHref = neuroListHref(routeModality)
+  const editHref = neuroEditHref(learnerId, recordId, routeModality)
 
   const handleActivate = async () => {
     if (!record || activation.pending) return
@@ -163,6 +154,10 @@ export default function NeuroRecordDetailPage() {
         className="rounded-card border border-line bg-white shadow-card"
       />
     )
+  }
+
+  if (record.modality !== routeModality || record.learnerId !== learnerId) {
+    return <Navigate replace to={neuroRecordHref(record.learnerId, record.id, record.modality)} />
   }
 
   const Icon = record.modality === 'fnirs' ? BrainCircuit : Activity

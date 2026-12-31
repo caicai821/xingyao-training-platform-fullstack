@@ -97,6 +97,8 @@ model User {
   updatedAt    DateTime   @updatedAt
 
   sessions Session[]
+  fnirsGrants FnirsGrant[]
+  fnirsSessions FnirsSession[]
 
   learners            Learner[]               @relation("LearnerCreator")
   assessments         AbilityAssessment[]     @relation("AssessmentCreator")
@@ -169,6 +171,7 @@ model Learner {
   fusions               AssessmentFusion[]
   profileFeedbacks      ProfileFeedback[]
   neuroRecords          NeuroRecord[]
+  fnirsSubject          FnirsSubject?
   neuroFindings         NeuroFinding[]
 
   @@index([status])
@@ -769,4 +772,142 @@ model NeuroRecordRevision {
   @@unique([recordId, revision])
   @@index([recordId, createdAt])
   @@map("neuro_record_revisions")
+}
+
+/// 虚拟学员不创建 Learner，也没有任何画像或训练关联。
+model FnirsSubject {
+  id        String @id @default(cuid())
+  learnerId String? @unique
+  alias     String? @unique
+  learner   Learner? @relation(fields: [learnerId], references: [id], onDelete: Restrict)
+  grants    FnirsGrant[]
+  consents  FnirsConsent[]
+  sessions  FnirsSession[]
+  @@map("fnirs_subjects")
+}
+
+model FnirsGrant {
+  id String @id @default(cuid())
+  subjectId String
+  userId String
+  view Boolean
+  collect Boolean
+  export Boolean
+  expiresAt DateTime?
+  approvedBy String
+  updatedAt DateTime @updatedAt
+  subject FnirsSubject @relation(fields: [subjectId], references: [id])
+  user User @relation(fields: [userId], references: [id])
+  @@unique([userId,subjectId])
+  @@map("fnirs_grants")
+}
+
+model FnirsConsent {
+  id String @id @default(cuid())
+  subjectId String
+  state String
+  evidenceRef String
+  version String
+  expiresAt DateTime?
+  approvedBy String
+  createdAt DateTime @default(now())
+  subject FnirsSubject @relation(fields: [subjectId], references: [id])
+  @@index([subjectId,createdAt])
+  @@map("fnirs_consents")
+}
+
+model FnirsSession {
+  id String @id @default(cuid())
+  subjectId String
+  operatorId String
+  requestId String
+  collectedAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  age Int
+  mode String
+  protocol Json
+  source String
+  state String
+  deviceLock String? @unique
+  rawDigest String? @unique
+  acquisitionId String? @unique
+  activeJob String?
+  error String?
+  revision Int @default(0)
+  exclusions Json @default("[]")
+  subject FnirsSubject @relation(fields: [subjectId], references: [id])
+  operator User @relation(fields: [operatorId], references: [id])
+  captures FnirsCapture[]
+  events FnirsEvent[]
+  analyses FnirsAnalysis[]
+  @@unique([operatorId,requestId])
+  @@index([subjectId,mode,collectedAt])
+  @@map("fnirs_sessions")
+}
+
+/// 一次接收的不可变封存清单包含分段布局、文件摘要、帧数和逐项复查结果。
+model FnirsCapture {
+  id String @id
+  sessionId String
+  phase String
+  manifest Json
+  checks Json
+  createdAt DateTime @default(now())
+  session FnirsSession @relation(fields: [sessionId], references: [id])
+  @@index([sessionId,createdAt])
+  @@map("fnirs_captures")
+}
+
+model FnirsEvent {
+  id String @id @default(cuid())
+  sessionId String
+  sequence Int
+  actorId String
+  payload Json
+  receivedAt DateTime @default(now())
+  session FnirsSession @relation(fields: [sessionId], references: [id])
+  @@unique([sessionId,sequence])
+  @@map("fnirs_events")
+}
+
+/// 每版固化输入、质检摘要和报告。版本号由同一次测评内的顺序确定。
+model FnirsAnalysis {
+  id String @id
+  sessionId String
+  version Int
+  revision Int
+  snapshot Json
+  summary Json
+  report Json
+  createdAt DateTime @default(now())
+  session FnirsSession @relation(fields: [sessionId], references: [id])
+  @@unique([sessionId,version])
+  @@map("fnirs_analyses")
+}
+
+model FnirsReference {
+  id String @id @default(cuid())
+  version String @unique
+  scope String
+  activeScope String? @unique
+  state String
+  manifest Json
+  metrics Json
+  authorId String
+  approvedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@map("fnirs_references")
+}
+
+model FnirsAudit {
+  id String @id @default(cuid())
+  actorId String
+  action String
+  objectId String
+  detail Json @default("{}")
+  createdAt DateTime @default(now())
+  @@index([objectId,createdAt])
+  @@map("fnirs_audit")
 }

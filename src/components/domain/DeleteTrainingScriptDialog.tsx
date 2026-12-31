@@ -37,7 +37,7 @@ export function DeleteTrainingScriptDialog({ script, onClose, onDeleted }: {
       tone="danger"
       title="删除训练脚本"
       description={`将永久删除“${script?.name ?? ''}”及其历史版本。相关场景任务和资产会解除与该脚本的关联，继续使用相关资产开展训练前需要重新关联脚本。`}
-      confirmLabel="删除脚本"
+      confirmLabel="永久删除脚本"
       onConfirm={confirm}
       onClose={() => { if (!deleting) onClose() }}
       loading={deleting}

@@ -1,7 +1,7 @@
 import { HANDWRITING_SUPPORT, type HandwritingContext } from '../../../server/src/config/profileBasis'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Upload, Users } from 'lucide-react'
+import { ArrowLeft, Upload } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { useAbilityWorkspace } from '@/hooks/useAbilityWorkspace'
@@ -19,6 +19,7 @@ export default function AbilitySamplePage() {
   const method = sampleMethodBySlug(kind)
   const [task, setTask] = useState('')
   const [support, setSupport] = useState<HandwritingContext['support'] | ''>('')
+  const [sampleId, setSampleId] = useState('')
   const [analysis, setAnalysis] = useState<SampleAnalysisResult>()
   const handwriting = method?.key === 'handwriting_image'
   const backHref = workspace.learnerId
@@ -52,35 +53,9 @@ export default function AbilitySamplePage() {
     )
   }
 
-  if (!workspace.learners.length) {
-    return (
-      <div className="mx-auto flex min-h-[calc(100svh-7rem)] w-full max-w-page flex-col animate-fade-up">
-        <Link
-          to="/profiles/collect"
-          className="mb-3 inline-flex h-8 w-fit items-center gap-1.5 rounded-control px-2 text-label font-medium text-ink-500 transition hover:bg-ink-100 hover:text-ink-800"
-        >
-          <ArrowLeft className="size-4" />
-          返回采集与交互
-        </Link>
-        <Card className="flex flex-1 flex-col">
-          <EmptyState
-            icon={<Users />}
-            title="暂无学员档案"
-            description="先建立学员档案，再采集样本与场景交互记录。"
-            action={
-              <Link to="/learners/new">
-                <Button variant="outline">新建学员档案</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
-  }
-
   const handleUpload = async (file: File, options: MediaUploadOptions) => {
     setAnalysis(undefined)
-    const sample = await services.evidence.uploadSample(
+    const sample = sampleId ? { id: sampleId } : await services.evidence.uploadSample(
       file,
       {
         learnerId: workspace.learnerId,
@@ -92,6 +67,8 @@ export default function AbilitySamplePage() {
       },
       options.onProgress,
     )
+    setSampleId(sample.id)
+    options.onProgress(100)
     const result = await services.evidence.analyzeSample(sample.id)
     workspace.handleChanged()
     if (result.status === 'failed') {
@@ -114,6 +91,14 @@ export default function AbilitySamplePage() {
 
   return (
     <div className="mx-auto flex min-h-[calc(100svh-7rem)] w-full max-w-page flex-col animate-fade-up">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Link to={backHref} className="inline-flex items-center gap-1.5 text-label font-medium text-ink-600 hover:text-brand-600">
+          <ArrowLeft className="size-4" /> 返回采集与交互
+        </Link>
+        <span className="text-label font-semibold text-ink-800">
+          {workspace.learner.name} · {workspace.learner.code}
+        </span>
+      </div>
       <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="flex min-h-0 flex-1 flex-col p-5 sm:p-6">
           {handwriting && (
@@ -124,6 +109,7 @@ export default function AbilitySamplePage() {
                 <label className="text-caption font-medium text-ink-700">
                   任务要求
                   <input
+                    disabled={!!sampleId}
                     value={task}
                     onChange={(event) => setTask(event.target.value)}
                     maxLength={300}
@@ -135,7 +121,7 @@ export default function AbilitySamplePage() {
                   完成情况
                   <select
                     value={support}
-                    disabled={!task.trim()}
+                    disabled={!!sampleId || !task.trim()}
                     onChange={(event) => setSupport(event.target.value as HandwritingContext['support'] | '')}
                     className="mt-1 h-9 w-full rounded-control border border-line bg-surface px-3 text-body"
                   >
@@ -155,6 +141,8 @@ export default function AbilitySamplePage() {
             maxSizeMb={SAMPLE_MAX_MB}
             title="上传文件"
             description={method.uploadHint}
+            retryAnalysis={!!sampleId}
+            onFileChange={() => setSampleId('')}
             onUpload={handleUpload}
           />
           <Link to={recordsHref} className="mt-3 w-fit text-caption font-medium text-brand-600">

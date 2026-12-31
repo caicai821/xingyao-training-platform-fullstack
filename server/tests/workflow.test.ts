@@ -186,7 +186,10 @@ describe('core training workflow', () => {
       })
       expect(invalidOption.statusCode).toBe(400)
 
-      const goalScript = await createScript({ source: 'goal', learnerId: learner.id, goalId })
+      const generation = { source: 'goal', learnerId: learner.id, goalId, requestId: crypto.randomUUID() }
+      const goalScript = await createScript(generation)
+      const replay = await createScript(generation)
+      expect(replay.json().data.id).toBe(goalScript.json().data.id)
       expect(goalScript.statusCode).toBe(201)
       expect(goalScript.json().data).toMatchObject({ source: 'goal', status: 'confirmed', goalId, steps: [] })
       expect(goalScript.body).not.toContain(hidden)
@@ -550,6 +553,19 @@ describe('core training workflow', () => {
     expect(retrySucceeded.statusCode).toBe(409)
     expect(retrySucceeded.json().error.code).toBe('INVALID_STATUS_TRANSITION')
 
+    // 用当前任务的测试资产重现仅有观察计划、尚未关联脚本的情形。
+    await prisma.sceneAsset.update({ where: { id: asset.id }, data: { scriptId: null } })
+    const associate = (version: number, learnerId = asset.learnerId) => app.inject({
+      method: 'PATCH', url: '/api/v1/scene-assets/' + asset.id, headers: authHeaders(cookie),
+      payload: { scriptId, learnerId, scriptVersion: version, planJson: { steps: editedScript.json().data.steps } },
+    })
+    expect((await associate(1)).statusCode).toBe(409)
+    expect((await associate(2, 'wrong-learner')).statusCode).toBe(409)
+    const linked = await associate(2)
+    expect(linked.statusCode).toBe(200)
+    expect(linked.json().data).toMatchObject({ scriptId, learnerId: asset.learnerId })
+    expect((await associate(2)).statusCode).toBe(409)
+
     const assetUpdate = await app.inject({
       method: 'PATCH',
       url: `/api/v1/scene-assets/${asset.id}`,
@@ -795,6 +811,24 @@ describe('core training workflow', () => {
     expect(imageRef.id).toBe(file.id)
     expect(imageRef.type).toBe('image/png')
     expect(imageRef.previewUrl).toContain(file.id)
+
+    const partial = { sourceType: 'image', sceneConfig: { sceneType: '家庭客厅' }, sceneName: '待补图', prompt: '补充图片后提交', submit: false }
+    const draft = await app.inject({
+      method: 'POST', url: '/api/v1/scene-tasks', headers: authHeaders(cookie), payload: partial,
+    })
+    expect(draft.statusCode).toBe(201)
+    const original = draft.json().data
+    const complete = (submit: boolean) => app.inject({
+      method: 'PATCH', url: '/api/v1/scene-tasks/' + original.id + '/draft', headers: authHeaders(cookie),
+      payload: { ...partial, imageReferences: [{ id: file.id }], submit },
+    })
+    expect((await complete(false)).json().data).toMatchObject({ id: original.id, status: 'draft' })
+    const resumed = await complete(true)
+    expect(resumed.statusCode).toBe(200)
+    expect(resumed.json().data).toMatchObject({ id: original.id, code: original.code, status: 'pending' })
+    expect((await complete(true)).statusCode).toBe(409)
+    expect(await prisma.sceneTaskFile.count({ where: { taskId: original.id } })).toBe(1)
+    expect(await prisma.sceneTask.count({ where: { sceneName: partial.sceneName } })).toBe(1)
 
     await runTaskTick(prisma, config, providers, silentLogger)
     const finished = await app.inject({

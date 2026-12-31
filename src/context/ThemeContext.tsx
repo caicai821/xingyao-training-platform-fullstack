@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 
 export type ThemeMode = 'light' | 'dark'
@@ -53,7 +53,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme)
   const [palette, setPalette] = useState<ThemePalette>(readInitialPalette)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement
     root.dataset.theme = theme
     root.dataset.palette = palette

@@ -2,7 +2,7 @@
 
 本目录 `Desktop/XingyaoTongxing` 是**网页版**工程，同时保存网页版与桌面版共用的前端（`src/`）和后端（`server/`）源码。
 
-- 网页版日常启动：双击 `启动项目.bat`，停止用 `停止项目.bat`。
+- 网页版日常启动：安装 PowerShell 7 后双击 `启动项目.bat`，停止用 `停止项目.bat`。
 - 桌面版工程已拆分到同级目录 `../xingyao桌面版`：
   - `../xingyao桌面版/app/`：可直接运行的桌面程序；
   - `../xingyao桌面版/desktop-src/`：Electron 外壳源码与打包脚本，构建时读取本目录源码；

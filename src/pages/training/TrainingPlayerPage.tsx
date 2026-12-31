@@ -1,3 +1,4 @@
+import { useReducedMotion } from '@/hooks/useMotion'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
@@ -12,6 +13,8 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react'
+import { useAuth } from '@/context/AuthContext'
+import { TRAINING_SYNC, queueSession, sendSession, useTrainingScope } from '@/training/pending'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
@@ -20,7 +23,7 @@ import { Button, ConfirmDialog } from '@/components/ui'
 import { PhotorealStage } from '@/components/training/PhotorealStage'
 import { TrainingHUD } from '@/components/training/TrainingHUD'
 import { TherapistBar } from '@/components/training/TherapistBar'
-import { isSceneOnlyScript } from '@/lib/selectors'
+import { executableScript, isSceneOnlyScript, trainingAction } from '@/lib/selectors'
 import { compileTrainingPlan } from '@/training/compilePlan'
 import { compileClassroomRequestHelpPlan } from '@/training/plans/classroom-request-help'
 import { createDemoScript, DEMO_LEARNER_NAME, DEMO_PANORAMA_URL } from '@/training/demo'
@@ -46,7 +49,7 @@ import type {
   TrainingStepResultValue,
 } from '@/types/training'
 
-type Phase = 'intro' | 'running' | 'paused' | 'summary'
+type Phase = 'intro' | 'running' | 'paused' | 'review' | 'summary'
 
 interface ResolvedTraining {
   errorTitle?: string
@@ -85,8 +88,11 @@ export default function TrainingPlayerPage() {
   const location = useLocation()
   const isDemoRoute = location.pathname === '/training/demo'
   const navigate = useNavigate()
-  const { assets, scripts, learners, services, refreshAll } = useAppData()
+  const { assets, tasks, scripts, learners, services, refreshAll } = useAppData()
   const { toast } = useToast()
+  const { user } = useAuth()
+  const scope = useTrainingScope()
+  const [queued, setQueued] = useState(false)
 
   const resolved = useMemo<ResolvedTraining>(() => {
     if (isDemoRoute) {
@@ -115,6 +121,13 @@ export default function TrainingPlayerPage() {
       }
       const learnerId = asset.learnerId ?? script?.learnerId
       const learner = learnerId ? learners.find((item) => item.id === learnerId) : undefined
+      const action = trainingAction(asset, script, learner, tasks.find(row => row.id === asset.taskId))
+      if (action !== 'record' && action !== 'demo') {
+        return {
+          errorTitle: action === 'observe' ? '当前场景仅供观察' : action === 'arrange' ? '请先编排训练步骤' : '该场景仅可预览',
+          title: asset.name, asset, representation: asset.representation ?? 'panorama', sourceLabel: '场景资产',
+        }
+      }
       const representation = asset.representation ?? 'panorama'
       let environmentUrl: string | undefined
       if (representation === 'panorama') {
@@ -191,7 +204,7 @@ export default function TrainingPlayerPage() {
         return { errorTitle: '未找到本地场景包', title: '训练', representation: '3dgs', sourceLabel: '3DGS 场景' }
       }
       const script = pkg.scriptId ? scripts.find((item) => item.id === pkg.scriptId) : undefined
-      if (isSceneOnlyScript(script)) {
+      if (!executableScript(script)) {
         return { errorTitle: '该场景包需要关联含训练步骤的脚本', title: pkg.name, representation: '3dgs', sourceLabel: '3D 场景' }
       }
       const learnerId = pkg.learnerId ?? script?.learnerId
@@ -206,10 +219,10 @@ export default function TrainingPlayerPage() {
           sourceLabel: '3DGS 场景',
         }
       }
-      if (!learner) {
+      if (!learner || learner.status === 'archived' || learner.id !== script.learnerId) {
         return {
-          errorTitle: '缺少学员信息',
-          errorDetail: '请先在场景包或训练脚本中关联学员。',
+          errorTitle: '请核对场景包关联的学员',
+          errorDetail: '场景包和脚本需关联同一位未归档学员。',
           title: pkg.name,
           script,
           representation: '3dgs',
@@ -245,7 +258,7 @@ export default function TrainingPlayerPage() {
     }
 
     return { errorTitle: '训练入口参数缺失', title: '训练', representation: 'panorama', sourceLabel: '—' }
-  }, [assetId, packageId, isDemoRoute, assets, scripts, learners])
+  }, [assetId, packageId, isDemoRoute, assets, tasks, scripts, learners])
 
   const steps = resolved.plan?.steps ?? []
 
@@ -256,7 +269,9 @@ export default function TrainingPlayerPage() {
   const [helpLevel, setHelpLevel] = useState<PromptLevel>(0)
   const [note, setNote] = useState('')
   const [ttsEnabled, setTtsEnabled] = useState(true)
-  const [reducedMotion, setReducedMotion] = useState(false)
+  const systemReduced = useReducedMotion()
+  const [reduceCameraMotion, setReducedMotion] = useState(false)
+  const reducedMotion = systemReduced || reduceCameraMotion
   const [sessionSummary, setSessionSummary] = useState<TrainingSessionSummary | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
@@ -275,6 +290,8 @@ export default function TrainingPlayerPage() {
   const stepStartedAtRef = useRef(0)
   const pauseStartedAtRef = useRef(0)
   const pausedMsRef = useRef(0)
+  const resumeAfterDialog = useRef(false)
+  const drafts = useRef(new Map<number, Pick<TrainingStepResult, 'note' | 'helpLevel' | 'latencyMs'>>())
 
   const currentAnchor = useMemo(() => {
     if (!resolved.plan || !currentStep) return undefined
@@ -319,10 +336,11 @@ export default function TrainingPlayerPage() {
       }
       setSubmitting(true)
       setSubmitError('')
+      const input = { ...buildInteractionInput(summary, resolved.plan, resolved.taskId), expectedUserId: user?.id }
+      setQueued(queueSession(scope, input))
       try {
-        const evidence = await services.evidence.submitInteraction(
-          buildInteractionInput(summary, resolved.plan, resolved.taskId),
-        )
+        const evidence = await sendSession(scope, services.evidence, input)
+        setQueued(false)
         const title = evidence.profileFeedbackId ? '训练观察已计入画像' : '训练记录已保存'
         setSubmitStatus(title)
         await refreshAll(true)
@@ -337,8 +355,21 @@ export default function TrainingPlayerPage() {
         setSubmitting(false)
       }
     },
-    [refreshAll, resolved.isDemo, resolved.learnerId, resolved.plan, resolved.taskId, services.evidence, toast],
+    [user?.id, scope, refreshAll, resolved.isDemo, resolved.learnerId, resolved.plan, resolved.taskId, services.evidence, toast],
   )
+
+  useEffect(() => {
+    if (!scope || !queued || !sessionSummary) return
+    const onSync = (event: Event) => {
+      const { key, evidence } = (event as CustomEvent).detail
+      if (key !== scope + 'training:' + sessionSummary.id) return
+      setQueued(false)
+      setSubmitError('')
+      setSubmitStatus(evidence.profileFeedbackId ? '训练观察已计入画像' : '训练记录已保存')
+    }
+    window.addEventListener(TRAINING_SYNC, onSync)
+    return () => window.removeEventListener(TRAINING_SYNC, onSync)
+  }, [queued, scope, sessionSummary])
 
   const finish = useCallback(
     (finalResults: TrainingStepResult[], status: 'completed' | 'abandoned') => {
@@ -366,8 +397,14 @@ export default function TrainingPlayerPage() {
       })
       stopSpeaking()
       setSessionSummary(summary)
-      setPhase('summary')
-      void submitSummary(summary)
+      // 最后一步也可纠正。写入后不再允许本地撤销，避免重复计入画像。
+      if (status === 'completed') {
+        pauseStartedAtRef.current = Date.now()
+        setPhase('review')
+      } else {
+        setPhase('summary')
+        void submitSummary(summary)
+      }
     },
     [packageId, phase, resolved.asset?.id, resolved.learnerId, resolved.plan, resolved.script, steps.length, stopSpeaking, submitSummary],
   )
@@ -377,6 +414,9 @@ export default function TrainingPlayerPage() {
     sessionStartedAtRef.current = Date.now()
     stepStartedAtRef.current = Date.now()
     pausedMsRef.current = 0
+    pauseStartedAtRef.current = 0
+    drafts.current.clear()
+    setQueued(false)
     setResults([])
     setStepIndex(0)
     setHelpLevel(0)
@@ -389,9 +429,10 @@ export default function TrainingPlayerPage() {
 
   const record = useCallback(
     (value: TrainingStepResultValue) => {
-      if (!currentStep) return
+      if (!currentStep || (confirmEndOpen && value !== 'abandoned')) return
+      if (value === 'independent' && helpLevel !== 0 || value === 'prompted' && helpLevel === 0) return
       if (phase !== 'running' && !(phase === 'paused' && value === 'abandoned')) return
-      const now = Date.now()
+      const now = phase === 'paused' ? pauseStartedAtRef.current : Date.now()
       const result: TrainingStepResult = {
         stepId: currentStep.stepId,
         stepTitle: currentStep.title,
@@ -413,12 +454,32 @@ export default function TrainingPlayerPage() {
         finish(next, 'completed')
         return
       }
+      const draft = drafts.current.get(stepIndex + 1)
       setStepIndex(stepIndex + 1)
-      setHelpLevel(0)
-      stepStartedAtRef.current = now
+      setHelpLevel(draft?.helpLevel ?? 0)
+      setNote(draft?.note ?? '')
+      stepStartedAtRef.current = now - (draft?.latencyMs ?? 0)
     },
-    [currentStep, finish, helpLevel, note, phase, results, stepIndex, steps.length],
+    [confirmEndOpen, currentStep, finish, helpLevel, note, phase, results, stepIndex, steps.length],
   )
+
+  const undo = () => {
+    const previous = results.at(-1)
+    if (!previous || confirmEndOpen || (phase !== 'running' && phase !== 'review')) return
+    const now = Date.now()
+    if (phase === 'running') {
+      drafts.current.set(stepIndex, { note, helpLevel, latencyMs: Math.max(0, now - stepStartedAtRef.current) })
+    } else {
+      pausedMsRef.current += now - pauseStartedAtRef.current
+    }
+    setSessionSummary(null)
+    setResults(results.slice(0, -1))
+    setStepIndex(results.length - 1)
+    setHelpLevel(previous.helpLevel)
+    setNote(previous.note)
+    stepStartedAtRef.current = now - previous.latencyMs
+    setPhase('running')
+  }
 
   const togglePause = useCallback(() => {
     if (phase === 'running') {
@@ -435,16 +496,28 @@ export default function TrainingPlayerPage() {
     }
   }, [phase, stopSpeaking])
 
+  const askEnd = () => {
+    resumeAfterDialog.current = phase === 'running'
+    if (resumeAfterDialog.current) togglePause()
+    setConfirmEndOpen(true)
+  }
+
+  const cancelEnd = () => {
+    setConfirmEndOpen(false)
+    if (resumeAfterDialog.current) togglePause()
+  }
+
   const repeatPrompt = useCallback(() => {
     if (currentStep) speak(currentStep.promptText)
   }, [currentStep, speak])
 
   const handleHotspotClick = useCallback(
     (hotspot: { label: string }) => {
+      if (phase !== 'running' || confirmEndOpen) return
       setNote((previous) => previous || `孩子点击了「${hotspot.label}」`)
       speak(hotspot.label)
     },
-    [speak],
+    [confirmEndOpen, phase, speak],
   )
 
   useEffect(() => {
@@ -456,17 +529,30 @@ export default function TrainingPlayerPage() {
   useEffect(() => () => stopSpeaking(), [stopSpeaking])
 
   useEffect(() => {
-    if (phase !== 'running' && phase !== 'paused') return
+    if (confirmEndOpen || (phase !== 'running' && phase !== 'paused')) return
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.isContentEditable || target?.closest('input, textarea, select, [role="dialog"]')) return
+      // 按住 Enter 还会让浏览器连续点击聚焦的按钮，需要同时阻止原生重复激活。
+      if (event.repeat) {
+        if (event.key === 'Enter' || event.key === 'Backspace') event.preventDefault()
+        return
+      }
+      if (target?.closest('button, a, summary, [role="button"], [role="link"], [role="tab"]')) return
+      if (event.key.toLowerCase() === 'p') {
+        event.preventDefault()
+        togglePause()
+        return
+      }
+      if (phase !== 'running') return
       if (event.key >= '0' && event.key <= '5') {
         setHelpLevel(Number(event.key) as PromptLevel)
         return
       }
       if (event.key === 'Enter') {
         event.preventDefault()
-        record('independent')
+        record(helpLevel === 0 ? 'independent' : 'prompted')
         return
       }
       if (event.key === 'Backspace') {
@@ -479,14 +565,10 @@ export default function TrainingPlayerPage() {
         repeatPrompt()
         return
       }
-      if (event.key.toLowerCase() === 'p') {
-        event.preventDefault()
-        togglePause()
-      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [phase, record, repeatPrompt, togglePause])
+  }, [confirmEndOpen, helpLevel, phase, record, repeatPrompt, togglePause])
 
   if (resolved.errorTitle) {
     return (
@@ -564,7 +646,8 @@ export default function TrainingPlayerPage() {
               {!planTtsDisabled && (
                 <button
                   type="button"
-                  onClick={() => setTtsEnabled((value) => !value)}
+                  aria-pressed={ttsEnabled}
+                onClick={() => setTtsEnabled((value) => !value)}
                   className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] text-white/70 hover:bg-white/10"
                 >
                   {ttsEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
@@ -573,6 +656,8 @@ export default function TrainingPlayerPage() {
               )}
               <button
                 type="button"
+                disabled={systemReduced}
+                aria-pressed={reducedMotion}
                 onClick={() => setReducedMotion((value) => !value)}
                 className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] text-white/70 hover:bg-white/10"
               >
@@ -606,7 +691,7 @@ export default function TrainingPlayerPage() {
     )
   }
 
-  if (phase === 'summary' && sessionSummary) {
+  if ((phase === 'summary' || phase === 'review') && sessionSummary) {
     const durationSeconds = Math.round(sessionSummary.durationMs / 1000)
     return (
       <ScreenShell>
@@ -647,10 +732,11 @@ export default function TrainingPlayerPage() {
                   key={`${result.stepId}-${result.endedAt}`}
                   className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,0.7fr))] gap-2 border-b border-white/5 px-3 py-2 text-[11px] text-white/65 last:border-0"
                 >
-                  <span className="truncate">{result.stepTitle}</span>
+                  <span className="break-words">{result.stepTitle}</span>
                   <span>{result.result === 'independent' ? '独立' : result.result === 'prompted' ? '提示后' : result.result === 'abandoned' ? '退出' : '未完成'}</span>
                   <span>{helpLevelLabel(result.helpLevel)}</span>
                   <span>{Math.round(result.latencyMs / 1000)}s</span>
+                  {result.note && <span className="col-span-full break-words text-white/85">{result.note}</span>}
                 </div>
               ))}
             </div>
@@ -670,7 +756,7 @@ export default function TrainingPlayerPage() {
               )}
               {submitError && (
                 <span className="inline-flex items-center gap-2 text-amber-200">
-                  写入失败：{submitError}
+                  {queued ? '已保存在本机，等待同步' : '未保存，请留在本页重试'} · {submitError}
                   <button
                     type="button"
                     className="underline"
@@ -682,6 +768,15 @@ export default function TrainingPlayerPage() {
               )}
             </div>
 
+            {phase === 'review' ? (
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                <Button onClick={() => {
+                  setPhase('summary')
+                  void submitSummary(sessionSummary)
+                }}>{resolved.isDemo ? '结束演示' : '确认保存训练记录'}</Button>
+                <Button variant="ghost" className="text-white hover:bg-white/10" onClick={undo}>撤销上一步</Button>
+              </div>
+            ) : !submitting && (!submitError || queued) && (
             <div className="mt-6 flex flex-wrap gap-2">
               {resolved.isDemo ? (
                 <Link to="/scenes">
@@ -702,6 +797,8 @@ export default function TrainingPlayerPage() {
               >
                 再练一次
               </Button>
+              {!resolved.isDemo && <Link className="self-center text-label text-white/80 underline"
+                to="/records?view=training">训练记录</Link>}
               {!resolved.isDemo && (
                 <Link to={resolved.script ? `/scripts/${resolved.script.id}` : '/scripts'}>
                   <Button variant="ghost" className="text-white/55 hover:bg-white/10 hover:text-white">
@@ -710,6 +807,7 @@ export default function TrainingPlayerPage() {
                 </Link>
               )}
             </div>
+            )}
           </div>
         </div>
       </ScreenShell>
@@ -718,30 +816,17 @@ export default function TrainingPlayerPage() {
 
   return (
     <ScreenShell>
-      <div className="relative flex-1 overflow-hidden">
-        <PhotorealStage
-          representation={resolved.representation}
-          environmentUrl={resolved.environmentUrl}
-          anchor={currentAnchor}
-          reducedMotion={reducedMotion}
-          hotspots={resolved.plan?.hotspots ?? []}
-          onHotspotClick={handleHotspotClick}
-          actorUrl={resolved.actorUrl}
-          sceneRotation={resolved.plan?.sceneRotation}
-          scenePivot={resolved.plan?.scenePivot}
-          className="absolute inset-0"
-        />
-
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-ink-950/80 to-transparent px-4 py-3">
-          <div className="pointer-events-auto flex items-center gap-2">
+      <div className="relative flex flex-1 flex-col">
+        <div inert={phase === 'paused'} className="flex flex-wrap items-center justify-between gap-2 bg-ink-950 px-4 py-2.5">
+          <div className="flex min-w-0 max-w-full items-center gap-2">
             <Button
               size="sm"
               variant="ghost"
               icon={<ArrowLeft />}
               className="text-white/70 hover:bg-white/10 hover:text-white"
-              onClick={() => setConfirmEndOpen(true)}
+              onClick={askEnd}
             >
-              结束
+              结束会话
             </Button>
             <div className="min-w-0">
               <p className="truncate text-[12px] font-medium text-white/85">{resolved.title}</p>
@@ -758,6 +843,7 @@ export default function TrainingPlayerPage() {
             {!planTtsDisabled && (
               <button
                 type="button"
+                aria-pressed={ttsEnabled}
                 onClick={() => setTtsEnabled((value) => !value)}
                 className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
               >
@@ -767,27 +853,40 @@ export default function TrainingPlayerPage() {
             )}
             <button
               type="button"
+              disabled={systemReduced}
+              aria-pressed={reducedMotion}
               onClick={() => setReducedMotion((value) => !value)}
               className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
             >
               <Waves className="size-3" />
               减少动态
             </button>
-            <button
-              type="button"
-              onClick={togglePause}
-              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] text-white/65 hover:bg-white/15"
-            >
-              {phase === 'paused' ? '继续' : '暂停'}
-            </button>
+          </div>
+        </div>
+
+        <div className="relative min-h-[200px] flex-1" inert={phase === 'paused'}>
+          <div className="absolute inset-0">
+            <PhotorealStage
+              hideControls
+              representation={resolved.representation}
+              environmentUrl={resolved.environmentUrl}
+              anchor={currentAnchor}
+              reducedMotion={reducedMotion}
+              hotspots={resolved.plan?.hotspots ?? []}
+              onHotspotClick={handleHotspotClick}
+              actorUrl={resolved.actorUrl}
+              sceneRotation={resolved.plan?.sceneRotation}
+              scenePivot={resolved.plan?.scenePivot}
+              className="h-full w-full"
+            />
           </div>
         </div>
 
         {phase === 'paused' && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-ink-950/60 backdrop-blur-sm">
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-ink-950/60 backdrop-blur-sm">
             <div className="rounded-2xl border border-white/15 bg-ink-950/80 px-8 py-6 text-center">
               <p className="text-lg font-semibold">已暂停</p>
-              <p className="mt-1 text-[12px] text-white/50">孩子可以休息一下；计时已暂停。</p>
+              <Button variant="ghost" className="mt-4 mr-2 text-white/80" onClick={askEnd}>结束训练</Button>
               <Button
                 className="mt-4 bg-brand-600 text-white hover:bg-brand-700"
                 icon={<Play />}
@@ -800,14 +899,15 @@ export default function TrainingPlayerPage() {
         )}
 
         {currentStep && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 p-4">
+          <div inert={phase === 'paused'} className="px-4 py-3">
             <div className="mx-auto flex max-w-[1500px] flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
               <TrainingHUD
+                reducedMotion={reducedMotion}
                 step={currentStep}
                 stepIndex={stepIndex}
                 totalSteps={steps.length}
                 onRepeat={repeatPrompt}
-                ttsEnabled={ttsEnabled}
+                ttsEnabled={ttsEnabled && phase === 'running'}
                 ttsDisabled={planTtsDisabled}
               />
               <div className="xl:max-w-2xl xl:flex-1">
@@ -817,12 +917,10 @@ export default function TrainingPlayerPage() {
                   note={note}
                   onNote={setNote}
                   onResult={record}
-                  onRepeat={repeatPrompt}
                   onPause={togglePause}
                   paused={phase === 'paused'}
-                  onEnd={() => setConfirmEndOpen(true)}
+                  onUndo={results.length ? undo : undefined}
                   observationKeys={currentStep.observationKeys}
-                  allowRepeat={!planTtsDisabled && Boolean(currentStep.promptText.trim())}
                 />
               </div>
             </div>
@@ -833,14 +931,14 @@ export default function TrainingPlayerPage() {
       <ConfirmDialog
         open={confirmEndOpen}
         title="结束本次训练？"
-        description="已完成的步骤会保留，并按“提前结束”写入交互证据。"
-        confirmLabel="结束并记录"
+        description={resolved.isDemo ? '演示不会写入学员档案。' : '保留已完成的步骤，本次训练将记为提前结束。'}
+        confirmLabel={resolved.isDemo ? '结束演示' : '结束并记录'}
         tone="danger"
         onConfirm={() => {
           setConfirmEndOpen(false)
           record('abandoned')
         }}
-        onClose={() => setConfirmEndOpen(false)}
+        onClose={cancelEnd}
       />
     </ScreenShell>
   )

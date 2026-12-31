@@ -96,9 +96,6 @@ export function Scanning3DStage({
         {/* 中心全息三维线框与点云粒子示意 */}
         <div className="absolute inset-0 flex items-center justify-center">
           <div className="relative size-36 sm:size-44">
-            {/* 旋转全息罗盘雷达圈 */}
-            <div className="absolute inset-0 rounded-full border border-cyan-500/25 border-dashed animate-[spin_24s_linear_infinite]" />
-            <div className="absolute inset-4 rounded-full border border-sky-400/20 animate-[spin_16s_linear_infinite_reverse]" />
 
             {/* 中心等轴 3D 线框立方体 */}
             <svg
@@ -128,7 +125,6 @@ export function Scanning3DStage({
                 strokeWidth="1.2"
               />
               {/* 中心高斯辐射源呼吸点 */}
-              <circle cx="80" cy="74" r="3.5" fill="#22d3ee" className="animate-ping opacity-75" />
               <circle cx="80" cy="74" r="3" fill="#ffffff" />
 
               {/* 3D 点云离散粒子 */}
@@ -162,7 +158,7 @@ export function Scanning3DStage({
             AI 3D 场景生成
           </span>
           <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-white/5 px-2 py-0.5 text-[10px] text-white/55 backdrop-blur-xs">
-            <Radio className="size-3 text-cyan-400 animate-pulse" />
+            <Radio className="size-3 text-cyan-400" />
             激光雷达与点云扫描中
           </span>
         </div>
@@ -199,8 +195,8 @@ export function Scanning3DStage({
         {/* 激光光感动态进度条 */}
         <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80 p-[1px] shadow-inner">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-sky-500 via-cyan-400 to-emerald-400 shadow-[0_0_10px_rgba(34,211,238,0.8)] transition-[width] duration-500 ease-out"
-            style={{ width: `${Math.max(0, Math.min(100, progress))}%` }}
+            className="h-full rounded-full bg-gradient-to-r from-sky-500 via-cyan-400 to-emerald-400 shadow-[0_0_10px_rgba(34,211,238,0.8)] motion-fill"
+            style={{ transform: 'scaleX(' + Math.max(0, Math.min(1, progress / 100)) + ')' }}
           />
         </div>
 

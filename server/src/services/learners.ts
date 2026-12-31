@@ -80,17 +80,16 @@ export async function updateLearner(
   input: LearnerUpdateInput,
   actorId: string,
 ) {
-  const existing = await requireLearner(prisma, id, { allowArchived: true })
+  await requireLearner(prisma, id)
   const { nickname, status, ...fields } = input
   const data: Prisma.LearnerUpdateInput = { ...fields }
   if (nickname !== undefined) data.nickname = nickname.trim() || null
   if (status !== undefined) {
     data.status = statusMap[status]
-    data.archivedAt = status === 'archived' ? (existing.archivedAt ?? new Date()) : null
   }
 
   return prisma.$transaction(async (tx) => {
-    const learner = await tx.learner.update({ where: { id }, data })
+    const learner = await tx.learner.update({ where: { id, status: { not: 'ARCHIVED' } }, data })
     await addActivity(tx, {
       type: 'LEARNER',
       title: '学员档案已更新',
@@ -122,5 +121,19 @@ export async function archiveLearner(
       actorId,
     })
     return archived
+  })
+}
+
+export async function restoreLearner(prisma: PrismaClient, id: string, actorId: string) {
+  return prisma.$transaction(async tx => {
+    const restored = await tx.learner.update({
+      where: { id, status: 'ARCHIVED' },
+      data: { status: 'ACTIVE', archivedAt: null },
+    })
+    await addActivity(tx, {
+      type: 'LEARNER', title: '学员档案已恢复', detail: restored.name,
+      link: '/learners/' + id, actorId,
+    })
+    return restored
   })
 }

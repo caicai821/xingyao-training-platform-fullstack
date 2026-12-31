@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import type { Learner, SceneTask, SceneTaskStatus } from '@/types'
-import { Button } from '@/components/ui'
+import { AnimatedNumber, Button } from '@/components/ui'
 import { ProgressBar } from '@/components/ui/feedback'
 import { SourceTypeBadge, TaskStatusBadge } from '@/components/domain/StatusBadges'
 import { ScenePreview } from '@/components/domain/ScenePreview'
@@ -16,7 +16,7 @@ const columns: {
 }[] = [
   { key: 'draft', label: '草稿', dot: 'bg-ink-300', statuses: ['draft'] },
   { key: 'queue', label: '待排队', dot: 'bg-warning-500', statuses: ['pending', 'queued'] },
-  { key: 'generating', label: '生成中', dot: 'bg-brand-500', statuses: ['generating'] },
+  { key: 'generating', label: '处理中', dot: 'bg-brand-500', statuses: ['generating'] },
   { key: 'succeeded', label: '已完成', dot: 'bg-success-500', statuses: ['succeeded'] },
   { key: 'failed', label: '失败或取消', dot: 'bg-danger-500', statuses: ['failed', 'cancelled'] },
 ]
@@ -33,7 +33,9 @@ export function TaskBoard({
   return (
     <div className="flex gap-3 overflow-x-auto pb-2">
       {columns.map((column) => {
-        const tasks = rows.filter((task) => column.statuses.includes(task.status))
+        const tasks = rows.filter((task) => task.notice?.code === 'CANCEL_PENDING'
+          ? column.key === 'generating'
+          : column.statuses.includes(task.status))
         const visible = tasks.slice(0, COLUMN_LIMIT)
         return (
           <div
@@ -58,7 +60,7 @@ export function TaskBoard({
                   <Link
                     key={task.id}
                     to={`/scenes/tasks/${task.id}`}
-                    className="group block rounded-xl border border-line bg-white p-3 shadow-[0_1px_2px_rgba(24,52,93,0.03)] transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+                    className="group block rounded-xl border border-line bg-white p-3 shadow-[0_1px_2px_rgba(24,52,93,0.03)] transition motion-safe:hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
                   >
                     {task.status === 'succeeded' && (
                       <ScenePreview
@@ -105,7 +107,7 @@ export function TaskBoard({
                       <div className="mt-2 flex items-center gap-2">
                         <ProgressBar value={task.progress} size="sm" animated className="flex-1" />
                         <span className="tnum shrink-0 text-caption text-brand-600">
-                          {task.progress}%
+                          <AnimatedNumber value={task.progress} />%
                         </span>
                       </div>
                     )}
@@ -114,7 +116,7 @@ export function TaskBoard({
                       <span className="text-caption text-ink-300">
                         {relativeTime(task.createdAt)}
                       </span>
-                      <TaskStatusBadge status={task.status} />
+                      <TaskStatusBadge task={task} />
                     </div>
                   </Link>
                 )

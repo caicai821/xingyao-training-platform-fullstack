@@ -27,11 +27,11 @@ export function ArchiveSceneTaskDialog({
     try {
       await services.tasks.archive(task.id)
       removeTask(task.id)
-      toast({ title: '任务记录已移除' })
+      toast({ title: '任务记录已归档' })
       onClose()
       onArchived?.()
     } catch (cause) {
-      toast({ tone: 'error', title: '移除任务失败', description: errorMessage(cause) })
+      toast({ tone: 'error', title: '归档任务失败', description: errorMessage(cause) })
     } finally {
       setArchiving(false)
     }
@@ -40,9 +40,9 @@ export function ArchiveSceneTaskDialog({
   return (
     <ConfirmDialog
       open={Boolean(task)}
-      title="移除场景任务记录"
-      description={task ? `「${task.sceneName}」将从任务列表移除。` : undefined}
-      confirmLabel="确认移除"
+      title="归档场景任务记录"
+      description={task ? `「${task.sceneName}」将从任务列表移至已归档。` : undefined}
+      confirmLabel="确认归档"
       tone="danger"
       loading={archiving}
       onConfirm={() => void archive()}

@@ -25,6 +25,8 @@ export function testConfig(overrides: Partial<Record<string, string>> = {}): App
     ENABLE_TASK_RUNNER: 'false',
     DOCS_ENABLED: 'false',
     UPLOAD_DIR: './.test-uploads',
+    // 本机持久化的网页模型配置也会覆盖 mock，测试不读取个人直连设置。
+    MODEL_SETTINGS_DIR: './.test-uploads/model-settings',
     COOKIE_SECURE: 'false',
     MOCK_SCENE_QUEUE_MS: '0',
     MOCK_SCENE_GENERATE_MS: '0',

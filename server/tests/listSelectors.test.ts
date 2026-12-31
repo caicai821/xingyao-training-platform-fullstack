@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { dailySeries, weeklySeries } from '../../src/lib/metrics'
-import { latestAssessmentFor, latestProfileFor, learnerSummaries, matchesTask } from '../../src/lib/selectors'
+import { latestAssessmentFor, latestProfileFor, learnerSummaries, matchesTask, trainingAction, isTaskActive, taskStatusLabel, pendingConfirmations } from '../../src/lib/selectors'
 import { groupById } from '../../src/lib/utils'
-import type { AbilityAssessment, AbilityProfile, Learner, SceneTask } from '../../src/types'
+import type { AbilityAssessment, AbilityProfile, Learner, SceneTask, SceneAsset, TrainingScript } from '../../src/types'
 import { matchSceneAssets, sceneSearchGroups } from '../src/services/sceneMatching.js'
 
 describe('列表关联与趋势', () => {
@@ -57,5 +57,34 @@ describe('列表关联与趋势', () => {
     assets[0].name = '书柜'
     assets[1].description = '书架'
     expect(matchSceneAssets(assets, ['书架']).map(({ score }) => score)).toEqual([5, 4])
+  })
+})
+
+describe('统一操作入口', () => {
+  it('只有可播放、已编排、与当前学员一致的分步脚本可以记录训练', () => {
+    const learner = { id: 'a', status: 'active' } as Learner
+    const script = { id: 's', status: 'confirmed', learnerId: 'a', steps: [{ id: 'first' }] } as TrainingScript
+    const asset = { scriptId: 's', learnerId: 'a', previewUrl: '/a.jpg', planJson: { steps: [{}] } } as SceneAsset
+    expect(trainingAction(asset, script, learner)).toBe('record')
+    expect(trainingAction({ ...asset, isDemo: true }, script, learner)).toBe('demo')
+    expect(trainingAction({ ...asset, representation: 'glb', sceneFileUrl: '/file.glb' }, script, learner)).toBe('preview')
+    expect(trainingAction({ ...asset, planJson: undefined }, script, learner)).toBe('arrange')
+    expect(trainingAction(asset, { ...script, source: 'goal' }, learner)).toBe('preview')
+    expect(trainingAction(asset, { ...script, source: 'profile' }, learner)).toBe('preview')
+    expect(trainingAction(asset, script, { ...learner, id: 'b' })).toBe('observe')
+    expect(trainingAction(asset, script, { ...learner, status: 'archived' })).toBe('observe')
+    expect(trainingAction(asset, undefined, learner)).toBe('observe')
+    expect(trainingAction(asset, script, learner, { result: { roamPreview: {} } } as SceneTask)).toBe('roam')
+  })
+
+  it('待确认事项排除已归档学员，取消中的任务继续刷新直到得到结论', () => {
+    const learners = new Map([['a', { id: 'a', status: 'active' } as Learner], ['b', { id: 'b', status: 'archived' } as Learner]])
+    const scripts = ['a', 'b'].map(learnerId => ({ learnerId, status: 'generated' } as TrainingScript))
+    expect(pendingConfirmations(learners, [], scripts).pending).toEqual([scripts[0]])
+    const cancelled = { status: 'cancelled' } as SceneTask
+    const stopping = { ...cancelled, notice: { code: 'CANCEL_PENDING', message: '等待确认' } }
+    const unknown = { ...cancelled, notice: { code: 'CANCEL_UNCONFIRMED', message: '未确认' } }
+    expect([stopping, unknown, cancelled].map(isTaskActive)).toEqual([true, false, false])
+    expect([stopping, unknown, cancelled].map(taskStatusLabel)).toEqual(['正在停止', '平台已取消，外部停止未确认', '已停止'])
   })
 })

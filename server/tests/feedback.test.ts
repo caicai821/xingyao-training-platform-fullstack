@@ -93,6 +93,52 @@ describe('交互证据反馈闭环', () => {
     return response.json().data as { id: string }
   }
 
+  it('会话平均提示等级按原值入库，同一会话补传不重复写入', async () => {
+    const { id: learnerId } = await createLearner()
+    for (const [eventType, helpLevel] of [['task_completed', 0.5], ['abandoned', 0.7]] as const) {
+      const sessionId = 'session-' + eventType
+      const idempotencyKey = 'training:' + sessionId
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await app.inject({
+          method: 'POST',
+          url: '/api/v1/interaction-evidence',
+          headers: authHeaders(cookie),
+          payload: { learnerId, sessionId, idempotencyKey, eventType, metrics: { helpLevel } },
+        })
+        expect(response.statusCode).toBe(201)
+        expect(response.json().data.evidence.metrics.helpLevel).toBe(helpLevel)
+      }
+      const rows = await prisma.interactionEvidence.findMany({ where: { learnerId, sessionId } })
+      expect(rows).toHaveLength(1)
+      expect(rows[0].metrics).toEqual({ helpLevel })
+    }
+  })
+
+  it('逐步备注只允许记录账号回看，不能通过重放或变更账号读取', async () => {
+    const { id: learnerId } = await createLearner()
+    const guide = await login(app, 'guide')
+    const now = new Date().toISOString()
+    const steps = ['第一步备注', '第二步备注'].map((note, i) => ({
+      stepId: String(i), stepTitle: '观察', note, startedAt: now, endedAt: now,
+      latencyMs: 1000, helpLevel: i, result: i ? 'prompted' : 'independent',
+    }))
+    const payload = { learnerId, sessionId: 'notes', idempotencyKey: 'training:notes', metrics: { steps, helpLevel: 0.5 } }
+    const submit = (token: string, body = payload) => app.inject({
+      method: 'POST', url: '/api/v1/interaction-evidence', headers: authHeaders(token), payload: body,
+    })
+    const history = (token: string) => app.inject({
+      method: 'GET', url: '/api/v1/training-sessions', headers: authHeaders(token),
+    })
+    expect((await submit(cookie)).statusCode).toBe(201)
+    expect((await submit(guide)).statusCode).toBe(409)
+    expect((await history(guide)).json().data).toEqual([])
+    const saved = (await history(cookie)).json().data
+    expect(saved).toHaveLength(1)
+    expect(saved[0].metrics).toEqual(payload.metrics)
+    expect(JSON.stringify(saved[0].observationScores)).not.toContain('备注')
+    expect((await submit(cookie, { ...payload, metrics: { helpLevel: 0.5, steps: [{ ...steps[0], helpLevel: 0.5 }] } })).statusCode).toBe(400)
+  })
+
   /** 建立一份「已确认」画像，作为反馈闭环的起点 */
   async function setupConfirmedProfile() {
     const learner = await createLearner()

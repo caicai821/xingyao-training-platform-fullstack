@@ -232,11 +232,11 @@ export function DirectModelSettings({ demoMode }: { demoMode: boolean }) {
               测试连接
             </Button>
             <Button type="submit" icon={<Save />} loading={pending === 'save'} disabled={!ready || Boolean(pending)}>
-              {saved?.enabled ? '保存并生效' : '保存并启用'}
+              {desktop ? '保存模型配置并重启后台' : saved?.enabled ? '保存并生效' : '保存并启用'}
             </Button>
             {saved?.enabled && (
               <Button type="button" variant="ghost" title={desktop ? '停用后使用已配置的 AI 网关或桌面默认设置' : '停用后恢复使用后端环境配置'} onClick={() => void save(false)} loading={pending === 'disable'} disabled={Boolean(pending)}>
-                停用直连
+                {desktop ? '停用直连并重启后台' : '停用直连'}
               </Button>
             )}
           </div>

@@ -1,6 +1,6 @@
+import { useContentChange } from '@/hooks/useMotion'
 import { Eye, Hand, Hourglass, MessageCircle, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui'
-import { cn } from '@/lib/utils'
 import type { TrainingStepPlan } from '@/types/training'
 
 const interactionMeta = {
@@ -15,6 +15,7 @@ const interactionMeta = {
 export function TrainingHUD({
   step,
   stepIndex,
+  reducedMotion,
   totalSteps,
   onRepeat,
   ttsEnabled,
@@ -22,6 +23,7 @@ export function TrainingHUD({
 }: {
   step: TrainingStepPlan
   stepIndex: number
+  reducedMotion: boolean
   totalSteps: number
   onRepeat: () => void
   ttsEnabled: boolean
@@ -30,8 +32,9 @@ export function TrainingHUD({
   const meta = interactionMeta[step.interaction.kind] ?? interactionMeta.therapist_record
   const Icon = meta.icon
   const hasPrompt = Boolean(step.promptText.trim())
+  const changeRef = useContentChange<HTMLDivElement>(stepIndex, reducedMotion ? 0 : undefined)
   return (
-    <div className="pointer-events-auto w-full max-w-xl rounded-2xl border border-white/15 bg-ink-950/72 p-5 text-white shadow-2xl backdrop-blur-md sm:p-6">
+    <div ref={changeRef} className="pointer-events-auto w-full max-w-xl rounded-2xl border border-white/15 bg-ink-950/72 p-4 text-white shadow-2xl backdrop-blur-md xl:p-5">
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/55">
         <span className="rounded-full bg-white/10 px-2.5 py-1">
           第 {stepIndex + 1} / {totalSteps} 步
@@ -56,24 +59,18 @@ export function TrainingHUD({
           本步骤不播放语音，治疗师按画面与观察点记录即可。
         </p>
       )}
-      {hasPrompt && !ttsDisabled && (
+      {hasPrompt && !ttsDisabled && ttsEnabled && (
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button
             size="sm"
             variant="outline"
             icon={<Volume2 />}
             onClick={onRepeat}
-            disabled={!ttsEnabled}
-            className={cn(
-              'border-white/20 bg-white/5 text-white hover:bg-white/15 hover:text-white',
-              !ttsEnabled && 'opacity-40',
-            )}
+            title="再听一遍 (R)"
+            className="border-white/20 bg-white/5 text-white hover:bg-white/15 hover:text-white"
           >
             再听一遍
           </Button>
-          <span className="text-[10px] text-white/35">
-            提示一次只呈现一个指令；治疗师可暂停、重复或降级提示。
-          </span>
         </div>
       )}
     </div>

@@ -12,6 +12,7 @@ import {
 } from '../schemas/index.js'
 import {
   archiveLearner,
+  restoreLearner,
   createLearner,
   getLearner,
   listLearners,
@@ -110,6 +111,18 @@ export async function learnerRoutes(app: FastifyInstance, deps: RouteDeps) {
         request.body,
         actor.id,
       )
+      return sendData(reply, serializeLearner(learner))
+    },
+  )
+
+  server.post(
+    '/learners/:id/restore',
+    {
+      schema: { tags: ['学员档案'], summary: '恢复归档学员为在训（管理员）', params: idParamsSchema },
+      preHandler: [deps.requireAuth, deps.requireAdminRole],
+    },
+    async (request, reply) => {
+      const learner = await restoreLearner(deps.prisma, request.params.id, currentUser(request).id)
       return sendData(reply, serializeLearner(learner))
     },
   )

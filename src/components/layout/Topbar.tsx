@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { isTaskActive } from '@/lib/selectors'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useContentChange, usePresence } from '@/hooks/useMotion'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   Bell,
@@ -34,33 +36,45 @@ interface SearchResult {
 }
 
 export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
-  const { learners, scripts, assets, tasks, activities, settings } = useAppData()
+  const { learners, scripts, assets, tasks, activities, settings, updateSettings } = useAppData()
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const isLive = settings.apiMode === 'live'
-  const displayName = isLive ? (user?.displayName ?? '未登录') : '星耀童行管理员'
-  const roleName = isLive ? (user ? roleLabel[user.role] : '') : '系统管理员'
+  const displayName = isLive ? (user?.displayName ?? '未登录') : '本地体验'
+  const roleName = isLive ? (user ? roleLabel[user.role] : '') : '本地数据'
   const showRole = roleName && roleName !== displayName
   const [searchOpen, setSearchOpen] = useState(false)
+  const searchField = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    if (searchOpen) searchField.current?.focus({ preventScroll: true })
+  }, [searchOpen])
   const [query, setQuery] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
 
+  const notificationsVisible = usePresence(notificationsOpen ? true : null)
+  const menuVisible = usePresence(menuOpen ? true : null)
+  const accountVisible = usePresence(accountOpen ? true : null)
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        setMenuOpen(false)
+        setAccountOpen(false)
+        setNotificationsOpen(false)
         setSearchOpen(true)
+      } else if (event.key === 'Escape') {
+        setMenuOpen(false)
+        setAccountOpen(false)
+        setNotificationsOpen(false)
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [])
 
-  const activeTasks = tasks.filter((task) =>
-    ['pending', 'queued', 'generating'].includes(task.status),
-  ).length
+  const activeTasks = tasks.filter(isTaskActive).length
 
   const groups = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -117,6 +131,12 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
     ].filter((group) => group.items.length > 0)
   }, [assets, learners, query, scripts, tasks])
 
+  // 搜索词变化时保持输入框位置，仅在提示、无结果和匹配列表之间切换时反馈。
+  const resultArea = useContentChange<HTMLDivElement>(!query.trim() ? 'idle' : groups.length ? 'matches' : 'empty')
+  useLayoutEffect(() => {
+    if (resultArea.current) resultArea.current.scrollTop = 0
+  }, [query, resultArea])
+
   const go = (to: string) => {
     setSearchOpen(false)
     setQuery('')
@@ -148,6 +168,15 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
       </IconButton>
 
       <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
+        {!isLive && (
+          <button
+            type="button"
+            onClick={() => { updateSettings({ apiMode: 'live' }); go('/dashboard') }}
+            className="shrink-0 rounded-control bg-warning-50 px-2 py-1 text-caption font-medium text-warning-700 hover:bg-warning-100"
+          >
+            本地体验<span className="block sm:inline"> · 返回正式工作区</span>
+          </button>
+        )}
         <div className="sm:relative">
           <IconButton
             label="通知"
@@ -163,10 +192,10 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               <span className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-starlight-gold ring-2 ring-surface" aria-hidden="true" />
             )}
           </IconButton>
-          {notificationsOpen && (
-            <>
+          {notificationsVisible && (
+            <div className="contents motion-menu" inert={!notificationsOpen} data-open={notificationsOpen}>
               <div className="fixed inset-0 z-40" onClick={() => setNotificationsOpen(false)} />
-              <div className="absolute top-full right-4 z-50 mt-2 w-[21rem] max-w-[calc(100vw-2rem)] origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop animate-dropdown-enter sm:right-0">
+              <div className="absolute top-full right-4 z-50 mt-2 w-[21rem] max-w-[calc(100vw-2rem)] origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop motion-popover sm:right-0">
                 <div className="flex items-center justify-between border-b border-line/70 bg-ink-50/40 px-4 py-3">
                   <p className="text-label font-semibold text-ink-900">最近动态</p>
                   {activeTasks > 0 && <Badge tone="brand" className="tnum">{activeTasks} 个任务进行中</Badge>}
@@ -199,7 +228,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
                   查看全部记录
                 </Link>
               </div>
-            </>
+            </div>
           )}
         </div>
 
@@ -235,17 +264,17 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           >
             <Plus className="glass-action-glyph" strokeWidth={2} aria-hidden="true" />
           </IconButton>
-          {menuOpen && (
-            <>
+          {menuVisible && (
+            <div className="contents motion-menu" inert={!menuOpen} data-open={menuOpen}>
               <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-              <div className="absolute right-0 top-full z-50 mt-2 w-60 origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md py-1.5 shadow-pop animate-dropdown-enter">
+              <div className="absolute -right-10 sm:right-0 top-full z-50 mt-2 w-60 origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md py-1.5 shadow-pop motion-popover">
                 <p className="px-4 pb-1 pt-1.5 text-caption font-medium tracking-[0.12em] text-ink-300">
                   快速新建
                 </p>
                 {[
                   { label: '新增学员', to: '/learners/new', icon: UserPlus },
                   { label: '创建训练目标', to: '/goals/new', icon: Target },
-                  { label: '生成训练脚本', to: '/scripts/new', icon: FileText },
+                  { label: '生成场景描述', to: '/scripts/new', icon: FileText },
                   { label: '创建 3D 场景', to: '/scenes/text', icon: Box },
                   { label: '查看场景资产库', to: '/assets', icon: ImageIcon },
                 ].map((item) => {
@@ -263,7 +292,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
                   )
                 })}
               </div>
-            </>
+            </div>
           )}
         </div>
 
@@ -292,10 +321,10 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               className={cn('hidden size-3 text-ink-400 transition sm:block', accountOpen && 'rotate-180')}
             />
           </button>
-          {accountOpen && (
-            <>
+          {accountVisible && (
+            <div className="contents motion-menu" inert={!accountOpen} data-open={accountOpen}>
               <div className="fixed inset-0 z-40" onClick={() => setAccountOpen(false)} />
-              <div className="absolute right-0 top-full z-50 mt-2 w-64 origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop animate-dropdown-enter">
+              <div className="absolute right-0 top-full z-50 mt-2 w-64 origin-top-right overflow-hidden rounded-2xl border border-line/80 bg-surface/95 backdrop-blur-md shadow-pop motion-popover">
                 <div className="flex items-center gap-2.5 border-b border-line/70 bg-ink-50/40 px-4 py-3">
                   <span className="ui-section-icon flex size-9 items-center justify-center rounded-full">
                     <UserRound className="size-4" strokeWidth={1.8} />
@@ -331,17 +360,18 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
                       if (isLive) {
                         void logout().finally(() => navigate('/login'))
                       } else {
-                        go('/login')
+                        updateSettings({ apiMode: 'live' })
+                        go('/dashboard')
                       }
                     }}
                     className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-label text-ink-500 transition hover:bg-ink-50 hover:text-ink-700"
                   >
                     <LogOut className="size-4 text-ink-400" strokeWidth={1.8} />
-                    退出登录
+                    {isLive ? '退出登录' : '返回正式工作区'}
                   </button>
                 </div>
               </div>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -358,7 +388,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
         <div className="relative">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
           <input
-            autoFocus
+            ref={searchField}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="输入姓名、编号、脚本名称或场景关键词"
@@ -376,9 +406,9 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           )}
         </div>
 
-        <div className="mt-4 max-h-[52vh] overflow-y-auto">
+        <div ref={resultArea} className="mt-4 h-[min(40dvh,18rem)] overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
           {!query.trim() ? (
-            <div className="py-10 text-center">
+            <div className="grid h-full content-center text-center">
               <div className="mx-auto flex size-10 items-center justify-center rounded-xl bg-brand-50 text-brand-500">
                 <Sparkles className="size-4" />
               </div>
@@ -387,7 +417,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
               </p>
             </div>
           ) : groups.length === 0 ? (
-            <div className="py-10 text-center text-caption text-ink-400">
+            <div className="grid h-full content-center text-center text-caption break-all text-ink-400">
               未找到与“{query}”相关的内容
             </div>
           ) : (

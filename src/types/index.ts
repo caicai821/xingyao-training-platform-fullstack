@@ -184,8 +184,8 @@ export interface TrainingScript {
 }
 
 export type PromptScriptGenerationInput =
-  | { source: 'goal'; learnerId: string; goalId: string }
-  | { source: 'profile'; learnerId: string; recommendation?: ScriptSceneRecommendation }
+  | { source: 'goal'; requestId?: string; learnerId: string; goalId: string }
+  | { source: 'profile'; requestId?: string; learnerId: string; recommendation?: ScriptSceneRecommendation }
 
 export interface ScriptGenerationInput {
   source?: undefined
@@ -262,6 +262,7 @@ export interface SceneTask {
   sourceType: SceneSourceType
   sceneName: string
   scenePurpose: string
+  verbatimPrompt?: boolean
   prompt?: string
   learnerId?: string
   trainingGoalId?: string
@@ -284,6 +285,7 @@ export interface SceneTask {
 }
 
 export interface SceneTaskSubmitOptions {
+  draftId?: string
   submit: boolean
 }
 
@@ -340,7 +342,6 @@ export interface AppSettings {
   uploadTimeout: number
   simulateFailure: boolean
   simulateDelay: number
-  showDemoBadge: boolean
 }
 
 export interface MockDatabase {
@@ -476,12 +477,15 @@ export interface FusionOverride {
 }
 
 export interface InteractionMetrics {
+  /** 仅用于原记录人回看，不进入画像评分。 */
+  steps?: import('./training').TrainingStepResult[]
   completed?: boolean
   attempts?: number
   promptCount?: number
   durationMs?: number
   accuracy?: number
   latencyMs?: number
+  /** 单步为 0–5 整数，会话汇总为保留一位小数的平均值。 */
   helpLevel?: number
   abandoned?: boolean
   emotionEvents?: string[]

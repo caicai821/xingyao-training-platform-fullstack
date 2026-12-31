@@ -290,6 +290,15 @@ function hydrateTask(task: SceneTask): SceneTask {
   return hydrated
 }
 
+function checkSceneOwner(db: MockDatabase, task: Pick<SceneTask, 'learnerId' | 'trainingGoalId'>) {
+  const goal = task.trainingGoalId ? db.goals.find(item => item.id === task.trainingGoalId) : undefined
+  if (task.trainingGoalId && (!goal || goal.status === 'archived')) throw new Error('关联目标不可用，请更换目标')
+  if (goal && task.learnerId && goal.learnerId !== task.learnerId) throw new Error('训练目标与所选学员不匹配')
+  const owner = task.learnerId ?? goal?.learnerId
+  if (owner && findLearner(db, owner).status === 'archived') throw new Error('请先恢复学员档案')
+  return owner
+}
+
 function validateTaskSubmission(task: SceneTask) {
   if (task.sourceType === 'image' && task.imageReferences.length === 0) {
     throw new Error('提交图像场景任务前请先上传参考图片')
@@ -821,6 +830,9 @@ const evidenceService: EvidenceService = {
         .sort(byCreatedDesc),
     )
   },
+  async listTrainingSessions() {
+    return clone(loadDb().interactionEvidences.filter(item => item.metrics.steps?.length).sort(byCreatedDesc))
+  },
   async submitInteraction(input) {
     await mockWait(0.6)
     const db = loadDb()
@@ -1004,6 +1016,16 @@ export const mockServices: TrainingServices = {
     },
   },
   learners: {
+    async restore(id) {
+      await mockWait()
+      const db = loadDb()
+      const learner = findLearner(db, id)
+      if (learner.status !== 'archived') throw new Error('档案已恢复，请刷新')
+      Object.assign(learner, { status: 'active', updatedAt: nowISO() })
+      addActivity(db, { type: 'learner', title: '学员档案已恢复', detail: learner.name, link: '/learners/' + id })
+      writeDb(db)
+      return clone(learner)
+    },
     async archive(id) {
       await mockWait()
       const db = loadDb()
@@ -1035,6 +1057,7 @@ export const mockServices: TrainingServices = {
       await mockWait()
       const db = loadDb()
       const timestamp = nowISO()
+      if (input.status === 'archived') throw new Error('新档案不能直接归档')
       const learner: Learner = {
         ...input,
         id: uid('learner'),
@@ -1056,6 +1079,7 @@ export const mockServices: TrainingServices = {
       await mockWait()
       const db = loadDb()
       const learner = findLearner(db, id)
+      if (learner.status === 'archived' || input.status === 'archived') throw new Error('请从档案详情归档或恢复')
       Object.assign(learner, input, { updatedAt: nowISO() })
       addActivity(db, {
         type: 'learner',
@@ -1087,6 +1111,7 @@ export const mockServices: TrainingServices = {
       await mockWait(0.8)
       const db = loadDb()
       const learner = findLearner(db, input.learnerId)
+      if (learner.status === 'archived') throw new Error('请先恢复学员档案')
       const assessment: AbilityAssessment = {
         id: uid('assess'),
         learnerId: input.learnerId,
@@ -1148,6 +1173,7 @@ export const mockServices: TrainingServices = {
       await mockWait(2.2)
       const db = loadDb()
       const learner = findLearner(db, input.learnerId)
+      if (learner.status === 'archived') throw new Error('请先恢复学员档案')
       const fusion = recomputeFusion(db, learner.id, 'auto', false)
       const { profile, created } = upsertAutoProfile(db, learner.id, fusion, input.extraNotes)
       addActivity(db, {
@@ -1203,6 +1229,7 @@ export const mockServices: TrainingServices = {
       await mockWait()
       const db = loadDb()
       const learner = findLearner(db, input.learnerId)
+      if (learner.status === 'archived') throw new Error('请先恢复学员档案')
       const timestamp = nowISO()
       const goal: TrainingGoal = {
         ...input,
@@ -1275,6 +1302,7 @@ export const mockServices: TrainingServices = {
       await mockWait(2.2)
       const db = loadDb()
       const learner = findLearner(db, input.learnerId)
+      if (learner.status === 'archived') throw new Error('请先恢复学员档案')
       if (input.source) throw new Error('请连接后端服务后生成训练脚本')
       const content = buildScriptContent(input, learner, input.sceneConfig)
       const timestamp = nowISO()
@@ -1434,6 +1462,17 @@ export const mockServices: TrainingServices = {
   },
 
   tasks: {
+    async archived() {
+      return clone(loadDb().tasks.filter(item => item.archivedAt))
+    },
+    async restore(id) {
+      const db = loadDb()
+      const row = db.tasks.find(item => item.id === id)
+      if (!row) throw new Error('找不到该记录')
+      row.archivedAt = undefined
+      writeDb(db)
+      return clone(row)
+    },
     async providerStatus() {
       return { status: 'mock' as const }
     },
@@ -1470,6 +1509,10 @@ export const mockServices: TrainingServices = {
       await mockWait(0.7)
       const db = loadDb()
       const timestamp = nowISO()
+      const draft = options.draftId ? db.tasks.find(item => item.id === options.draftId) : undefined
+      if (options.draftId && (!draft || draft.archivedAt || draft.status !== 'draft' || draft.sourceType !== input.sourceType)) {
+        throw new Error('草稿不可用，请重新打开')
+      }
       const submitted = options.submit
       const settings = getSettings()
       const willFail = submitted && settings.simulateFailure
@@ -1487,27 +1530,29 @@ export const mockServices: TrainingServices = {
         characters: '',
       } satisfies SceneTask['sceneConfig']
       const task: SceneTask = {
-        id: uid('task'),
-        code: nextCode(db.tasks, 'RW'),
+        id: draft?.id ?? uid('task'),
+        code: draft?.code ?? nextCode(db.tasks, 'RW'),
+        verbatimPrompt: input.promptMode === 'verbatim',
         sourceType: input.sourceType,
         sceneName: input.sceneName,
         scenePurpose: input.scenePurpose ?? '',
         prompt: input.sourceType === 'script' ? undefined : input.prompt,
-        learnerId: script?.learnerId ?? input.learnerId,
+        learnerId: checkSceneOwner(db, { learnerId: script?.learnerId ?? input.learnerId, trainingGoalId: script?.goalId ?? input.trainingGoalId }),
         trainingGoalId: script?.goalId ?? input.trainingGoalId,
         scriptId: input.scriptId,
         imageReferences: prepareImageRefs(input.imageReferences),
         sceneConfig,
         status: submitted ? 'pending' : 'draft',
         progress: 0,
-        createdAt: timestamp,
+        createdAt: draft?.createdAt ?? timestamp,
         updatedAt: timestamp,
         submittedAt: submitted ? timestamp : undefined,
         isDemo: true,
         willFail,
       }
       if (submitted) validateTaskSubmission(task)
-      db.tasks.unshift(task)
+      if (draft) db.tasks[db.tasks.indexOf(draft)] = task
+      else db.tasks.unshift(task)
       addActivity(db, {
         type: 'task',
         title: submitted ? '场景任务已提交' : '场景任务草稿已保存',
@@ -1523,6 +1568,7 @@ export const mockServices: TrainingServices = {
       const task = db.tasks.find((item) => item.id === id)
       if (!task || task.archivedAt) throw new Error('未找到对应的场景任务')
       if (task.status !== 'draft') throw new Error('只能提交草稿任务')
+      checkSceneOwner(db, task)
       validateTaskSubmission(task)
       const willFail = getSettings().simulateFailure
       const timestamp = nowISO()
@@ -1547,7 +1593,9 @@ export const mockServices: TrainingServices = {
       const db = loadDb()
       const task = db.tasks.find((item) => item.id === id)
       if (!task) throw new Error('未找到对应的场景任务')
+      if (task.notice?.code.startsWith('CANCEL_')) throw new Error('生成服务尚未确认停止')
       if (task.status !== 'failed' && task.status !== 'cancelled') throw new Error('只能重试失败或已取消的任务')
+      checkSceneOwner(db, task)
       validateTaskSubmission(task)
       const timestamp = nowISO()
       task.status = 'pending'
@@ -1583,7 +1631,7 @@ export const mockServices: TrainingServices = {
       task.error = undefined
       task.willFail = false
       addActivity(db, {
-        type: 'task', title: '场景任务已取消', detail: task.sceneName, link: `/scenes/tasks/${id}`,
+        type: 'task', title: '场景任务已停止', detail: task.sceneName, link: `/scenes/tasks/${id}`,
       })
       writeDb(db)
       return hydrateTask(task)
@@ -1616,6 +1664,19 @@ export const mockServices: TrainingServices = {
   },
 
   assets: {
+    async archived() {
+      return clone(loadDb().assets.filter(item => item.archivedAt))
+    },
+    async restore(id) {
+      const db = loadDb()
+      const row = db.assets.find(item => item.id === id)
+      if (!row) throw new Error('找不到该记录')
+      row.archivedAt = undefined
+      const task = db.tasks.find(item => item.id === row.taskId)
+      if (task) task.archivedAt = undefined
+      writeDb(db)
+      return clone(row)
+    },
     async archive(id) {
       const db = loadDb()
       const asset = db.assets.find((item) => item.id === id)
@@ -1668,7 +1729,19 @@ export const mockServices: TrainingServices = {
       const db = loadDb()
       const asset = db.assets.find((item) => item.id === id)
       if (!asset) throw new Error('未找到对应的场景资产')
-      Object.assign(asset, patch, { updatedAt: nowISO() })
+      const { scriptVersion, ...changes } = patch
+      if (patch.scriptId || patch.learnerId || scriptVersion) {
+        const script = db.scripts.find(item => item.id === patch.scriptId)
+        if (!script || script.status !== 'confirmed' || !script.steps.length || asset.scriptId ||
+          script.version !== scriptVersion || script.learnerId !== patch.learnerId ||
+          (asset.learnerId && asset.learnerId !== patch.learnerId) ||
+          (asset.trainingGoalId && asset.trainingGoalId !== script.goalId) ||
+          !patch.planJson?.steps.length || !db.learners.some(item => item.id === patch.learnerId && item.status !== 'archived')) {
+          throw new Error('请核对训练脚本与学员')
+        }
+        asset.trainingGoalId = script.goalId
+      }
+      Object.assign(asset, changes, { updatedAt: nowISO() })
       writeDb(db)
       return clone(asset)
     },

@@ -1,7 +1,9 @@
-﻿param([switch]$NoBrowser, [switch]$CheckOnly)
+﻿#Requires -Version 7.0
+param([switch]$NoBrowser, [switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $serverRoot = Join-Path $root 'server'
+$env:XINGYAO_PWSH_EXE = [Environment]::ProcessPath
 . (Join-Path $PSScriptRoot 'node-runtime.ps1')
 
 function Test-RootDependencies {
@@ -53,6 +55,7 @@ try {
   Write-Host '=========================================='
   Write-Host '  Xingyao Tongxing - startup preflight'
   Write-Host '=========================================='
+  Write-Host "[check] PowerShell: $($PSVersionTable.PSVersion) ($env:XINGYAO_PWSH_EXE)"
   Write-Host "[check] Node.js: $($runtime.Version) ($($runtime.Source))"
   Write-Host "[check] Root dependencies: $(if ($rootReady) { 'ready' } else { 'missing' })"
   Write-Host "[check] Server dependencies: $(if ($serverReady) { 'ready' } else { 'missing' })"

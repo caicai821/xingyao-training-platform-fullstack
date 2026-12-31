@@ -38,7 +38,6 @@
   left: -10%;
   top: -18%;
   background: rgba(122, 187, 219, 0.32);
-  animation: spv-drift 10s ease-in-out infinite alternate;
 }
 
 .spv-glow--b {
@@ -47,7 +46,6 @@
   right: -12%;
   bottom: -24%;
   background: rgba(120, 200, 190, 0.28);
-  animation: spv-drift 12s ease-in-out infinite alternate-reverse;
 }
 
 .spv-glow--c {
@@ -56,7 +54,6 @@
   right: -8%;
   top: -12%;
   background: rgba(208, 178, 120, 0.22);
-  animation: spv-drift 11s ease-in-out infinite alternate;
 }
 
 .spv-svg {
@@ -93,14 +90,6 @@
 .spv-handwriting {
   position: absolute;
   inset: 8px 8px 46px;
-}
-
-.spv-hand-anchors g {
-  animation: spv-pulse 3.1s ease-in-out infinite;
-}
-
-.spv-hand-anchors g:nth-child(2n) {
-  animation-delay: 0.7s;
 }
 
 .spv-speed {
@@ -193,7 +182,6 @@
   border-radius: 99px;
   background: linear-gradient(180deg, #6ab4c9, #3d78ad);
   opacity: 0.72;
-  animation: spv-bar 2.8s ease-in-out infinite;
 }
 
 .spv-pitch {
@@ -211,7 +199,6 @@
   left: 34%;
   width: 1px;
   background: linear-gradient(180deg, transparent, rgba(63, 143, 159, 0.8), transparent);
-  animation: spv-playhead 4.2s ease-in-out infinite alternate;
 }
 
 .spv-time {
@@ -305,7 +292,6 @@
   border-radius: 50%;
   background: #b34a3f;
   box-shadow: 0 0 6px rgba(179, 74, 63, 0.6);
-  animation: spv-rec 1.6s ease-in-out infinite;
 }
 
 .spv-capture {
@@ -383,7 +369,6 @@
   border-bottom: 1px solid rgba(93, 200, 214, 0.65);
   background: linear-gradient(180deg, transparent, rgba(93, 200, 214, 0.13));
   pointer-events: none;
-  animation: spv-capture-scan 3.6s ease-in-out infinite;
 }
 
 .spv-capture-label {
@@ -461,83 +446,6 @@
   background: #fff;
 }
 
-.spv-joints circle {
-  animation: spv-pulse 3s ease-in-out infinite;
-}
-
-.spv-joints circle:nth-child(2n) {
-  animation-delay: 0.6s;
-}
-
-/* ------------------------------- 动效 ------------------------------- */
-
-@keyframes spv-bar {
-  0%,
-  100% {
-    transform: scaleY(0.82);
-    opacity: 0.55;
-  }
-  50% {
-    transform: scaleY(1.04);
-    opacity: 0.92;
-  }
-}
-
-@keyframes spv-playhead {
-  0% {
-    left: 18%;
-  }
-  100% {
-    left: 82%;
-  }
-}
-
-@keyframes spv-rec {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@keyframes spv-capture-scan {
-  0% {
-    top: 0;
-    opacity: 0;
-  }
-  12% {
-    opacity: 1;
-  }
-  88% {
-    opacity: 1;
-  }
-  100% {
-    top: 100%;
-    opacity: 0;
-  }
-}
-
-@keyframes spv-pulse {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-@keyframes spv-drift {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  100% {
-    transform: translate3d(5%, 4%, 0) scale(1.07);
-  }
-}
-
 /* ---------------------------- 窄卡片适配 ---------------------------- */
 
 @container (max-width: 270px) {
@@ -582,15 +490,5 @@
 
   .spv-filmstrip {
     height: 28px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spv-bars span,
-  .spv-playhead,
-  .spv-hand-anchors g,
-  .spv-joints g,
-  .spv-glow {
-    animation: none;
   }
 }

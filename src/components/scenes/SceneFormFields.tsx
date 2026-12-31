@@ -4,7 +4,6 @@ import { Button, Field, Input, SectionCard, Select, TagInput, Textarea } from '@
 import type { DescriptionForm, SceneForm } from '@/hooks/useSceneForm'
 import { COMPLEXITY_OPTIONS, SCENE_ELEMENT_VOCAB, SCENE_TYPES } from '@/lib/constants'
 import { cn } from '@/lib/utils'
-import type { SceneTaskRelationsState } from './SceneTaskRelations'
 
 export function SceneActions({
   busy, onSave, disabled, submitLabel = '提交生成',
@@ -116,14 +115,13 @@ export function SceneParameterFields({
 }
 
 export function SceneAdjustment({
-  form, update, relations: { learner, goal, script }, height,
-}: FieldProps<DescriptionForm> & { relations: SceneTaskRelationsState; height?: string }) {
+  form, update, height,
+}: FieldProps<DescriptionForm> & { height?: string }) {
   const [adjustOpen, setAdjustOpen] = useState(false)
   return (
     <>
       <SectionCard
-        title="调整场景参数"
-        description="默认采用画像派生值，展开后可按需微调。"
+        title="调整场景"
         actions={
           <Button
             size="sm"
@@ -155,20 +153,6 @@ export function SceneAdjustment({
         )}
       </SectionCard>
 
-      <SectionCard title="关联信息" description="由当前训练上下文自动带入。">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          {[
-            ['关联学员', learner?.name ?? '未关联'],
-            ['训练目标', goal?.title ?? '未关联'],
-            ['训练脚本', script?.name ?? '未关联'],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <p className="text-caption text-ink-400">{label}</p>
-              <p className="mt-0.5 text-label text-ink-700">{value}</p>
-            </div>
-          ))}
-        </div>
-      </SectionCard>
     </>
   )
 }

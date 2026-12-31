@@ -1,3 +1,4 @@
+import { useContentChange } from '@/hooks/useMotion'
 import { useState } from 'react'
 import { ChevronLeft, ChevronRight, History, RefreshCw } from 'lucide-react'
 import { EmptyState, IconButton } from '@/components/ui'
@@ -39,6 +40,7 @@ export function ProfileRevisionTimeline({
   pageSize?: number
 }) {
   const [page, setPage] = useState(0)
+  const pageRef = useContentChange<HTMLOListElement>(page)
 
   if (revisions.length === 0) {
     return <EmptyState compact icon={<History />} title="还没有画像更新记录" />
@@ -53,7 +55,7 @@ export function ProfileRevisionTimeline({
 
   return (
     <div className="flex h-full flex-col">
-      <ol className="flex-1 space-y-3">
+      <ol ref={pageRef} className="flex-1 space-y-3">
         {visible.map((item) => {
           const meta = ACTION_META[item.action] ?? { label: item.action, tone: 'neutral' }
           const note = revisionText(item)

@@ -21,6 +21,7 @@ import { useToast } from '@/context/ToastContext'
 import { errorMessage, useAsyncAction } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { DirectModelSettings } from '@/components/settings/DirectModelSettings'
+import { FnirsSettings } from '@/components/settings/FnirsSettings'
 import { DesktopGatewaySettings } from '@/components/settings/DesktopGatewaySettings'
 import { DesktopSceneSettings } from '@/components/settings/DesktopSceneSettings'
 import {
@@ -56,6 +57,7 @@ const modules = [
 
 const TAB_ITEMS = [
   { key: 'service', label: '3D场景生成服务', icon: <Boxes className="size-3.5" /> },
+  { key: 'fnirs', label: '近红外管理', icon: <Database className="size-3.5" /> },
   { key: 'ai-model', label: '能力画像分析服务', icon: <Bot className="size-3.5" /> },
   { key: 'debug', label: '演示与调试', icon: <FlaskConical className="size-3.5" /> },
   { key: 'about', label: '接口与系统信息', icon: <Database className="size-3.5" /> },
@@ -63,7 +65,7 @@ const TAB_ITEMS = [
 ]
 
 const sceneConnectionLabel = {
-  mock: '场景服务使用本地演示模式',
+  mock: '生成服务提供示例场景',
   unconfigured: '后端尚未配置场景生成服务',
   online: '场景生成服务连接正常',
   offline: '无法连接场景生成服务',
@@ -85,6 +87,7 @@ export default function SettingsPage() {
   const isDesktop = typeof window !== 'undefined' && Boolean(window.xingyao)
   const isAdmin = useIsAdmin()
   const tabs = TAB_ITEMS.filter(({ key }) => {
+    if (key === 'fnirs') return isAdmin && !isDesktop && import.meta.env.VITE_FNIRS_ENABLED !== 'false'
     if (key === 'ai-model') return isDesktop || isAdmin
     if (key === 'gateway') return isDesktop
     return true
@@ -193,7 +196,7 @@ export default function SettingsPage() {
   const restoreDefaults = () => {
     setForm({ ...DEFAULT_SETTINGS })
     setErrors({})
-    toast({ tone: 'info', title: '已恢复默认配置', description: '点击“保存配置”后生效。' })
+    toast({ tone: 'info', title: '已恢复默认配置', description: '点击“保存平台配置”后生效。' })
   }
 
   const resetData = async () => {
@@ -209,21 +212,58 @@ export default function SettingsPage() {
     }
   }
 
+  if (!isAdmin) {
+    const preview = settings.apiMode === 'mock'
+    return (
+      <div className="animate-fade-up mx-auto w-full max-w-page space-y-5">
+        <PageHeader title="工作区设置" />
+        <SectionCard title={preview ? '本地体验' : '正式工作区'} icon={<Database />}>
+          <div className="flex flex-wrap items-center gap-3">
+            {preview ? (
+              <>
+                <Button onClick={() => updateSettings({ apiMode: 'live' })}>返回正式工作区</Button>
+                <Button variant="outline" onClick={() => setResetOpen(true)}>重置本地体验数据</Button>
+              </>
+            ) : (
+              <>
+                <Button icon={<RefreshCw />} loading={sceneProbe.pending} onClick={checkSceneConnection}>
+                  检查场景生成服务
+                </Button>
+                <span role="status" className="text-label text-ink-700">{sceneConnection}</span>
+              </>
+            )}
+          </div>
+        </SectionCard>
+        <ConfirmDialog
+          open={resetOpen}
+          title="重置本地体验数据"
+          description="所有当前修改（学员档案、能力记录、训练脚本、场景任务与资产）将恢复为初始数据，且无法撤销。"
+          confirmLabel="确认重置"
+          tone="danger"
+          onConfirm={resetData}
+          onClose={() => setResetOpen(false)}
+          loading={resetting}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="animate-fade-up mx-auto w-full max-w-page space-y-5">
       <PageHeader
         title="系统设置"
         description="管理服务地址、运行模式和调试选项。"
-        actions={activeTab !== 'ai-model' && (
+        actions={(activeTab === 'service' || activeTab === 'debug') && (
           <div className="flex flex-wrap items-center gap-2">
             <Button icon={<Save />} onClick={save} loading={saving}>
-              保存配置
+              保存平台配置
             </Button>
           </div>
         )}
       />
 
-      <Tabs items={tabs} value={activeTab} onChange={selectTab} />
+      <Tabs className="settings-tabs" items={tabs} value={activeTab} onChange={selectTab} />
+      {activeTab === 'fnirs' && isAdmin && <FnirsSettings />}
 
       {activeTab === 'service' && (
         <>
@@ -268,7 +308,7 @@ export default function SettingsPage() {
           )}
 
           <SectionCard
-            title="平台服务模式"
+            title="数据工作区"
             description="选择使用本地数据或连接平台后端 API。"
             icon={<Settings2 />}
           >
@@ -276,15 +316,15 @@ export default function SettingsPage() {
               {[
                 {
                   value: 'mock' as const,
-                  title: '演示模式',
+                  title: '本地体验',
                   badge: '本地数据',
                   description: '使用本地数据，完整呈现业务流程与任务状态变化。',
-                  points: ['无需后端服务', '支持模拟成功与失败', '可一键重置数据'],
+                  points: ['无需后端服务', '支持模拟成功与失败', '仅当前标签页'],
                   icon: FlaskConical,
                 },
                 {
                   value: 'live' as const,
-                  title: '真实 API 模式',
+                  title: '正式工作区',
                   badge: '外部服务',
                   description: '通过 HTTP 请求访问已配置的服务地址，由服务层统一处理错误与超时。',
                   points: ['支持异步任务状态查询', '可获取场景结果引用', '需可访问的服务地址'],
@@ -342,11 +382,11 @@ export default function SettingsPage() {
             </div>
           </SectionCard>
 
-          <SectionCard
-            title="平台接口配置"
-            icon={<Link2 />}
-          >
-            <div className="grid gap-4 sm:grid-cols-2">
+          <details className="rounded-card border border-line bg-white p-4" open={Object.values(errors).some(Boolean) || undefined}>
+            <summary className="cursor-pointer text-label font-semibold text-ink-800">
+              <Link2 className="mx-2 inline size-4" />平台地址与超时设置
+            </summary>
+            <div className="grid gap-4 pt-4 sm:grid-cols-2">
               <Field
                 label="API 基础地址"
                 hint="例如：http://localhost:4000/api/v1，或同源路径 /api/v1"
@@ -394,12 +434,12 @@ export default function SettingsPage() {
                     )}
                   />
                   <span className="text-label text-ink-600">
-                    {settings.apiMode === 'mock' ? '演示模式运行中' : '真实 API 模式运行中'}
+                    {settings.apiMode === 'mock' ? '本地体验' : '正式工作区'}
                   </span>
                 </div>
               </Field>
             </div>
-          </SectionCard>
+          </details>
         </>
       )}
 
@@ -433,35 +473,11 @@ export default function SettingsPage() {
                   </Select>
                 </Field>
               </div>
-              <div className="border-t border-line pt-4">
-                <Toggle
-                  checked={form.showDemoBadge}
-                  onChange={(checked) => update('showDemoBadge', checked)}
-                  label="显示演示数据标识"
-                  description="在场景结果、脚本与画像等位置显示数据标识。"
-                />
-              </div>
             </div>
           </SectionCard>
 
-          <SectionCard
-            title="演示数据管理"
-            description="重置后会恢复初始学员、能力记录、训练目标、脚本、场景任务与资产；恢复默认会把配置项还原为初始值。"
-            icon={<RefreshCw />}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                icon={<RefreshCw />}
-                onClick={() => setResetOpen(true)}
-                disabled={settings.apiMode !== 'mock'}
-              >
-                重置演示数据
-              </Button>
-              <Button variant="outline" onClick={restoreDefaults}>
-                恢复默认
-              </Button>
-            </div>
+          <SectionCard title="平台配置" icon={<RefreshCw />}>
+            <Button variant="outline" onClick={restoreDefaults}>恢复默认配置</Button>
           </SectionCard>
         </>
       )}
@@ -517,16 +533,7 @@ export default function SettingsPage() {
         </>
       )}
 
-      <ConfirmDialog
-        open={resetOpen}
-        title="重置演示数据"
-        description="所有当前修改（学员档案、能力记录、训练脚本、场景任务与资产）将恢复为初始数据，且无法撤销。"
-        confirmLabel="确认重置"
-        tone="danger"
-        onConfirm={resetData}
-        onClose={() => setResetOpen(false)}
-        loading={resetting}
-      />
+
     </div>
   )
 }

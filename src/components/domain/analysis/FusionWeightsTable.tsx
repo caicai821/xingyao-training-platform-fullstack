@@ -66,7 +66,7 @@ export function FusionWeightsTable({
             </TH>
           ))}
         </THead>
-        <TBody>
+        <TBody page={page}>
           {visible.map((dimension) => (
             <TR key={dimension.key}>
               <TD

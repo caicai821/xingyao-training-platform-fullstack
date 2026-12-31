@@ -1,0 +1,158 @@
+/* CSS 与 useMotion 共用时长和曲线。退出比进入快。 */
+:root {
+  --motion-press: 75ms;
+  --motion-quick: 140ms;
+  --motion-enter: 200ms;
+  --motion-panel: 240ms;
+  --motion-exit: 150ms;
+  --motion-ease: cubic-bezier(.22, .8, .22, 1);
+}
+
+@layer base {
+  :where(button, a[href], summary, label:has(> input:is([type=checkbox], [type=radio]))) {
+    transition: color var(--motion-quick), background-color var(--motion-quick),
+      border-color var(--motion-quick), scale var(--motion-quick) var(--motion-ease);
+  }
+}
+
+@media (width < 23rem) {
+  .dashboard-page .studio-hero .studio-button {
+    padding-inline: .55rem;
+    font-size: .75rem;
+    gap: .25rem;
+  }
+}
+
+.motion-fill {
+  transform-origin: left;
+  transition: transform var(--motion-enter) var(--motion-ease), background-color var(--motion-quick);
+}
+
+/* 明暗切换共用一个滑块，图标与按钮的点击区域不移动。 */
+.app-sidebar .sb-theme {
+  position: relative;
+  isolation: isolate;
+}
+.sb-theme::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 2px auto 2px 2px;
+  width: calc(50% - 2px);
+  border-radius: inherit;
+  background: var(--color-surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+  transition: transform var(--motion-enter) var(--motion-ease);
+}
+.app-sidebar[data-theme=dark] .sb-theme::before { transform: translateX(100%); }
+.app-sidebar .sb-theme-btn[aria-pressed=true] { color: var(--sb-strong); }
+.sb-palette-swatch { background: var(--palette-key); }
+
+.motion-swap { transition: opacity var(--motion-quick); }
+.motion-thumb { transition: translate var(--motion-enter) var(--motion-ease); }
+.animate-laser-scan { top: 0; height: 100%; }
+/* 标签切换只替换相邻内容，不包裹表单或重置输入。 */
+.settings-tabs ~ :not([role=dialog]), [role=alert], .motion-feedback { animation: motion-feedback var(--motion-quick) var(--motion-ease); }
+
+@keyframes motion-feedback {
+  from { opacity: .45; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-action:enabled:active, a.ui-action:active,
+  button:where([aria-pressed], [aria-checked], [aria-label]):enabled:active:not(.glass-action, .sb-item, [role=switch]) {
+    scale: .975;
+    transition-duration: var(--motion-press);
+  }
+
+  :is(button, label, .motion-feedback, [role=status]) .lucide-check,
+  :is(.motion-feedback, [role=status]) .lucide-circle-check,
+  button :is(.lucide-eye, .lucide-eye-off, .lucide-sun, .lucide-moon, .lucide-play, .lucide-pause),
+  .sb-badge {
+    animation: motion-mark var(--motion-enter) var(--motion-ease);
+  }
+
+  input:is([type=checkbox], [type=radio]):checked:focus {
+    animation: motion-mark var(--motion-quick) var(--motion-ease);
+  }
+
+  details::details-content {
+    transition: opacity var(--motion-quick) var(--motion-ease),
+      content-visibility var(--motion-quick) allow-discrete;
+  }
+  details:not([open])::details-content { opacity: 0; }
+
+  @supports (interpolate-size: allow-keywords) {
+    .sb-appearance::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      height: auto;
+      transition: height var(--motion-enter) var(--motion-ease), opacity var(--motion-quick),
+        content-visibility var(--motion-enter) allow-discrete;
+    }
+    .sb-appearance:not([open])::details-content { height: 0; }
+  }
+}
+
+@keyframes motion-mark {
+  from { opacity: .4; scale: .82; }
+}
+
+/* 只在导航分组内插值高度，避免长报告、表格反复布局。 */
+.motion-group {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--motion-enter) var(--motion-ease), opacity var(--motion-quick);
+}
+.motion-group > div { min-height: 0; }
+.motion-group[data-open=false] { grid-template-rows: 0fr; opacity: 0; }
+
+.motion-backdrop, .motion-dialog, .motion-drawer,
+.motion-popover, .sb-flyout, .motion-toast {
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-enter);
+  transition-timing-function: var(--motion-ease);
+}
+
+.motion-backdrop { --closed: none; }
+.motion-dialog { --closed: translateY(7px) scale(.985); }
+.motion-drawer { --closed: translateX(100%); transition-duration: var(--motion-panel); }
+.motion-popover {
+  --closed: translateY(-4px) scale(.98);
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+}
+.sb-flyout { --closed: translateX(-6px); }
+.motion-toast {
+  --closed: translateY(-6px);
+  grid-template-rows: 1fr;
+  transition-property: opacity, transform, grid-template-rows, margin-bottom;
+}
+@media (width < 40rem) {
+  .motion-dialog { --closed: translateY(24px); }
+  .motion-popover { max-width: calc(100vw - 3rem); }
+}
+
+:is(.motion-menu, .motion-overlay)[data-open=false] > *,
+:is(.sb-flyout, .motion-toast)[data-open=false] {
+  opacity: 0;
+  transform: var(--closed, none);
+  transition-duration: var(--motion-exit);
+  pointer-events: none;
+}
+.motion-toast[data-open=false] { grid-template-rows: 0fr; margin-bottom: -.5rem; }
+.motion-toast[data-open=false] > div { overflow: clip; }
+
+@starting-style {
+  .motion-backdrop, .motion-dialog, .motion-drawer,
+  .motion-popover, .sb-flyout, .motion-toast {
+    opacity: 0;
+    transform: var(--closed);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-action:active { scale: none !important; translate: none !important; }
+  .animate-laser-scan, .animate-ping { display: none; }
+  details::details-content { transition: none; }
+}

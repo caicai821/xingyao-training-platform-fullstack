@@ -49,22 +49,25 @@ export function Button({
       type={type}
       data-variant={variant}
       className={cn(
-        'ui-action inline-flex select-none items-center justify-center whitespace-nowrap font-semibold active:duration-75 focus-visible:ring-[3px] active:scale-[0.985] active:translate-y-px disabled:pointer-events-none disabled:opacity-50 disabled:scale-100 disabled:translate-y-0',
+        'ui-action relative inline-flex select-none items-center justify-center whitespace-nowrap font-semibold focus-visible:ring-[3px] disabled:pointer-events-none disabled:opacity-50 disabled:scale-100 disabled:translate-y-0',
         variants[variant],
         sizes[size],
         className,
       )}
+      aria-busy={loading || undefined}
       disabled={disabled || loading}
       {...props}
     >
-      {loading ? (
-        <Loader2 className="size-3.5 animate-spin" />
-      ) : (
-        icon && <span className="flex shrink-0 items-center [&>svg]:size-3.5">{icon}</span>
+      {icon && (
+        <span className="relative flex shrink-0 items-center [&_svg]:size-3.5">
+          <span className={cn('motion-swap', loading && 'opacity-0')}>{icon}</span>
+          {loading && <Loader2 className="absolute inset-0 animate-spin" />}
+        </span>
       )}
-      {children}
-      {iconRight && !loading && (
-        <span className="flex shrink-0 items-center [&>svg]:size-3.5">{iconRight}</span>
+      {!icon && loading && <Loader2 className="absolute size-3.5 animate-spin" />}
+      {!icon && loading ? <span className="opacity-0">{children}</span> : children}
+      {iconRight && (
+        <span className={cn('motion-swap flex shrink-0 items-center [&>svg]:size-3.5', loading && 'opacity-0')}>{iconRight}</span>
       )}
     </button>
   )
@@ -91,7 +94,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        'ui-action relative inline-flex items-center justify-center rounded-control text-ink-500 active:duration-75 active:scale-95 focus-visible:ring-[3px] focus-visible:ring-brand-600/15 disabled:pointer-events-none disabled:opacity-40 disabled:scale-100 [&>svg]:size-4',
+        'ui-action relative inline-flex items-center justify-center rounded-control text-ink-500 focus-visible:ring-[3px] focus-visible:ring-brand-600/15 disabled:pointer-events-none disabled:opacity-40 disabled:scale-100 [&>svg]:size-4',
         size === 'sm' ? 'size-7' : 'size-8',
         variant === 'ghost' ? 'hover:bg-ink-100 hover:text-ink-800' : 'border border-line-strong bg-white hover:bg-ink-50 shadow-xs',
         className,

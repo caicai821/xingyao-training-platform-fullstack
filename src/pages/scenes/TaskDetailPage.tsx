@@ -1,3 +1,4 @@
+import { taskStatusLabel } from '@/lib/selectors'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
@@ -16,6 +17,7 @@ import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
+  AnimatedNumber,
   Button,
   Card,
   ConfirmDialog,
@@ -52,6 +54,7 @@ export default function TaskDetailPage() {
     refreshTasks,
     applyTask,
     taskRefreshError,
+    settings,
     loading,
     initialized,
   } = useAppData()
@@ -128,7 +131,8 @@ export default function TaskDetailPage() {
   const asset = task.assetId ? assets.find((item) => item.id === task.assetId) : undefined
   const active = ['pending', 'queued', 'generating'].includes(task.status)
   const endedEarly = task.status === 'failed' || task.status === 'cancelled'
-  const canRetry = endedEarly && task.notice?.code !== 'CANCEL_PENDING'
+  const unavailable = learner?.status === 'archived' || goal?.status === 'archived'
+  const canRetry = !unavailable && endedEarly && !task.notice?.code.startsWith('CANCEL_')
   const stageIndex =
     task.status === 'pending'
       ? 0
@@ -140,15 +144,16 @@ export default function TaskDetailPage() {
             ? 3
             : -1
 
+  const draftParams = new URLSearchParams({ draft: task.id })
+  if (task.learnerId) draftParams.set('learner', task.learnerId)
+  if (task.trainingGoalId) draftParams.set('goal', task.trainingGoalId)
+  if (task.scriptId) draftParams.set('script', task.scriptId)
+  const draftHref = '/scenes/' + task.sourceType + '?' + draftParams
+  const missing = task.sourceType === 'image' && !task.imageReferences.length
+    ? '补充参考图' : task.sourceType === 'text' && !task.prompt?.trim() ? '继续填写' : ''
+
   const submitDraft = async () => {
-    if (task.sourceType === 'image' && task.imageReferences.length === 0) {
-      toast({
-        tone: 'error',
-        title: '缺少参考图片',
-        description: '图像驱动的任务需要先上传图片，请重新创建任务并补齐图片。',
-      })
-      return
-    }
+    if (submitting) return
     setSubmitting(true)
     try {
       applyTask(await services.tasks.submit(task.id))
@@ -176,9 +181,10 @@ export default function TaskDetailPage() {
   const cancel = async () => {
     setCancelling(true)
     try {
-      applyTask(await services.tasks.cancel(task.id))
+      const result = await services.tasks.cancel(task.id)
+      applyTask(result)
       setCancelOpen(false)
-      toast({ title: '场景任务已取消' })
+      toast({ title: taskStatusLabel(result) })
     } catch (cause) {
       toast({ tone: 'error', title: '取消失败', description: errorMessage(cause) })
       void refreshTasks().catch(() => {})
@@ -205,7 +211,10 @@ export default function TaskDetailPage() {
         ]}
         meta={
           <>
-            <TaskStatusBadge status={task.status} />
+            <TaskStatusBadge task={task} />
+            {settings.apiMode === 'live' && task.status !== 'draft' && (task.isDemo || task.providerMode === 'mock') && (
+              <Badge tone="warning">示例场景</Badge>
+            )}
           </>
         }
         actions={
@@ -214,7 +223,7 @@ export default function TaskDetailPage() {
               <Button variant="outline">返回任务列表</Button>
             </Link>
             {canArchiveSceneTask(task, Boolean(asset)) && (
-              <Button variant="outline" onClick={() => setArchiveOpen(true)}>移除任务</Button>
+              <Button variant="outline" onClick={() => setArchiveOpen(true)}>归档任务</Button>
             )}
             {active && (
               <>
@@ -234,20 +243,19 @@ export default function TaskDetailPage() {
             )}
             {sceneLinks?.taskId === task.id && (
               <>
-                {task.status === 'draft' && <Link className="text-label font-semibold text-brand-700 hover:underline"
+                {!unavailable && task.status === 'draft' && <Link className="text-label font-semibold text-brand-700 hover:underline"
                   to={`/scenes/match?taskId=${encodeURIComponent(task.id)}`}>匹配场景</Link>}
                 {sceneLinks.items[0] && <Link className="text-label font-semibold text-brand-700 hover:underline"
                   to={`/scenes/match/selections/${encodeURIComponent(sceneLinks.items[0].id)}`}>打开所选场景</Link>}
               </>
             )}
-            {task.status === 'draft' && (
-              <Button
-                icon={<Send />}
-                onClick={submitDraft}
-                loading={submitting}
-              >
-                提交生成
+            {task.status === 'draft' && task.sourceType !== 'script' && (
+              <Button variant={missing ? 'primary' : 'outline'} disabled={submitting} onClick={() => navigate(draftHref)}>
+                {missing || '编辑草稿'}
               </Button>
+            )}
+            {!unavailable && task.status === 'draft' && !missing && (
+              <Button icon={<Send />} onClick={submitDraft} loading={submitting}>提交生成</Button>
             )}
             {canRetry && (
               <Button icon={<RefreshCw />} onClick={() => setRetryOpen(true)}>
@@ -268,7 +276,7 @@ export default function TaskDetailPage() {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <TaskStatusBadge status={task.status} />
+                <TaskStatusBadge task={task} />
                 <SourceTypeBadge sourceType={task.sourceType} />
                 <Badge tone="neutral">{task.sceneConfig.sceneType}</Badge>
               </div>
@@ -277,13 +285,13 @@ export default function TaskDetailPage() {
                 {task.code} · 最近更新 {relativeTime(task.updatedAt)}
               </p>
             </div>
-            {!endedEarly && task.status !== 'pending' && <div className="rounded-xl border border-line bg-ink-50/50 px-4 py-3">
+            {!endedEarly && task.status !== 'pending' && task.status !== 'draft' && <div className="rounded-xl border border-line bg-ink-50/50 px-4 py-3">
               <p className="text-caption text-ink-400">当前进度</p>
-              <p className="tnum mt-0.5 text-section font-semibold text-ink-900">{task.progress}%</p>
+              <p className="tnum mt-0.5 text-section font-semibold text-ink-900"><AnimatedNumber value={task.progress} />%</p>
             </div>}
           </div>
 
-          {!endedEarly && task.status !== 'pending' && <div className="mt-5">
+          {!endedEarly && task.status !== 'pending' && task.status !== 'draft' && <div className="mt-5">
             <ProgressBar
               value={task.progress}
               tone={task.status === 'succeeded' ? 'success' : 'brand'}
@@ -291,7 +299,7 @@ export default function TaskDetailPage() {
             />
           </div>}
 
-          {!endedEarly && <div className="mt-5 grid grid-cols-4 gap-2">
+          {!endedEarly && task.status !== 'draft' && <div className="mt-5 grid grid-cols-4 gap-2">
             {pipeline.map((label, index) => {
               const done = task.status === 'succeeded' || index < stageIndex
               const current = index === stageIndex && task.status !== 'succeeded'
@@ -327,13 +335,16 @@ export default function TaskDetailPage() {
           </div>}
         </div>
 
+        {unavailable && (task.status === 'draft' || endedEarly) && (
+          <Alert tone="warning" title={learner?.status === 'archived' ? '学员已归档，请先恢复档案' : '目标已归档，请更换目标'} />
+        )}
         {task.status === 'failed' && (
           <div className="border-t border-line px-5 py-4 sm:px-6">
             <Alert
               tone="danger"
               title="场景生成失败"
               description={task.error?.message ?? '任务未能完成，请稍后重试。'}
-              action={
+              action={canRetry &&
                 <Button size="sm" variant="outline" onClick={() => setRetryOpen(true)}>
                   重新生成
                 </Button>
@@ -353,20 +364,6 @@ export default function TaskDetailPage() {
                     查看结果
                   </Button>
                 </Link>
-              }
-            />
-          </div>
-        )}
-        {task.status === 'draft' && (
-          <div className="border-t border-line px-5 py-4 sm:px-6">
-            <Alert
-              tone="warning"
-              title="任务尚未提交"
-              description="当前配置已保存为草稿，提交后才会进入场景生成队列。"
-              action={
-                <Button size="sm" variant="outline" onClick={submitDraft} loading={submitting}>
-                  提交生成
-                </Button>
               }
             />
           </div>

@@ -10,10 +10,8 @@ import { DashboardRail } from '@/components/dashboard/DashboardRail'
 import { RecentTasksCard } from '@/components/dashboard/RecentTasksCard'
 import { SecondaryPanels } from '@/components/dashboard/SecondaryPanels'
 import { GoalTimeline } from '@/components/domain/GoalTimeline'
-import { PageHeader } from '@/components/layout/PageHeader'
 import { AnimatedNumber, Badge, Card, EmptyState, SectionCard, Tabs } from '@/components/ui'
-import { TASK_STATUS_LABELS } from '@/lib/constants'
-import { profilesAwaitingConfirmation } from '@/lib/selectors'
+import { isTaskActive, pendingConfirmations, taskStatusLabel } from '@/lib/selectors'
 
 export default function DashboardPage() {
   const { learners, profiles, goals, scripts, tasks, assets, activities } = useAppData()
@@ -48,11 +46,9 @@ export default function DashboardPage() {
     todoGroups,
     todoTotal,
   } = useMemo(() => {
-    const active = tasks.filter((task) =>
-      ['pending', 'queued', 'generating'].includes(task.status),
-    )
-    const pending = scripts.filter((script) => script.status === 'generated')
-    const unconfirmed = profilesAwaitingConfirmation(profiles)
+    const active = tasks.filter(isTaskActive)
+    const failed = tasks.filter(task => task.status === 'failed' || task.notice?.code === 'CANCEL_UNCONFIRMED')
+    const { pending, unconfirmed } = pendingConfirmations(learnerMap, profiles, scripts)
     const groups = [
       {
         key: 'profile',
@@ -72,13 +68,21 @@ export default function DashboardPage() {
         items: pending.map((script) => ({ id: script.id, title: script.name, meta: '待确认', to: `/scripts/${script.id}` })),
       },
       {
+        key: 'error',
+        label: '需核对的场景任务',
+        to: '/scenes/tasks',
+        items: failed.map(task => ({
+          id: task.id, title: task.sceneName, meta: taskStatusLabel(task), to: '/scenes/tasks/' + task.id,
+        })),
+      },
+      {
         key: 'task',
         label: '进行中的场景任务',
         to: '/scenes/tasks',
         items: active.map((task) => ({
           id: task.id,
           title: task.sceneName,
-          meta: TASK_STATUS_LABELS[task.status],
+          meta: taskStatusLabel(task),
           to: `/scenes/tasks/${task.id}`,
         })),
       },
@@ -97,10 +101,13 @@ export default function DashboardPage() {
         asset: assets.length,
       },
       todoGroups: groups,
-      todoTotal: groups.reduce((sum, group) => sum + group.items.length, 0),
+      todoTotal: unconfirmed.length + pending.length + failed.length,
     }
   }, [assets, goals, learners, learnerMap, profiles, scripts, tasks])
 
+  const summary = '需处理 ' + todoTotal + ' 项 · 进行中 ' + activeTasks.length + ' 项'
+  const canAddGoal = learners.some(learner => learner.status !== 'archived')
+  const hasScript = scripts.some(script => script.status === 'confirmed' && learnerMap.get(script.learnerId)?.status !== 'archived')
   const { recentTasks, recentScripts, recentLearners, recentActivities } = useMemo(() => {
     const byUpdated = <T extends { updatedAt: string }>(items: T[]) =>
       [...items].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
@@ -114,24 +121,31 @@ export default function DashboardPage() {
     }
   }, [activities, learners, scripts, tasks])
 
-  if (isFlow) {
-    return (
-      <div className="dashboard-page mx-auto w-full max-w-page">
-        <PageHeader
-          className="dashboard-heading border-b-0 pb-0"
-          title="训练流程与待办"
-          description="按学员查看训练目标的计划周期与到期时间，下方汇总待处理事项。"
-          actions={
-            <Link to="/goals/new" data-variant="primary" className={actionClass}>
-              <Target aria-hidden="true" />
-              新建训练目标
+  return (
+    <div className="dashboard-page mx-auto w-full max-w-page animate-fade-up">
+      <WorkspaceHero
+        title={isFlow ? '训练流程与待办' : '工作台'}
+        description={isFlow ? '按学员查看训练目标的计划周期与到期时间，下方汇总待处理事项。' : '跟进学员的训练进展、待办和场景任务。'}
+        artwork={workspaceShapePlay}
+        actions={isFlow && canAddGoal ? (
+          <Link to="/goals/new" data-variant="primary" className={actionClass}>
+            <Target aria-hidden="true" />
+            新建训练目标
+          </Link>
+        ) : (
+          <>
+            <Link to="/learners/new" className="studio-button ui-action" data-variant="primary">
+              <Users aria-hidden="true" /> 新增学员
             </Link>
-          }
-        >
-          {viewTabsBar}
-        </PageHeader>
-
-        <div className="space-y-5">
+            <Link to="/scenes/text" className="studio-button ui-action" data-variant="outline">
+              <Box aria-hidden="true" /> 创建 3D 场景
+            </Link>
+          </>
+        )}
+      />
+      <div className="my-4">{viewTabsBar}</div>
+      {isFlow ? (
+        <div className="motion-feedback space-y-5" key="flow">
           <SectionCard
             title="训练目标时间轴"
             description="横条为目标的计划周期，虚线标记今天；点击横条可查看该学员的目标。"
@@ -142,9 +156,9 @@ export default function DashboardPage() {
 
           <SectionCard
             title="待办事项"
-            description={todoTotal ? `共 ${todoTotal} 项待处理` : '分环节查看待处理内容'}
+            description={summary}
           >
-            {todoTotal === 0 ? (
+            {todoTotal === 0 && !activeTasks.length ? (
               <EmptyState
                 compact
                 icon={<CheckCircle2 />}
@@ -187,65 +201,45 @@ export default function DashboardPage() {
             )}
           </SectionCard>
         </div>
-      </div>
-    )
-  }
+      ) : (
+        <div className="motion-feedback space-y-5" key="overview">
+          <WorkflowCockpit
+            counts={counts}
+            canAddGoal={canAddGoal}
+            hasScript={hasScript}
+            pendingScripts={pendingScripts.length}
+            activeTasks={activeTasks.length}
+            generatingTasks={generatingTasks.length}
+            unconfirmedProfiles={unconfirmedProfiles}
+          />
 
-  return (
-    <div className="dashboard-page mx-auto w-full max-w-page">
-      <WorkspaceHero
-        title="工作台"
-        description="跟进学员的训练进展、待办和场景任务。"
-        artwork={workspaceShapePlay}
-        actions={
-          <>
-            <Link to="/learners/new" className="studio-button ui-action" data-variant="primary">
-              <Users aria-hidden="true" /> 新增学员
-            </Link>
-            <Link to="/scenes/text" className="studio-button ui-action" data-variant="outline">
-              <Box aria-hidden="true" /> 创建 3D 场景
-            </Link>
-          </>
-        }
-      />
-
-      <div className="my-4">{viewTabsBar}</div>
-
-      <div className="space-y-5">
-        <WorkflowCockpit
-          counts={counts}
-          pendingScripts={pendingScripts.length}
-          activeTasks={activeTasks.length}
-          generatingTasks={generatingTasks.length}
-          unconfirmedProfiles={unconfirmedProfiles}
-        />
-
-        <section
-          aria-label="工作区动态"
-          className="grid gap-5 xl:grid-cols-[minmax(0,2.1fr)_minmax(280px,1fr)] xl:items-start"
-        >
-          <div className="min-w-0 space-y-5">
-            <DashboardTrendCard
-              learners={learners}
-              scripts={scripts}
-              tasks={tasks}
-            />
-            <RecentTasksCard tasks={recentTasks} learnerMap={learnerMap} />
-            <SecondaryPanels
-              scripts={recentScripts}
-              learners={recentLearners}
-              profiles={profiles}
-            />
-          </div>
-          <aside className="order-first min-w-0 xl:order-none xl:sticky xl:top-[5.5rem]">
-            <DashboardRail
-              pendingScripts={pendingScripts}
-              activeTasks={activeTasks}
-              activities={recentActivities}
-            />
-          </aside>
-        </section>
-      </div>
+          <section
+            aria-label="工作区动态"
+            className="grid gap-5 xl:grid-cols-[minmax(0,2.1fr)_minmax(280px,1fr)] xl:items-start"
+          >
+            <div className="min-w-0 space-y-5">
+              <DashboardTrendCard
+                learners={learners}
+                scripts={scripts}
+                tasks={tasks}
+              />
+              <RecentTasksCard tasks={recentTasks} learnerMap={learnerMap} />
+              <SecondaryPanels
+                scripts={recentScripts}
+                learners={recentLearners}
+                profiles={profiles}
+              />
+            </div>
+            <aside className="order-first min-w-0 xl:order-none xl:sticky xl:top-[5.5rem]">
+              <DashboardRail
+                groups={todoGroups}
+                summary={summary}
+                activities={recentActivities}
+              />
+            </aside>
+          </section>
+        </div>
+      )}
     </div>
   )
 }

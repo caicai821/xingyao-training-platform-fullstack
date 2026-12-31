@@ -1,7 +1,7 @@
 import { isCurrentProfileEvidence } from '../../server/src/config/profileBasis'
 import { evidenceSourceWeight } from '../../server/src/config/fusionConfig'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useOutletContext, useSearchParams } from 'react-router-dom'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
@@ -9,6 +9,7 @@ import type { PsychTestResult } from '@/lib/psychTest'
 import { listPsychTestResults } from '@/lib/psychTestStore'
 import { latestAssessmentFor, latestProfileFor } from '@/lib/selectors'
 import type {
+  Learner,
   AbilityEvidence,
   ObservationSample,
   ProfileFeedback,
@@ -21,15 +22,18 @@ export interface AbilityWorkspaceOptions {
   includeSamples?: boolean
 }
 
+export function useAbilityLearner() {
+  return useOutletContext<{ learner: Learner; learners: Learner[] }>()
+}
+
 export function useAbilityWorkspace(options: AbilityWorkspaceOptions = {}) {
   const { includeEvidence = true, includeSamples = false } = options
   const [searchParams, setSearchParams] = useSearchParams()
-  const { learners, assessments, profiles, scripts, services, refreshAll } = useAppData()
+  const { assessments, profiles, scripts, services, refreshAll } = useAppData()
   const { toast } = useToast()
 
-  const learnerParam = searchParams.get('learner')
-  const learnerId = learners.find((item) => item.id === learnerParam)?.id ?? learners[0]?.id ?? ''
-  const learner = learners.find((item) => item.id === learnerId)
+  const { learners, learner } = useAbilityLearner()
+  const learnerId = learner.id
 
   const latestAssessment = useMemo(
     () => (learnerId ? latestAssessmentFor(assessments, learnerId) : undefined),

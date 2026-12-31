@@ -30,7 +30,7 @@ export default function SceneSelectionPage() {
   const returnPath = task ? `/scenes/match?taskId=${encodeURIComponent(task)}` : '/scenes/match'
 
   return (
-    <div className="mx-auto w-full max-w-page">
+    <div className="animate-fade-up mx-auto w-full max-w-page">
       <PageHeader title={selection?.scene.name ?? '所选场景'} breadcrumbs={[
         { label: '场景生成', to: '/scenes' }, { label: '个性化匹配', to: returnPath }, { label: '所选场景' },
       ]} actions={task && <Link className="text-label font-semibold text-brand-700 hover:underline" to={`/scenes/tasks/${encodeURIComponent(task)}`}>返回任务</Link>} />

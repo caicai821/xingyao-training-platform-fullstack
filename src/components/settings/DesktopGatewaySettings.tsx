@@ -239,10 +239,10 @@ export function DesktopGatewaySettings() {
               测试连接
             </Button>
             <Button size="sm" icon={<CheckCircle2 />} onClick={save} loading={saving}>
-              保存并生效
+              保存网关配置、重启后台并刷新页面
             </Button>
             <Button variant="ghost" size="sm" icon={<RefreshCw />} onClick={restart} loading={restarting}>
-              重启后台服务
+              重启后台并刷新页面
             </Button>
           </div>
 

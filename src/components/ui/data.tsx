@@ -1,12 +1,12 @@
 import {
-  useCallback,
-  useEffect,
+  useLayoutEffect,
+  useId,
   useMemo,
   useRef,
-  useState,
   type MouseEvent,
   type ReactNode,
 } from 'react'
+import { motionTiming, playMotion, useContentChange, usePresence } from '@/hooks/useMotion'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -86,81 +86,16 @@ export function SectionCard({
 
 export function AnimatedNumber({
   value,
-  duration = 600,
+  duration,
   className,
 }: {
   value: number | string
   duration?: number
   className?: string
 }) {
-  const str = String(value ?? '').trim()
-  const match = str.match(/^([^\d+-]*)([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(.*)$/)
-
-  const prefix = match ? match[1] : ''
-  const numRaw = match ? match[2] : ''
-  const suffix = match ? match[3] : ''
-
-  const hasCommas = numRaw.includes(',')
-  const targetNumber = match ? parseFloat(numRaw.replace(/,/g, '')) : NaN
-  const isDecimal = numRaw.includes('.')
-  const decimalPlaces = isDecimal ? numRaw.split('.')[1].length : 0
-
-  const [current, setCurrent] = useState(0)
-  const currentRef = useRef<number>(0)
-  const isFirstMount = useRef(true)
-
-  useEffect(() => {
-    if (isNaN(targetNumber)) return
-
-    if (duration <= 0 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setCurrent(targetNumber)
-      currentRef.current = targetNumber
-      return
-    }
-
-    const startVal = isFirstMount.current ? 0 : currentRef.current
-    isFirstMount.current = false
-    const startTime = performance.now()
-    let frameId: number
-
-    const tick = (now: number) => {
-      const elapsed = now - startTime
-      const progress = Math.max(0, Math.min(1, elapsed / duration))
-      const ease = 1 - (1 - progress) ** 3
-      const nextVal = startVal + (targetNumber - startVal) * ease
-      currentRef.current = nextVal
-      setCurrent(nextVal)
-
-      if (progress < 1) {
-        frameId = requestAnimationFrame(tick)
-      } else {
-        currentRef.current = targetNumber
-        setCurrent(targetNumber)
-      }
-    }
-
-    frameId = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(frameId)
-  }, [targetNumber, duration])
-
-  if (isNaN(targetNumber)) {
-    return <span className={className}>{value}</span>
-  }
-
-  let formatted = isDecimal ? current.toFixed(decimalPlaces) : Math.round(current).toString()
-  if (hasCommas) {
-    const parts = formatted.split('.')
-    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-    formatted = parts.join('.')
-  }
-
-  return (
-    <span className={cn('tnum transition-opacity', className)}>
-      {prefix}
-      {formatted}
-      {suffix}
-    </span>
-  )
+  // 直接显示真实值，保留符号和精度。仅在更新时提示变化。
+  const ref = useContentChange<HTMLSpanElement>(value, duration)
+  return <span ref={ref} className={cn('tnum', className)}>{value}</span>
 }
 
 export function StatStrip({
@@ -253,60 +188,63 @@ export function Tabs({
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
-  const [indicatorStyle, setIndicatorStyle] = useState<{
-    left: number
-    top: number
-    width: number
-    height: number
-  } | null>(null)
+  const indicatorRef = useRef<HTMLSpanElement>(null)
+  const lastKey = useRef(value)
+  const moving = useRef<Animation | undefined>(undefined)
+  const keys = JSON.stringify(items.map(item => item.key))
+  const hasSelection = items.some(item => item.key === value)
 
-  const updateIndicator = useCallback(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current
     const target = tabRefs.current.get(value)
-    if (!container || !target) return
+    const indicator = indicatorRef.current
+    if (!container || !indicator || !target) return
+    const changed = lastKey.current !== value
+    lastKey.current = value
 
-    const containerRect = container.getBoundingClientRect()
-    const targetRect = target.getBoundingClientRect()
-
-    if (targetRect.width === 0) return
-
-    setIndicatorStyle({
-      left: targetRect.left - containerRect.left + container.scrollLeft,
-      top: targetRect.top - containerRect.top + container.scrollTop,
-      width: targetRect.width,
-      height: targetRect.height,
-    })
-  }, [value])
-
-  useEffect(() => {
-    updateIndicator()
-    window.addEventListener('resize', updateIndicator)
-    const container = containerRef.current
-    if (container) {
-      container.addEventListener('scroll', updateIndicator, { passive: true })
-    }
-
-    const ro =
-      typeof ResizeObserver !== 'undefined' && container
-        ? new ResizeObserver(() => {
-            updateIndicator()
-          })
-        : null
-
-    if (ro && container) {
-      ro.observe(container)
-      const target = tabRefs.current.get(value)
-      if (target) ro.observe(target)
-    }
-
-    return () => {
-      window.removeEventListener('resize', updateIndicator)
-      if (container) {
-        container.removeEventListener('scroll', updateIndicator)
+    // 按钮和指示器共用滚动坐标系。切换时从当前位置接续，窗口变化时直接对齐。
+    const align = (animate: boolean) => {
+      const width = target.offsetWidth
+      if (!width) return
+      const left = target.offsetLeft
+      // 窗口变窄时即使按钮自身尺寸未变，也要确保当前项仍在可视区域。
+      const viewport = container.clientWidth
+      if (left < container.scrollLeft) container.scrollLeft = left
+      else if (left + width > container.scrollLeft + viewport) {
+        container.scrollLeft = left + width - viewport
       }
-      ro?.disconnect()
+      const before = animate ? indicator.getBoundingClientRect() : null
+      const next = animate ? target.getBoundingClientRect() : null
+      const style = indicator.style
+      const top = target.offsetTop + 'px'
+      const height = target.offsetHeight + 'px'
+      if (!animate && style.left === left + 'px' && style.width === width + 'px'
+        && (variant !== 'pill' || (style.top === top && style.height === height))) return
+      moving.current?.cancel()
+      style.left = left + 'px'
+      style.width = width + 'px'
+      if (variant === 'pill') {
+        style.top = top
+        style.height = height
+      }
+      if (before?.width && next?.width) {
+        moving.current = playMotion(indicator, [
+          { transform: 'translateX(' + (before.left - next.left) + 'px) scaleX(' + before.width / next.width + ')' },
+          { transform: 'none' },
+        ], motionTiming().enter)
+      }
     }
-  }, [updateIndicator, items, value])
+    align(changed)
+    let previousWidth = container.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (container.clientWidth !== previousWidth) moving.current?.cancel()
+      previousWidth = container.clientWidth
+      align(false)
+    })
+    observer.observe(container)
+    tabRefs.current.forEach(tab => observer.observe(tab))
+    return () => observer.disconnect()
+  }, [value, keys, variant])
 
   if (variant === 'pill') {
     return (
@@ -318,18 +256,11 @@ export function Tabs({
         )}
         role="tablist"
       >
-        {indicatorStyle && (
-          <span
-            className="ui-tab-indicator pointer-events-none absolute rounded-[10px] border border-line bg-surface transition-all duration-200 ease-out"
-            style={{
-              left: `${indicatorStyle.left}px`,
-              top: `${indicatorStyle.top}px`,
-              width: `${indicatorStyle.width}px`,
-              height: `${indicatorStyle.height}px`,
-            }}
-            aria-hidden="true"
-          />
-        )}
+        <span
+          ref={indicatorRef} hidden={!hasSelection}
+          className="ui-tab-indicator pointer-events-none absolute origin-left rounded-[10px] border border-line bg-surface"
+          aria-hidden="true"
+        />
         {items.map((item) => (
           <button
             key={item.key}
@@ -344,16 +275,14 @@ export function Tabs({
             className={cn(
               'relative z-10 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[4px] px-2.5 text-caption transition-colors',
               value === item.key
-                ? indicatorStyle
-                  ? 'font-medium text-ink-900'
-                  : 'border border-line bg-white font-medium text-ink-900'
+                ? 'font-medium text-ink-900'
                 : 'text-ink-500 hover:text-ink-800',
             )}
           >
             {item.icon}
             {item.label}
             {typeof item.count === 'number' && (
-              <span className="tnum text-caption text-ink-400">{item.count}</span>
+              <span className="tnum text-caption text-ink-400"><AnimatedNumber value={item.count} /></span>
             )}
           </button>
         ))}
@@ -367,16 +296,11 @@ export function Tabs({
       className={cn('relative flex w-full gap-5 overflow-x-auto border-b border-line scrollbar-none', className)}
       role="tablist"
     >
-      {indicatorStyle && (
-        <span
-          className="pointer-events-none absolute bottom-0 h-0.5 bg-brand-600 transition-all duration-250 ease-out"
-          style={{
-            left: `${indicatorStyle.left}px`,
-            width: `${indicatorStyle.width}px`,
-          }}
-          aria-hidden="true"
-        />
-      )}
+      <span
+        ref={indicatorRef} hidden={!hasSelection}
+        className="pointer-events-none absolute bottom-0 h-0.5 origin-left bg-brand-600"
+        aria-hidden="true"
+      />
       {items.map((item) => (
         <button
           key={item.key}
@@ -404,11 +328,8 @@ export function Tabs({
                 value === item.key ? 'text-brand-600' : 'text-ink-400',
               )}
             >
-              {item.count}
+              <AnimatedNumber value={item.count} />
             </span>
-          )}
-          {value === item.key && !indicatorStyle && (
-            <span className="absolute inset-x-0 -bottom-px h-0.5 bg-brand-600" />
           )}
         </button>
       ))}
@@ -495,8 +416,9 @@ export function TH({
   )
 }
 
-export function TBody({ children }: { children: ReactNode }) {
-  return <tbody className="bg-white">{children}</tbody>
+export function TBody({ children, page }: { children: ReactNode; page?: number | string }) {
+  const ref = useContentChange<HTMLTableSectionElement>(page)
+  return <tbody ref={ref} className="bg-white">{children}</tbody>
 }
 
 export function TR({
@@ -642,35 +564,57 @@ export function InfoGrid({
   )
 }
 
-function useTransitionMount(open: boolean, duration = 220) {
-  const [mounted, setMounted] = useState(open)
-  const [active, setActive] = useState(false)
-
-  useEffect(() => {
-    let timer: number
-    let frame1: number
-    let frame2: number
-    if (open) {
-      setMounted(true)
-      frame1 = requestAnimationFrame(() => {
-        frame2 = requestAnimationFrame(() => {
-          setActive(true)
-        })
-      })
-      return () => {
-        cancelAnimationFrame(frame1)
-        cancelAnimationFrame(frame2)
-      }
-    } else {
-      setActive(false)
-      timer = window.setTimeout(() => {
-        setMounted(false)
-      }, duration)
-      return () => window.clearTimeout(timer)
+// 多层弹窗共用滚动锁，退出过程中底层不移位。
+let scrollLocks = 0
+let previousOverflow = ''
+function useDialog<T>(open: boolean, onClose: () => void, content: T) {
+  const container = useRef<HTMLElement>(null)
+  const titleId = useId()
+  const close = useRef(onClose)
+  useLayoutEffect(() => { close.current = onClose })
+  const visible = usePresence(open ? content : null)
+  const mounted = visible !== null
+  useLayoutEffect(() => {
+    if (!mounted) return
+    if (scrollLocks++ === 0) {
+      previousOverflow = document.body.style.overflow
+      document.body.style.overflow = 'hidden'
     }
-  }, [open, duration])
-
-  return { mounted, active }
+    return () => {
+      if (--scrollLocks === 0) document.body.style.overflow = previousOverflow
+    }
+  }, [mounted])
+  useLayoutEffect(() => {
+    const panel = container.current
+    if (!open || !panel) return
+    const previous = document.activeElement
+    const isTop = () => Array.from(document.querySelectorAll('[data-open="true"] > [role="dialog"]')).at(-1) === panel
+    if (!panel.contains(previous)) panel.focus({ preventScroll: true })
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !isTop()) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (!event.repeat) close.current()
+      }
+      if (event.key !== 'Tab') return
+      const controls = Array.from(panel.querySelectorAll<HTMLElement>(
+        'button, a[href], input, textarea, select, [tabindex], [contenteditable="true"]',
+      )).filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && node.getClientRects().length > 0)
+      const first = controls[0] ?? panel
+      const last = controls.at(-1) ?? panel
+      const current = document.activeElement
+      if (current === panel || !panel.contains(current) || current === (event.shiftKey ? first : last)) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [open])
+  return { visible, container, titleId }
 }
 
 export function Modal({
@@ -690,23 +634,8 @@ export function Modal({
   footer?: ReactNode
   size?: 'sm' | 'md' | 'lg' | 'xl'
 }) {
-  const { mounted, active } = useTransitionMount(open, 200)
-
-  useEffect(() => {
-    if (!mounted) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.body.style.overflow = previous
-    }
-  }, [mounted, onClose])
-
-  if (!mounted) return null
+  const { visible, container, titleId } = useDialog(open, onClose, { title, description, children, footer })
+  if (!visible) return null
   const widths = {
     sm: 'max-w-md',
     md: 'max-w-lg',
@@ -715,45 +644,34 @@ export function Modal({
   }
 
   return createPortal(
-    <div
-      className={cn(
-        'fixed inset-0 z-[90] flex items-end justify-center p-0 sm:items-center sm:p-6',
-        !active && 'pointer-events-none',
-      )}
-    >
+    <div inert={!open} data-open={open} className="motion-overlay fixed inset-0 z-[90] flex items-end justify-center overflow-clip sm:items-center sm:p-6">
+      <div className="motion-backdrop absolute inset-0 bg-ink-950/45" onClick={onClose} />
       <div
-        className={cn(
-          'absolute inset-0 bg-ink-950/45 backdrop-blur-md transition-opacity duration-200 ease-out',
-          active ? 'opacity-100' : 'opacity-0',
-        )}
-        onClick={onClose}
-      />
-      <div
+        ref={node => { container.current = node }}
+        tabIndex={-1}
+        aria-labelledby={titleId}
         role="dialog"
         aria-modal="true"
         className={cn(
-          'relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-panel bg-white shadow-pop transition-all duration-200 ease-out sm:rounded-panel',
+          'motion-dialog relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-panel bg-white shadow-pop sm:rounded-panel',
           widths[size],
-          active
-            ? 'opacity-100 translate-y-0 scale-100'
-            : 'opacity-0 translate-y-4 sm:translate-y-2 scale-95',
         )}
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-3.5 sm:px-6">
           <div className="min-w-0">
-            <h2 className="text-section font-semibold text-ink-900">{title}</h2>
-            {description && (
-              <p className="mt-0.5 text-caption leading-[18px] text-ink-400">{description}</p>
+            <h2 id={titleId} className="text-section font-semibold text-ink-900">{visible.title}</h2>
+            {visible.description && (
+              <p className="mt-0.5 text-caption leading-[18px] text-ink-400">{visible.description}</p>
             )}
           </div>
           <IconButton label="关闭" size="sm" onClick={onClose} className="-mr-1 -mt-1">
             <X />
           </IconButton>
         </div>
-        <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6">{children}</div>
-        {footer && (
+        {visible.children != null && <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6">{visible.children}</div>}
+        {visible.footer && (
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-warm px-5 py-3 sm:px-6">
-            {footer}
+            {visible.footer}
           </div>
         )}
       </div>
@@ -801,9 +719,7 @@ export function ConfirmDialog({
         </>
       }
     >
-      <div className="rounded-lg bg-ink-50 px-4 py-3 text-caption leading-6 text-ink-500">
-        请确认该操作。确认后将立即生效，并可在相关记录中查看结果。
-      </div>
+      {null}
     </Modal>
   )
 }
@@ -825,58 +741,39 @@ export function Drawer({
   footer?: ReactNode
   size?: 'sm' | 'md' | 'lg'
 }) {
-  const { mounted, active } = useTransitionMount(open, 220)
-
-  useEffect(() => {
-    if (!mounted) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.body.style.overflow = previous
-    }
-  }, [mounted, onClose])
-
-  if (!mounted) return null
+  const { visible, container, titleId } = useDialog(open, onClose, { title, description, children, footer })
+  if (!visible) return null
   const widths = { sm: 'max-w-md', md: 'max-w-xl', lg: 'max-w-3xl' }
 
   return createPortal(
-    <div className={cn('fixed inset-0 z-[90]', !active && 'pointer-events-none')}>
-      <div
-        className={cn(
-          'absolute inset-0 bg-ink-950/45 backdrop-blur-md transition-opacity duration-220 ease-out',
-          active ? 'opacity-100' : 'opacity-0',
-        )}
-        onClick={onClose}
-      />
+    <div inert={!open} data-open={open} className="motion-overlay fixed inset-0 z-[90] overflow-clip">
+      <div className="motion-backdrop absolute inset-0 bg-ink-950/45" onClick={onClose} />
       <aside
+        ref={node => { container.current = node }}
+        tabIndex={-1}
+        aria-labelledby={titleId}
         role="dialog"
         aria-modal="true"
         className={cn(
-          'absolute inset-y-0 right-0 flex w-full flex-col bg-white shadow-pop transition-all duration-220 ease-out',
+          'motion-drawer absolute inset-y-0 right-0 flex w-full flex-col bg-white shadow-pop',
           widths[size],
-          active ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-90',
         )}
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-3.5">
           <div className="min-w-0">
-            <h2 className="text-section font-semibold text-ink-900">{title}</h2>
-            {description && (
-              <p className="mt-0.5 text-caption leading-[18px] text-ink-400">{description}</p>
+            <h2 id={titleId} className="text-section font-semibold text-ink-900">{visible.title}</h2>
+            {visible.description && (
+              <p className="mt-0.5 text-caption leading-[18px] text-ink-400">{visible.description}</p>
             )}
           </div>
           <IconButton label="关闭" size="sm" onClick={onClose} className="-mr-1 -mt-1">
             <X />
           </IconButton>
         </div>
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && (
+        <div className="flex-1 overflow-y-auto px-5 py-4">{visible.children}</div>
+        {visible.footer && (
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-warm px-5 py-3">
-            {footer}
+            {visible.footer}
           </div>
         )}
       </aside>

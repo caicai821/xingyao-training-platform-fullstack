@@ -135,6 +135,13 @@ describe('auth and permissions', () => {
     })
     expect(archived.statusCode).toBe(200)
     expect(archived.json().data.status).toBe('archived')
+    const path = '/api/v1/learners/' + learnerId
+    const guide = authHeaders(guideCookie)
+    expect((await app.inject({ method: 'PATCH', url: path, headers: guide, payload: { status: 'archived' } })).statusCode).toBe(400)
+    expect((await app.inject({ method: 'PATCH', url: path, headers: guide, payload: { status: 'active' } })).statusCode).toBeGreaterThanOrEqual(400)
+    expect((await app.inject({ method: 'POST', url: path + '/restore', headers: guide })).statusCode).toBe(403)
+    const restored = await app.inject({ method: 'POST', url: path + '/restore', headers: authHeaders(adminCookie) })
+    expect(restored.json().data.status).toBe('active')
   })
 
   it('locks repeated failed logins for the same account and IP', async () => {

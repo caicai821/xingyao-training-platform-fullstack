@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolvePwshCommand } from './pwsh-runtime.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(__dirname, '..')
@@ -20,9 +21,11 @@ function log(message) {
 function commandLine(pid) {
   if (process.platform !== 'win32') return ''
   const result = spawnSync(
-    'powershell.exe',
+    resolvePwshCommand(),
     [
+      '-NoLogo',
       '-NoProfile',
+      '-NonInteractive',
       '-Command',
       `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' | Select-Object -ExpandProperty CommandLine) -join ''`,
     ],
@@ -43,7 +46,7 @@ function killProjectPid(pid) {
   const normalizedRoot = projectRoot.replace(/\//g, '\\').toLowerCase()
   if (process.platform === 'win32' && !line) {
     // 无法确认命令行时按「不确定」处理：宁可留下进程，也不误杀复用该 PID 的程序
-    log(`无法确认 PID ${pid} 的命令行（PowerShell 不可用或查询失败），已跳过。`)
+    log(`无法确认 PID ${pid} 的命令行（PowerShell 7 不可用或查询失败），已跳过。`)
     return
   }
   if (process.platform === 'win32' && !normalizedLine.includes(normalizedRoot)) {

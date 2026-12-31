@@ -36,12 +36,12 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] px-1.5 text-[11px] font-medium leading-[18px]',
+        'inline-flex transition-colors items-center gap-1 whitespace-nowrap rounded-[4px] px-1.5 text-[11px] font-medium leading-[18px]',
         badgeTones[tone],
         className,
       )}
     >
-      {dot && <span className={cn('size-1.5 rounded-full', dotTones[tone])} />}
+      {dot && <span className={cn('size-1.5 rounded-full transition-colors', dotTones[tone])} />}
       {children}
     </span>
   )
@@ -68,14 +68,14 @@ export function ProgressBar({
   }
   const heights = { sm: 'h-1', md: 'h-1.5', lg: 'h-2' }
   return (
-    <div className={cn('w-full overflow-hidden rounded-full bg-ink-100/80', heights[size], className)}>
+    <div role="progressbar" aria-valuenow={Math.max(0, Math.min(100, value))} className={cn('w-full overflow-hidden rounded-full bg-ink-100/80', heights[size], className)}>
       <div
         className={cn(
-          'h-full rounded-full transition-[width] duration-700 ease-out',
+          'h-full rounded-full motion-fill',
           tones[tone],
           animated && 'animate-pulse-soft',
         )}
-        style={{ width: `${Math.max(0, Math.min(100, value))}%` }}
+        style={{ transform: 'scaleX(' + Math.max(0, Math.min(1, value / 100)) + ')' }}
       />
     </div>
   )
@@ -103,7 +103,7 @@ export function Alert({
   const icons = { info: Info, success: CheckCircle2, warning: AlertTriangle, danger: AlertCircle }
   const Icon = icons[tone]
   return (
-    <div className={cn('flex items-start gap-3 rounded-card border px-4 py-3', styles[tone], className)}>
+    <div className={cn('motion-feedback flex items-start gap-3 rounded-card border px-4 py-3 transition-colors', styles[tone], className)}>
       <Icon className="mt-0.5 size-[1.125rem] shrink-0" />
       <div className="min-w-0 flex-1 text-ink-700">
         <p className="text-label font-medium">{title}</p>
@@ -134,7 +134,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center text-center',
+        'motion-feedback flex flex-col items-center justify-center text-center',
         compact ? 'px-4 py-10' : 'px-6 py-16',
         className,
       )}
@@ -211,11 +211,11 @@ export function SkeletonCard({ className }: { className?: string }) {
 
 export function PageSkeleton({ className }: { className?: string }) {
   return (
-    <div className={cn('animate-fade-in space-y-6', className)} aria-hidden="true">
+    <div className={cn('animate-fade-in [animation-delay:100ms] [animation-fill-mode:backwards] space-y-6', className)} aria-hidden="true">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
         <div className="space-y-2">
           <Skeleton className="h-7 w-48" />
-          <Skeleton className="h-4 w-72" />
+          <Skeleton className="h-4 w-72 max-w-full" />
         </div>
         <div className="flex gap-2">
           <Skeleton className="h-8 w-24 rounded-control" />

@@ -1,5 +1,6 @@
+import { useContentChange } from '@/hooks/useMotion'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
   Eye,
@@ -31,8 +32,8 @@ interface LoginErrors {
 const REMEMBER_KEY = 'xingyao.login.username'
 
 /** 仅允许站内相对路径：拒绝 //、/\ 与控制字符，防止登录后被跳转到站外。 */
-function safeRedirect(value: string | null | undefined): string | null {
-  if (!value || !value.startsWith('/')) return null
+export function safeRedirect(value: string | null | undefined): string | null {
+  if (typeof value !== 'string' || !value.startsWith('/') || /^\/login\/?(?:[?#]|$)/i.test(value)) return null
   if (value.startsWith('//') || value.startsWith('/\\')) return null
   // 浏览器解析 URL 时会剥离制表/换行等控制字符，提前拒绝以免拼出协议相对地址
   for (let index = 0; index < value.length; index += 1) {
@@ -69,7 +70,6 @@ function FieldLabel({ children }: { children: ReactNode }) {
 
 export default function LoginPage() {
   const navigate = useNavigate()
-  const location = useLocation()
   const { toast } = useToast()
   const { login, register } = useAuth()
   const { settings, updateSettings } = useAppData()
@@ -87,6 +87,7 @@ export default function LoginPage() {
   const [displayName, setDisplayName] = useState('')
   const [canRegister, setCanRegister] = useState(false)
   const [registerMode, setRegisterMode] = useState(false)
+  const changeRef = useContentChange<HTMLFormElement>(registerMode)
   const [remember, setRemember] = useState(() => {
     try {
       return Boolean(window.localStorage.getItem(REMEMBER_KEY))
@@ -111,13 +112,6 @@ export default function LoginPage() {
       })
     return () => controller.abort()
   }, [isLive])
-
-  const redirectTo = (() => {
-    const params = new URLSearchParams(location.search)
-    // WorkspaceGuard 用 location.state.from 传递深链，作为 ?redirect 的回退。
-    const stateFrom = (location.state as { from?: string } | null)?.from
-    return safeRedirect(params.get('redirect')) ?? safeRedirect(stateFrom) ?? '/dashboard'
-  })()
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -153,7 +147,6 @@ export default function LoginPage() {
         // ignore storage errors
       }
       toast({ title: '登录成功', description: '正在进入训练工作区。', tone: 'success' })
-      navigate(redirectTo, { replace: true })
     } catch (error) {
       setFormError(errorMessageOf(error, registerMode ? '注册失败，请稍后重试' : '登录失败，请检查账号与密码'))
     } finally {
@@ -171,12 +164,12 @@ export default function LoginPage() {
 
   function switchToMock() {
     updateSettings({ apiMode: 'mock' })
-    toast({ title: '已切换到演示模式', description: '使用本地数据继续体验。', tone: 'info' })
+    toast({ title: '已进入本地体验', description: '使用本地数据继续体验。', tone: 'info' })
     navigate('/dashboard', { replace: true })
   }
 
   return (
-    <main className="auth-page relative min-h-dvh bg-canvas text-ink-900">
+    <main className="auth-page animate-fade-in relative min-h-dvh bg-canvas text-ink-900">
       <button
         type="button"
         onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -215,7 +208,7 @@ export default function LoginPage() {
                 </p>
               </div>
 
-              <form className="mt-7 space-y-4" onSubmit={handleSubmit} noValidate>
+              <form ref={changeRef} className="mt-7 space-y-4" onSubmit={handleSubmit} noValidate>
                 {registerMode && (
                   <label className="block">
                     <FieldLabel>姓名</FieldLabel>
@@ -236,7 +229,7 @@ export default function LoginPage() {
                       )}
                     />
                     {errors.displayName && (
-                      <span className="mt-1 flex items-center gap-1 text-caption text-danger-600">
+                      <span role="alert" className="mt-1 flex items-center gap-1 text-caption text-danger-600">
                         <AlertCircle className="size-3.5" /> {errors.displayName}
                       </span>
                     )}
@@ -265,7 +258,7 @@ export default function LoginPage() {
                     />
                   </span>
                   {errors.username && (
-                    <span className="mt-1 flex items-center gap-1 text-caption text-danger-600">
+                    <span role="alert" className="mt-1 flex items-center gap-1 text-caption text-danger-600">
                       <AlertCircle className="size-3.5" /> {errors.username}
                     </span>
                   )}
@@ -303,7 +296,7 @@ export default function LoginPage() {
                     </button>
                   </span>
                   {errors.password && (
-                    <span className="mt-1 flex items-center gap-1 text-caption text-danger-600">
+                    <span role="alert" className="mt-1 flex items-center gap-1 text-caption text-danger-600">
                       <AlertCircle className="size-3.5" /> {errors.password}
                     </span>
                   )}
@@ -335,7 +328,7 @@ export default function LoginPage() {
                 </div>}
 
                 {formError && (
-                  <div className="flex items-start gap-2 rounded-xl border border-danger-100 bg-danger-50/70 px-3 py-2 text-caption text-danger-600">
+                  <div role="alert" className="flex items-start gap-2 rounded-xl border border-danger-100 bg-danger-50/70 px-3 py-2 text-caption text-danger-600">
                     <AlertCircle className="mt-0.5 size-4 shrink-0" />
                     <span>{formError}</span>
                   </div>
@@ -373,25 +366,25 @@ export default function LoginPage() {
                 <div className="min-w-0">
                   {isLive ? (
                     <>
-                      <p>当前工作区使用真实账号。</p>
+                      <p>正式工作区</p>
                       <button
                         type="button"
                         onClick={switchToMock}
                         disabled={submitting}
                         className="mt-1 font-medium text-brand-600 transition hover:text-brand-700 disabled:opacity-60"
                       >
-                        切换到演示模式
+                        进入本地体验
                       </button>
                     </>
                   ) : (
                     <>
-                      <p>演示模式：使用本地数据，修改会保存在当前浏览器。</p>
+                      <p>本地体验 · 数据保存在当前浏览器</p>
                       <button
                         type="button"
                         onClick={() => updateSettings({ apiMode: 'live' })}
                         className="mt-1 font-medium text-brand-600 transition hover:text-brand-700"
                       >
-                        切换到真实 API 模式
+                        返回正式工作区
                       </button>
                     </>
                   )}

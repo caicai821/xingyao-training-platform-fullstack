@@ -1,8 +1,8 @@
 import { Link } from 'react-router-dom'
-import { ClipboardCheck, History, Layers, ScanLine, Sparkles, Users } from 'lucide-react'
+import { ClipboardCheck, History, Layers, ScanLine, Sparkles } from 'lucide-react'
 import { useAbilityWorkspace } from '@/hooks/useAbilityWorkspace'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { Badge, Button, Card, EmptyState, SectionCard } from '@/components/ui'
+import { Badge, Button, SectionCard } from '@/components/ui'
 import { AbilityLearnerBar } from '@/components/domain/AbilityLearnerBar'
 import { EvidenceTable } from '@/components/domain/analysis/EvidenceTable'
 import { FusionWeightsTable } from '@/components/domain/analysis/FusionWeightsTable'
@@ -39,26 +39,6 @@ export default function AbilityAnalysisPage() {
       }
     />
   )
-
-  if (!workspace.learners.length) {
-    return (
-      <div className="animate-fade-up">
-        {header}
-        <Card>
-          <EmptyState
-            icon={<Users />}
-            title="暂无学员档案"
-            description="先建立学员档案，再查看画像证据与修订记录。"
-            action={
-              <Link to="/learners/new">
-                <Button variant="outline">新建学员档案</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
-  }
 
   return (
     <div className="animate-fade-up">
@@ -113,7 +93,7 @@ export default function AbilityAnalysisPage() {
           )}
           <EvidenceTable evidences={workspace.evidences} />
         </SectionCard>
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <SectionCard title="来源权重" icon={<Layers />}>
             <FusionWeightsTable compact />
           </SectionCard>

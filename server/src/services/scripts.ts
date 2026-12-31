@@ -265,7 +265,41 @@ async function readProfileSceneEvidence(
   return { descriptions, asOf }
 }
 
+// 相同账号的同一请求共享在途计算。已入库的结果通过确定的主键跨进程去重。
+const generating = new Map<string, Promise<Awaited<ReturnType<typeof createPromptScript>>>>()
+
 export async function generatePromptScript(
+  prisma: PrismaClient, providers: Providers, input: PromptScriptGenerateInput,
+  actorId: string, requireConsent: boolean,
+) {
+  if (!input.requestId) return createPromptScript(prisma, providers, input, actorId, requireConsent)
+  const id = 'scene-' + input.requestId
+  const check = (row: Awaited<ReturnType<typeof createPromptScript>>) => {
+    if (row.createdById !== actorId || row.learnerId !== input.learnerId ||
+      row.source !== input.source.toUpperCase() || row.goalId !== (input.source === 'goal' ? input.goalId : null)) {
+      throw conflict('请求编号与原生成记录不一致')
+    }
+    return row
+  }
+  const find = () => prisma.trainingScript.findUnique({ where: { id }, include: { versions: true } })
+  const previous = await find()
+  if (previous) return check(previous)
+  const active = generating.get(id)
+  if (active) return check(await active)
+  const request = createPromptScript(prisma, providers, input, actorId, requireConsent)
+  generating.set(id, request)
+  try {
+    return await request
+  } catch (error) {
+    const saved = await find()
+    if (saved) return check(saved)
+    throw error
+  } finally {
+    generating.delete(id)
+  }
+}
+
+async function createPromptScript(
   prisma: PrismaClient,
   providers: Providers,
   input: PromptScriptGenerateInput,
@@ -324,9 +358,10 @@ export async function generatePromptScript(
   }
 
   const scenePrompt = await providers.sceneScript(brief)
-  const name = goal ? `${goal.title} · 训练脚本` : '能力画像训练脚本'
+  const name = goal ? goal.title + ' · 场景描述' : '能力画像场景描述'
 
   return saveNewScript(prisma, {
+    ...(input.requestId && { id: 'scene-' + input.requestId }),
     name,
     learnerId: learner.id,
     goalId: goal?.id,
@@ -344,7 +379,7 @@ export async function generatePromptScript(
     confirmedAt: new Date(),
     generatedBy: 'api',
     isDemo: false,
-  }, { actorId, learnerName: learner.name, title: '训练脚本已生成', asOf })
+  }, { actorId, learnerName: learner.name, title: '场景描述已生成', asOf })
 }
 
 /** 创建时直接使用刚写入的脚本和首版快照，提示词脚本没有步骤版本。 */

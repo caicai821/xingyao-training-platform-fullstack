@@ -5,7 +5,12 @@ export const NEURO_MODULE_LABELS: Record<NeuroModality, string> = {
   bci: '脑机接口训练',
 }
 
-export function neuroListHref(modality: NeuroModality = 'fnirs') {
+export function hasFnirsWorkspace() {
+  return import.meta.env.VITE_FNIRS_ENABLED !== 'false' && !window.xingyao
+}
+
+export function neuroListHref(modality: NeuroModality) {
+  if (modality === 'fnirs' && hasFnirsWorkspace()) return '/neuro/fnirs/legacy'
   return `/neuro/${modality}`
 }
 

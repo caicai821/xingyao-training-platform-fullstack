@@ -308,7 +308,7 @@ export default function ProfilePage() {
             </Button>
           )}
           <Link to={`/scripts/new?learner=${learner.id}`}>
-            <Button variant={unconfirmed ? 'outline' : 'primary'}>生成训练脚本</Button>
+            <Button variant={unconfirmed ? 'outline' : 'primary'}>生成场景描述</Button>
           </Link>
         </>}
       />

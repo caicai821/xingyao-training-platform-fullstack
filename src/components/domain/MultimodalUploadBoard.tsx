@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { AlertCircle, FileText, Trash2, UploadCloud } from 'lucide-react'
-import { Button } from '@/components/ui'
+import { AnimatedNumber, Button } from '@/components/ui'
 import { ProgressBar } from '@/components/ui/feedback'
 import { cn, formatFileSize } from '@/lib/utils'
 import { matchesAccept } from '@/lib/mediaAccept'
@@ -25,6 +25,8 @@ export interface MultimodalUploadBoardProps {
     options: MultimodalUploadOptions,
   ) => Promise<void>
   disabled?: boolean
+  retryAnalysis?: boolean
+  onFilesChange?: () => void
 }
 
 interface SlotFile {
@@ -38,6 +40,8 @@ interface SlotFile {
  */
 export function MultimodalUploadBoard({
   onSubmit,
+  retryAnalysis,
+  onFilesChange,
   disabled = false,
 }: MultimodalUploadBoardProps) {
   const inputRefs = useRef<Partial<Record<SampleSlug, HTMLInputElement | null>>>({})
@@ -71,7 +75,9 @@ export function MultimodalUploadBoard({
       setError(`「${method.label}」的文件类型不匹配`)
       return
     }
+    onFilesChange?.()
     if (picked.type.startsWith('image/')) {
+      setFiles(previous => ({ ...previous, [method.slug]: { file: picked } }))
       const token = (readTokens.current[method.slug] ?? 0) + 1
       readTokens.current[method.slug] = token
       const reader = new FileReader()
@@ -94,6 +100,7 @@ export function MultimodalUploadBoard({
   }
 
   const removeFile = (slug: SampleSlug) => {
+    onFilesChange?.()
     // 使尚未完成的预览读取失效
     readTokens.current[slug] = (readTokens.current[slug] ?? 0) + 1
     setFiles((previous) => {
@@ -201,7 +208,9 @@ export function MultimodalUploadBoard({
                 {entry?.previewUrl ? (
                   <>
                     <img
+                      key={entry.previewUrl}
                       src={entry.previewUrl}
+                      onLoad={event => event.currentTarget.classList.add('animate-fade-in')}
                       alt={`${method.label}预览`}
                       className="absolute inset-0 h-full w-full object-cover"
                     />
@@ -215,7 +224,7 @@ export function MultimodalUploadBoard({
                     </span>
                   </>
                 ) : entry ? (
-                  <span className="flex flex-col items-center gap-2">
+                  <span className="motion-feedback flex flex-col items-center gap-2">
                     <span className="flex size-11 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
                       <FileText className="size-5" />
                     </span>
@@ -227,7 +236,7 @@ export function MultimodalUploadBoard({
                     </span>
                   </span>
                 ) : (
-                  <span className="flex flex-col items-center gap-2">
+                  <span className="motion-feedback flex flex-col items-center gap-2">
                     <span className="flex size-11 items-center justify-center rounded-xl bg-ink-100 text-ink-500">
                       <UploadCloud className="size-5" />
                     </span>
@@ -277,7 +286,7 @@ export function MultimodalUploadBoard({
         <div>
           <div className="mb-1.5 flex justify-between text-caption text-ink-400">
             <span>{stage === 'analyzing' ? '上传完成，正在联合分析…' : '正在上传样本…'}</span>
-            <span className="tnum">{progress}%</span>
+            <span className="tnum"><AnimatedNumber value={progress} />%</span>
           </div>
           <ProgressBar value={progress} />
         </div>
@@ -285,7 +294,7 @@ export function MultimodalUploadBoard({
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-caption text-ink-400">
-          已选择 <span className="tnum font-medium text-ink-700">{selected.length}</span> / 3 种模态
+          已选择 <span className="tnum font-medium text-ink-700"><AnimatedNumber value={selected.length} /></span> / 3 种模态
           （至少 {MULTIMODAL_MIN_ASSETS} 种）
           {selected.length > 0 && (
             <span className="ml-2 tnum">合计 {formatFileSize(totalSize)}</span>
@@ -297,7 +306,7 @@ export function MultimodalUploadBoard({
           loading={uploading}
           disabled={uploading || disabled || selected.length < MULTIMODAL_MIN_ASSETS || !consent}
         >
-          {uploading ? '处理中…' : '上传并联合分析'}
+          {uploading ? '处理中…' : retryAnalysis ? '重新联合分析' : '上传并联合分析'}
         </Button>
       </div>
     </div>

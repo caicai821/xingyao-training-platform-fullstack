@@ -114,7 +114,7 @@ export function DesktopSceneSettings() {
         title: '已保存并重启后台服务',
         description:
           saved.mode === 'mock'
-            ? '已切换为演示模式，场景任务使用本地演示产物。'
+            ? '生成服务将提供示例场景。'
             : saved.hasToken && url.trim()
               ? '3D 场景生成已指向服务器上的混元世界模型。'
               : '已切到真实模式，但地址或令牌还不完整，提交 3D 任务会被拒绝。',
@@ -131,7 +131,7 @@ export function DesktopSceneSettings() {
     setRestarting(true)
     try {
       await bridge.restartBackend()
-      toast({ title: '后台服务已重启', description: '页面即将重新加载。', tone: 'success' })
+      toast({ title: '后台服务已重启', tone: 'success' })
     } catch (cause) {
       toast({ tone: 'error', title: '重启失败', description: errorMessage(cause) })
     } finally {
@@ -284,7 +284,7 @@ export function DesktopSceneSettings() {
               测试连接
             </Button>
             <Button size="sm" icon={<CheckCircle2 />} onClick={save} loading={saving}>
-              保存并生效
+              保存场景配置、重启后台并刷新页面
             </Button>
             <Button variant="ghost" size="sm" icon={<RefreshCw />} onClick={restart} loading={restarting}>
               重启后台服务

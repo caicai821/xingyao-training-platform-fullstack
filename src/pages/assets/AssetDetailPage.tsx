@@ -31,6 +31,7 @@ import {
   Input,
   Modal,
   SectionCard,
+  Select,
   TagInput,
   Textarea,
 } from '@/components/ui'
@@ -43,7 +44,7 @@ import { AnchorCalibrator } from '@/components/training/AnchorCalibrator'
 import { PhotorealStage, type PhotorealStageControls } from '@/components/training/PhotorealStage'
 import { compileObservationPlan, compileTrainingPlan } from '@/training/compilePlan'
 import { compileClassroomRequestHelpPlan } from '@/training/plans/classroom-request-help'
-import { isSceneOnlyScript, latestProfileFor } from '@/lib/selectors'
+import { executableScript, trainingAction, latestProfileFor } from '@/lib/selectors'
 import { previewTextureUrl } from '@/services/http'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 import type { SceneAsset } from '@/types'
@@ -63,7 +64,10 @@ export default function AssetDetailPage() {
     useAppData()
   const { toast } = useToast()
   const { user } = useAuth()
+  const [linkLearner, setLinkLearner] = useState('')
+  const [linkScript, setLinkScript] = useState('')
   const [editOpen, setEditOpen] = useState(false)
+  const [confirmLink, setConfirmLink] = useState(false)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const [archiving, setArchiving] = useState(false)
   const [editForm, setEditForm] = useState<EditForm | null>(null)
@@ -149,11 +153,17 @@ export default function AssetDetailPage() {
   }
 
   const task = tasks.find((item) => item.id === asset.taskId)
-  const learner = asset.learnerId ? learners.find((item) => item.id === asset.learnerId) : undefined
   const goal = asset.trainingGoalId
     ? goals.find((item) => item.id === asset.trainingGoalId)
     : undefined
   const script = asset.scriptId ? scripts.find((item) => item.id === asset.scriptId) : undefined
+  const learner = learners.find(item => item.id === (asset.learnerId ?? script?.learnerId))
+  const linkOwner = asset.learnerId ?? linkLearner
+  const choices = scripts.filter(item => item.learnerId === linkOwner && executableScript(item) &&
+    (!asset.trainingGoalId || asset.trainingGoalId === item.goalId))
+  const selected = choices.find(item => item.id === linkScript)
+  const action = trainingAction(asset, script, learner, task)
+  const observation = action === 'observe'
   const profile = learner ? latestProfileFor(profiles, learner.id) : undefined
 
   const startEdit = (target: SceneAsset) => {
@@ -194,7 +204,7 @@ export default function AssetDetailPage() {
   const generateDraft = async () => {
     setDrafting(true)
     try {
-      const plan = script
+      const plan = script && !observation
         ? /课堂|教室/.test(asset.sceneType)
           ? compileClassroomRequestHelpPlan(script)
           : compileTrainingPlan({ script })
@@ -206,10 +216,7 @@ export default function AssetDetailPage() {
       await refreshAll(true)
       setCalibratorOpen(true)
       toast({
-        title: '训练计划草稿已生成',
-        description: script
-          ? '已按脚本步骤映射锚点、热区和观察点，请标定实际视角。'
-          : '该资产未关联脚本，已生成场景观察计划；正式训练建议关联已确认脚本。',
+        title: observation ? '观察计划草稿已生成' : '训练计划草稿已生成',
       })
     } catch (cause) {
       toast({ tone: 'error', title: '生成草稿失败', description: errorMessage(cause) })
@@ -235,7 +242,8 @@ export default function AssetDetailPage() {
       })
       await refreshAll(true)
       setCalibratorOpen(false)
-      toast({ title: '训练编排已保存', description: '现在可以开始训练会话。' })
+      const ready = trainingAction({ ...asset, planJson: plan }, script, learner, task)
+      toast({ title: ready === 'record' || ready === 'demo' ? '训练编排已保存' : '观察计划已保存' })
     } catch (cause) {
       toast({ tone: 'error', title: '保存编排失败', description: errorMessage(cause) })
     } finally {
@@ -278,8 +286,26 @@ export default function AssetDetailPage() {
 
   const roamPreview = task?.result?.roamPreview
   const canFullscreen = Boolean(roamPreview && asset.representation === '3dgs' && asset.sceneFileUrl)
-  const sceneOnly = Boolean(roamPreview) || isSceneOnlyScript(script)
-  const trainingReady = !sceneOnly && Boolean(asset.planJson && script && learner)
+  const sceneOnly = action === 'roam' || action === 'preview'
+  const trainingReady = action === 'record' || action === 'demo'
+  const trainingLabel = action === 'demo' ? '开始演示' : '开始记录训练'
+  const linkTraining = async () => {
+    if (!selected || saving) return
+    setSaving(true)
+    try {
+      const plan = compileTrainingPlan({ script: selected })
+      await services.assets.update(asset.id, {
+        scriptId: selected.id, learnerId: selected.learnerId, scriptVersion: selected.version,
+        planJson: { ...plan, sceneRotation: asset.planJson?.sceneRotation, scenePivot: asset.planJson?.scenePivot },
+      })
+      await refreshAll(true)
+      setConfirmLink(false)
+      setCalibratorOpen(true)
+      toast({ title: '已关联训练脚本，请核对训练步骤和视角' })
+    } catch (cause) {
+      toast({ tone: 'error', title: '关联失败', description: errorMessage(cause) })
+    } finally { setSaving(false) }
+  }
   const sourceBadge = roamPreview
     ? <Badge tone="neutral">本地导入</Badge>
     : <SourceTypeBadge sourceType={asset.sourceType} />
@@ -290,10 +316,10 @@ export default function AssetDetailPage() {
     try {
       await services.assets.archive(asset.id)
       removeAsset(asset.id)
-      toast({ title: '场景资产已移除' })
+      toast({ title: '场景资产已归档' })
       navigate('/assets', { replace: true })
     } catch (cause) {
-      toast({ tone: 'error', title: '移除场景失败', description: errorMessage(cause) })
+      toast({ tone: 'error', title: '归档场景失败', description: errorMessage(cause) })
     } finally {
       setArchiving(false)
     }
@@ -302,10 +328,20 @@ export default function AssetDetailPage() {
   return (
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
       <ConfirmDialog
+        open={confirmLink && !!selected}
+        title="替换现有观察计划？"
+        description={'将按「' + selected?.name + '」重新编排，原观察步骤和标记点会被覆盖，场景角度将保留。'}
+        confirmLabel="关联并替换"
+        tone="danger"
+        loading={saving}
+        onConfirm={() => void linkTraining()}
+        onClose={() => { if (!saving) setConfirmLink(false) }}
+      />
+      <ConfirmDialog
         open={archiveOpen}
-        title="移除场景资产"
-        description={`「${asset.name}」将从资产库移除。模型文件和生成记录会保留。`}
-        confirmLabel="确认移除"
+        title="归档场景资产"
+        description={`「${asset.name}」将从资产库移至已归档。模型文件和生成记录会保留。`}
+        confirmLabel="确认归档"
         tone="danger"
         loading={archiving}
         onConfirm={() => void archive()}
@@ -322,6 +358,7 @@ export default function AssetDetailPage() {
           <>
             <Badge tone="success">{roamPreview ? '可预览' : '已生成'}</Badge>
             {sourceBadge}
+            {settings.apiMode === 'live' && asset.isDemo && <Badge tone="warning">示例场景</Badge>}
           </>
         }
         actions={
@@ -339,7 +376,7 @@ export default function AssetDetailPage() {
             <Link to="/assets">
               <Button variant="outline">返回资产库</Button>
             </Link>
-            <Button variant="outline" onClick={() => setArchiveOpen(true)}>移除资产</Button>
+            <Button variant="outline" onClick={() => setArchiveOpen(true)}>归档资产</Button>
             {task && !roamPreview && (
               <Link to={`/scenes/tasks/${task.id}`}>
                 <Button variant="outline" icon={<Box />}>
@@ -349,12 +386,12 @@ export default function AssetDetailPage() {
             )}
             {trainingReady && (
               <Link to={`/training/asset/${asset.id}`}>
-                <Button icon={<Play />}>开始训练</Button>
+                <Button icon={<Play />}>{trainingLabel}</Button>
               </Link>
             )}
             {canFullscreen && (
               <Button icon={<Play />} onClick={(event) => void openFullscreen(event.currentTarget, true)}>
-                开始训练
+                全屏漫游
               </Button>
             )}
             {!sceneOnly && (
@@ -364,7 +401,7 @@ export default function AssetDetailPage() {
                 onClick={openOrchestration}
                 loading={drafting}
               >
-                {asset.planJson ? '编辑训练编排' : '编排为训练场景'}
+                {observation ? '编排观察计划' : asset.planJson ? '编辑训练编排' : '编排为训练场景'}
               </Button>
             )}
             <Button variant={canFullscreen ? 'outline' : undefined} icon={<Pencil />} onClick={() => startEdit(asset)}>
@@ -427,7 +464,7 @@ export default function AssetDetailPage() {
                     to={`/training/asset/${asset.id}`}
                     className="absolute right-3 top-3 rounded-full bg-white/90 px-3 py-1.5 text-[11px] font-medium text-ink-800 shadow-sm backdrop-blur transition hover:bg-white"
                   >
-                    开始训练
+                    {trainingLabel}
                   </Link>
                 )}
                 {!roamPreview && !angleOpen && (
@@ -578,19 +615,38 @@ export default function AssetDetailPage() {
 
           {!sceneOnly && (
             <SectionCard
-              title="训练编排"
-              description="把场景资产变成可执行的训练场景包：锚点、热区、步骤映射与观察点。"
+              title={observation ? '仅供观察' : '训练编排'}
               actions={
                 <Badge tone={asset.planJson ? 'success' : 'neutral'}>
                   {asset.planJson ? '已编排' : '未编排'}
                 </Badge>
               }
             >
+              {observation && !asset.scriptId && (
+                <div className="mb-4 flex flex-wrap items-center gap-2">
+                  {!asset.learnerId && (
+                    <Select aria-label="选择训练学员" className="w-48" value={linkLearner}
+                      onChange={e => { setLinkLearner(e.target.value); setLinkScript('') }}>
+                      <option value="">选择学员</option>
+                      {learners.filter(item => item.status !== 'archived').map(item =>
+                        <option key={item.id} value={item.id}>{item.name} · {item.code}</option>)}
+                    </Select>
+                  )}
+                  {linkOwner && <Select aria-label="选择分步脚本" className="w-60" value={selected?.id ?? ''}
+                    onChange={e => setLinkScript(e.target.value)}>
+                    <option value="">{choices.length ? '选择已确认的分步脚本' : '暂无符合条件的分步脚本'}</option>
+                    {choices.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
+                  </Select>}
+                  {selected && <Button loading={saving} onClick={() => asset.planJson ? setConfirmLink(true) : void linkTraining()}>
+                    {asset.planJson ? '关联并替换观察计划' : '关联并编排'}
+                  </Button>}
+                </div>
+              )}
               {!asset.planJson ? (
                 <div className="rounded-xl border border-dashed border-line bg-warm px-4 py-5">
                   <p className="flex items-center gap-1.5 text-label font-medium text-ink-700">
                     <Sparkles className="size-4 text-brand-500" />
-                    还没有训练计划
+                    {observation ? '还没有观察计划' : '还没有训练计划'}
                   </p>
                   <p className="mt-1 text-caption leading-5 text-ink-500">
                     生成草稿会根据{script ? '训练脚本步骤' : '场景类型与关键元素'}映射锚点、热区和观察点；
@@ -603,13 +659,8 @@ export default function AssetDetailPage() {
                     loading={drafting}
                     onClick={() => void generateDraft()}
                   >
-                    生成训练计划草稿
+                    {observation ? '生成观察计划' : '生成训练计划草稿'}
                   </Button>
-                  {!script && (
-                    <p className="mt-2 text-caption text-warning-600">
-                      当前资产未关联训练脚本：只能生成场景观察计划，正式训练需要先关联已确认脚本。
-                    </p>
-                  )}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -670,12 +721,12 @@ export default function AssetDetailPage() {
                     {trainingReady ? (
                       <Link to={`/training/asset/${asset.id}`}>
                         <Button size="sm" icon={<Play />}>
-                          开始训练
+                          {trainingLabel}
                         </Button>
                       </Link>
                     ) : (
                       <span className="text-caption text-warning-600">
-                        需要关联已确认脚本和学员后才能开始训练。
+                        当前计划仅供观察。
                       </span>
                     )}
                   </div>

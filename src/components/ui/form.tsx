@@ -50,7 +50,7 @@ export function Field({ label, hint, error, required, children, className, right
       )}
       {control}
       {error ? (
-        <p className="mt-1.5 text-caption text-danger-500">{error}</p>
+        <p role="alert" className="motion-feedback mt-1.5 text-caption text-danger-500">{error}</p>
       ) : hint ? (
         <p className="mt-1.5 text-caption leading-[18px] text-ink-400">{hint}</p>
       ) : null}
@@ -161,7 +161,7 @@ export function TagInput({
         {value.map((tag) => (
           <span
             key={tag}
-            className="inline-flex items-center gap-1 rounded-md bg-ink-100 py-0.5 pl-2 pr-1 text-caption text-ink-700"
+            className="motion-feedback inline-flex items-center gap-1 rounded-md bg-ink-100 py-0.5 pl-2 pr-1 text-caption text-ink-700"
           >
             {tag}
             <button
@@ -249,7 +249,7 @@ export function Toggle({ checked, onChange, label, description, disabled }: Togg
       >
         <span
           className={cn(
-            'inline-block size-4 rounded-full bg-[#ffffff] shadow-sm transition-transform',
+            'motion-thumb inline-block size-4 rounded-full bg-[#ffffff] shadow-sm transition-transform',
             checked ? 'translate-x-6' : 'translate-x-1',
           )}
         />

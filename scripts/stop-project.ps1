@@ -1,5 +1,7 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿#Requires -Version 7.0
+$ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$env:XINGYAO_PWSH_EXE = [Environment]::ProcessPath
 . (Join-Path $PSScriptRoot 'node-runtime.ps1')
 
 try {

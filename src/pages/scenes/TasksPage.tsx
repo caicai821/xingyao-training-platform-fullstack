@@ -1,3 +1,6 @@
+import { useLearnerFilter } from '@/hooks/useLearnerFilter'
+import { isTaskActive } from '@/lib/selectors'
+import { SceneArchive } from '@/components/scenes/SceneArchive'
 import { dateCutoff, matchesTask } from '@/lib/selectors'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -42,12 +45,12 @@ const RESULT_PAGE_SIZE = 12
 export default function TasksPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { tasks, learners, assets, services, refreshTasks, taskRefreshError } = useAppData()
+  const { tasks: allTasks, learners, assets, services, refreshTasks, taskRefreshError } = useAppData()
   const { toast } = useToast()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | SceneTaskStatus>('all')
   const [sourceFilter, setSourceFilter] = useState<'all' | SceneSourceType>('all')
-  const [learnerFilter, setLearnerFilter] = useState('all')
+  const [learnerFilter, setLearnerFilter, tasks] = useLearnerFilter(allTasks)
   const [dateFilter, setDateFilter] = useState('all')
   const [page, setPage] = useState(1)
   const [refreshing, setRefreshing] = useState(false)
@@ -87,11 +90,10 @@ export default function TasksPage() {
     return tasks.filter((task) =>
       (statusFilter === 'all' || task.status === statusFilter) &&
       (sourceFilter === 'all' || task.sourceType === sourceFilter) &&
-      (learnerFilter === 'all' || task.learnerId === learnerFilter) &&
       (cutoff === null || Date.parse(task.createdAt) >= cutoff) &&
       matchesTask(task, keyword),
     ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-  }, [dateFilter, learnerFilter, query, sourceFilter, statusFilter, tasks])
+  }, [dateFilter, query, sourceFilter, statusFilter, tasks])
 
   const paged = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
   // 结果预览分页：每个卡片含一幅 SVG 预览，全量渲染会让任务多时明显卡顿
@@ -103,7 +105,7 @@ export default function TasksPage() {
 
   const counts = {
     total: tasks.length,
-    active: tasks.filter((task) => ['pending', 'queued', 'generating'].includes(task.status)).length,
+    active: tasks.filter(isTaskActive).length,
     succeeded: succeededTasks.length,
     failed: tasks.filter((task) => task.status === 'failed').length,
     draft: tasks.filter((task) => task.status === 'draft').length,
@@ -223,11 +225,12 @@ export default function TasksPage() {
         description="跟踪所有场景生成任务的状态、进度与结果，并可切换到已完成结果的预览。"
         actions={
           <>
-            <BulkRemoval
+            <SceneArchive kind="tasks" />
+            <BulkRemoval action="归档" subject="任务"
               items={(view === 'results' ? succeededTasks : rows)
                 .filter((task) => canArchiveSceneTask(task, assetTaskIds.has(task.id)))
                 .map(({ id, sceneName, code }) => ({ id, name: sceneName, detail: code }))}
-              description="正在排队或生成的任务请先取消。任务关联的场景仍在资产库时，请先移除资产。"
+              description="正在排队或生成的任务请先取消。任务关联的场景仍在资产库时，请先归档资产。"
               onRemove={services.tasks.archive}
               onFinished={() => refreshTasks()}
             />
@@ -276,7 +279,7 @@ export default function TasksPage() {
           </Card>
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="motion-feedback grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {pagedResults.map((task) => {
               const learner = task.learnerId ? learnerMap.get(task.learnerId) : undefined
               return (
@@ -297,7 +300,7 @@ export default function TasksPage() {
                   <div className="p-5">
                     <div className="flex items-start justify-between gap-2">
                       <p className="truncate text-label font-medium text-ink-800">{task.sceneName}</p>
-                      <TaskStatusBadge status={task.status} />
+                      <TaskStatusBadge task={task} />
                     </div>
                     <p className="mt-1 text-caption text-ink-400">
                       {task.code} · {learner?.name ?? '未关联学员'}
@@ -330,7 +333,7 @@ export default function TasksPage() {
           <StatStrip
             items={[
               { label: '全部任务', value: counts.total, hint: '含草稿与历史' },
-              { label: '进行中', value: counts.active, hint: '排队或生成中' },
+              { label: '进行中', value: counts.active, hint: '排队、生成或停止中' },
               { label: '生成成功', value: counts.succeeded, hint: '结果已返回' },
               { label: '生成失败', value: counts.failed, hint: '可重新提交' },
               { label: '草稿', value: counts.draft, hint: '尚未提交' },
@@ -371,7 +374,7 @@ export default function TasksPage() {
                 }
               />
             ) : view === 'board' ? (
-              <div className="p-4 sm:p-5">
+              <div className="motion-feedback p-4 sm:p-5">
                 <TaskBoard
                   rows={rows}
                   learnerMap={learnerMap}
@@ -380,7 +383,7 @@ export default function TasksPage() {
               </div>
             ) : (
               <>
-                <div className="hidden lg:block">
+                <div className="motion-feedback hidden lg:block">
                 <DataTable minWidth={1080}>
                   <THead>
                     <TH className="w-[280px]">场景任务</TH>
@@ -392,7 +395,7 @@ export default function TasksPage() {
                     <TH>创建时间</TH>
                     <TH className="w-[130px] text-right">操作</TH>
                   </THead>
-                  <TBody>
+                  <TBody page={page}>
                     {paged.map((task) => {
                       const learner = task.learnerId ? learnerMap.get(task.learnerId) : null
                       const active = ['pending', 'queued', 'generating'].includes(task.status)
@@ -421,7 +424,7 @@ export default function TasksPage() {
                             <span className="whitespace-nowrap text-label text-ink-600">{learner?.name ?? '—'}</span>
                           </TD>
                           <TD className="whitespace-nowrap">
-                            <TaskStatusBadge status={task.status} />
+                            <TaskStatusBadge task={task} />
                           </TD>
                           <TD className="whitespace-nowrap">
                             {task.status === 'pending' ? (
@@ -429,7 +432,7 @@ export default function TasksPage() {
                             ) : active ? (
                               <div className="flex items-center gap-2">
                                 <ProgressBar value={task.progress} size="sm" animated className="w-16" />
-                                <span className="tnum text-caption text-ink-500">{task.progress}%</span>
+                                <span className="tnum text-caption text-ink-500"><AnimatedNumber value={task.progress} />%</span>
                               </div>
                             ) : task.status === 'succeeded' ? (
                               <span className="inline-flex items-center gap-1 text-caption text-success-600">
@@ -473,7 +476,7 @@ export default function TasksPage() {
                               </Link>
                               {canArchiveSceneTask(task, assetTaskIds.has(task.id)) && (
                                 <Button size="sm" variant="ghost" onClick={() => setTaskToArchive(task)}>
-                                  移除
+                                  归档
                                 </Button>
                               )}
                             </div>
@@ -502,7 +505,7 @@ export default function TasksPage() {
                             </span>
                             <span className="truncate text-label font-medium text-ink-900">{task.sceneName}</span>
                           </span>
-                          <TaskStatusBadge status={task.status} />
+                          <TaskStatusBadge task={task} />
                         </div>
                         <p className="mt-1 pl-8 text-caption text-ink-400">
                           {task.code} · {learner?.name ?? '未关联'} · {relativeTime(task.createdAt)}
@@ -510,7 +513,7 @@ export default function TasksPage() {
                         {active && task.status !== 'pending' && (
                           <div className="mt-2 flex items-center gap-2 pl-8">
                             <ProgressBar value={task.progress} size="sm" animated className="max-w-[180px]" />
-                            <span className="tnum text-caption text-ink-400">{task.progress}%</span>
+                            <span className="tnum text-caption text-ink-400"><AnimatedNumber value={task.progress} />%</span>
                           </div>
                         )}
                         {(task.error || task.notice) && (

@@ -1,11 +1,14 @@
+import { readDraft, useDraftKey, writeDraft } from '@/hooks/useDraftKey'
+import { useContentChange } from '@/hooks/useMotion'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, Check, Users } from 'lucide-react'
+import { useAbilityLearner } from '@/hooks/useAbilityWorkspace'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, ArrowRight, Check } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { Button, Card, EmptyState, IconButton, Modal, ProgressBar } from '@/components/ui'
+import { Button, Card, IconButton, Modal, ProgressBar } from '@/components/ui'
 import { PsychTestResultView } from '@/components/domain/PsychTestResult'
 import {
   PSYCH_MODE_META,
@@ -24,58 +27,9 @@ import type { Learner } from '@/types'
 
 export default function PsychTestPage() {
   const [searchParams] = useSearchParams()
-  const { learners } = useAppData()
+  const { learner } = useAbilityLearner()
   const mode: PsychTestMode = searchParams.get('mode') === 'full' ? 'full' : 'quick'
-  const learnerParam = searchParams.get('learner') ?? ''
-  const learner = learners.find((item) => item.id === learnerParam) ?? learners[0]
   const viewLatest = searchParams.get('view') === 'latest'
-
-  const header = (
-    <PageHeader
-      title="测试题参考评分"
-      breadcrumbs={[{ label: '能力画像', to: '/profiles' }, { label: '测试题参考评分' }]}
-    />
-  )
-
-  if (!learners.length) {
-    return (
-      <div className="animate-fade-up w-full">
-        {header}
-        <Card>
-          <EmptyState
-            icon={<Users />}
-            title="暂无学员档案"
-            description="先建立学员档案，再开始测试。"
-            action={
-              <Link to="/learners/new">
-                <Button variant="outline">新建学员档案</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
-  }
-
-  if (!learner) {
-    return (
-      <div className="animate-fade-up w-full">
-        {header}
-        <Card>
-          <EmptyState
-            icon={<Users />}
-            title="未找到该学员"
-            description="请返回并重新选择学员。"
-            action={
-              <Link to="/profiles/reference">
-                <Button variant="outline">返回</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
-  }
 
   return (
     <PsychTestFlow
@@ -106,8 +60,12 @@ function PsychTestFlow({
   const viewLatest = searchParams.get('view') === 'latest'
   const stage = searchParams.get('stage')
 
-  const [answers, setAnswers] = useState<Record<string, number>>({})
-  const [index, setIndex] = useState(0)
+  const draftKey = useDraftKey('psych', learner.id, mode, questions.map(item => item.id).join(','))
+  const [draft] = useState(() => readDraft<{ answers: Record<string, number>; index: number }>(draftKey))
+  const [answers, setAnswers] = useState<Record<string, number>>(() => draft?.answers ?? {})
+  const [index, setIndex] = useState(() => draft && questions[draft.index] ? draft.index : 0)
+  const [draftFailed, setDraftFailed] = useState(false)
+  const changeRef = useContentChange<HTMLDivElement>(index)
   const [error, setError] = useState('')
   const [result, setResult] = useState<PsychTestResult | null>(initialResult)
   const [saving, setSaving] = useState(false)
@@ -133,15 +91,19 @@ function PsychTestFlow({
     setSearchParams(next, { replace: true })
   }
 
+  useEffect(() => {
+    if (stage === 'answer' && !result && answeredCount > 0) {
+      setDraftFailed(!writeDraft(draftKey, { answers, index }))
+    }
+  }, [stage, result, answers, index, draftKey, answeredCount])
+
   const startTest = () => {
-    setAnswers({})
-    setIndex(0)
     setError('')
     setResult(null)
     setSyncState('idle')
     setSyncError('')
     updateQuery({ stage: 'answer', view: null })
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    window.scrollTo({ top: 0, behavior: 'auto' })
   }
 
   const select = (optionIndex: number) => {
@@ -202,12 +164,13 @@ function PsychTestFlow({
         answers,
       })
       savePsychTestResult(next)
+      writeDraft(draftKey)
       setResult(next)
       setError('')
       setSyncState('idle')
       setSyncError('')
       updateQuery({ view: 'latest', stage: null })
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+      window.scrollTo({ top: 0, behavior: 'auto' })
       void syncToProfile(next)
     } catch (cause) {
       setError(errorMessage(cause, '计分未完成，请检查作答后重试'))
@@ -233,14 +196,14 @@ function PsychTestFlow({
     if (window.matchMedia('(min-width: 1024px)').matches) return
     document
       .getElementById('psych-question')
-      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      ?.scrollIntoView({ behavior: 'auto', block: 'start' })
   }, [index, result, stage])
 
   // 键盘处理走最新闭包 ref：监听器只在答题阶段挂载一次，不再每 render 拆装
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {})
   useEffect(() => {
     keyHandlerRef.current = (event: KeyboardEvent) => {
-      if (event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
       if (/^[1-4]$/.test(event.key)) {
@@ -270,7 +233,7 @@ function PsychTestFlow({
   }, [stage, result, exitOpen])
 
   const requestExit = () => {
-    if (answeredCount === 0) {
+    if (!draftFailed || answeredCount === 0) {
       navigate(backHref)
       return
     }
@@ -285,7 +248,7 @@ function PsychTestFlow({
     setSyncState('idle')
     setSyncError('')
     updateQuery({ stage: 'intro', view: null })
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    window.scrollTo({ top: 0, behavior: 'auto' })
   }
 
   const save = async () => {
@@ -358,7 +321,7 @@ function PsychTestFlow({
                   <ArrowLeft />
                 </IconButton>
                 <span className="truncate text-caption text-ink-500">
-                  {learner.name} · {modeMeta.shortLabel}
+                  {learner.name} · {learner.code} · {modeMeta.shortLabel}
                 </span>
               </div>
               <span className="tnum shrink-0 text-caption text-ink-500">
@@ -372,7 +335,7 @@ function PsychTestFlow({
             />
           </div>
 
-          <div className="flex flex-1 flex-col justify-center px-5 py-8 sm:px-10">
+          <div ref={changeRef} className="flex flex-1 flex-col justify-center px-5 py-8 sm:px-10">
             <h2 className="mx-auto w-full max-w-4xl text-2xl font-semibold leading-9 text-ink-900 sm:text-3xl sm:leading-10">
               {question.text}
             </h2>
@@ -421,6 +384,7 @@ function PsychTestFlow({
               })}
             </div>
 
+            {draftFailed && <p role="alert">本机无法保存作答进度，请勿刷新。</p>}
             {error && (
               <p className="mx-auto mt-4 w-full max-w-4xl text-caption text-danger-500">
                 {error}
@@ -447,7 +411,7 @@ function PsychTestFlow({
           open={exitOpen}
           onClose={() => setExitOpen(false)}
           title="退出本次测试？"
-          description="退出后本次作答不会保存。"
+          description="本机无法保存草稿，退出后本次作答将丢失。"
           size="sm"
           footer={
             <>
@@ -488,7 +452,7 @@ function PsychTestFlow({
             </div>
           </div>
           <div className="text-right">
-            <p className="text-label font-medium text-ink-800">{learner.name}</p>
+            <p className="text-label font-medium text-ink-800">{learner.name} · {learner.code}</p>
             <p className="mt-0.5 text-caption text-ink-400">{modeMeta.minutes}</p>
           </div>
         </div>
@@ -514,7 +478,7 @@ function PsychTestFlow({
               </div>
             </div>
             <div>
-              <p className="text-label font-medium text-[#343d47]">{learner.name}</p>
+              <p className="text-label font-medium text-[#343d47]">{learner.name} · {learner.code}</p>
               <p className="mt-0.5 text-caption text-[#58626d]">{modeMeta.minutes}</p>
             </div>
           </div>
@@ -540,7 +504,7 @@ function PsychTestFlow({
             ))}
           </div>
           <Button className="mt-4 w-full" onClick={startTest}>
-            确定
+            {answeredCount ? '继续第 ' + (index + 1) + ' 题' : '开始作答'}
           </Button>
         </div>
       </Card>

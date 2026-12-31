@@ -34,12 +34,16 @@ const stages = [
 
 export function WorkflowCockpit({
   counts,
+  hasScript,
+  canAddGoal,
   pendingScripts,
   activeTasks,
   generatingTasks,
   unconfirmedProfiles,
 }: {
   counts: WorkflowCounts
+  hasScript: boolean
+  canAddGoal: boolean
   pendingScripts: number
   activeTasks: number
   generatingTasks: number
@@ -51,7 +55,7 @@ export function WorkflowCockpit({
    * 六个环节都没有待处理事项时返回 null，不能把最后一个环节（场景资产）兜底标成“当前”。
    */
   const currentKey: (typeof stages)[number]['key'] | null =
-    counts.learner === 0
+    !canAddGoal
       ? 'learner'
       : unconfirmedProfiles > 0
         ? 'profile'
@@ -83,21 +87,24 @@ export function WorkflowCockpit({
     .slice(0, 2)
 
   if (nextSteps.length === 0) {
-    nextSteps.push({ label: '用训练脚本生成新场景', to: '/scenes/script' })
+    nextSteps.push(!canAddGoal ? { label: '新增学员', to: '/learners/new' }
+      : !counts.goal ? { label: '新建训练目标', to: '/goals/new' }
+      : hasScript ? { label: '用训练脚本生成新场景', to: '/scenes/script' }
+      : { label: '按训练目标生成场景描述', to: '/scripts/new' })
   }
 
   const currentHint =
     currentKey === 'learner'
       ? '先建立第一份学员档案，后续画像、目标与脚本都会关联到它。'
       : currentKey === 'profile'
-        ? '可根据近一个月的能力画像生成训练脚本。'
+        ? '可根据近一个月的能力画像生成场景描述。'
         : currentKey === 'goal'
           ? '为学员设置训练目标，脚本生成会围绕目标展开。'
           : currentKey === 'script'
             ? '有训练脚本等待确认，确认后可直接生成 3D 场景。'
             : currentKey === 'task'
               ? '场景任务正在处理，完成后会自动进入场景资产库。'
-              : '流程已就绪，可以从训练脚本生成新的 3D 场景。'
+              : hasScript ? '可以从已确认脚本生成新的 3D 场景。' : '可根据训练目标生成场景描述。'
 
   return (
     <Card className="workflow-cockpit relative isolate px-4 py-5 sm:px-6 sm:py-6">
@@ -204,7 +211,7 @@ export function WorkflowCockpit({
               className="group inline-flex items-center gap-1 text-caption font-medium text-brand-700 hover:text-brand-800"
             >
               {item.label}
-              <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" />
+              <ArrowRight className="size-3 transition-transform motion-safe:group-hover:translate-x-0.5" />
             </Link>
           ))}
         </div>

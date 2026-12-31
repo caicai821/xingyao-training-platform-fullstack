@@ -1,3 +1,6 @@
+import { useLearnerFilter } from '@/hooks/useLearnerFilter'
+import { SceneArchive } from '@/components/scenes/SceneArchive'
+import { useContentChange } from '@/hooks/useMotion'
 import { dateCutoff } from '@/lib/selectors'
 import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -94,7 +97,7 @@ function TagChips({
 export default function AssetsPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
-  const { assets, learners, goals, tasks, services, removeAsset, refreshAll } = useAppData()
+  const { assets: allAssets, learners, goals, tasks, services, removeAsset, refreshAll } = useAppData()
   const tagFilter = normalizeTag(params.get('tag') ?? '')
   const rawPurpose = params.get('purpose')
   const purposeFilter: AssetPurpose =
@@ -102,7 +105,7 @@ export default function AssetsPage() {
   const filtersRef = useRef<HTMLDivElement>(null)
   const lastParams = useRef<{ from: URLSearchParams; to: URLSearchParams } | null>(null)
   const [query, setQuery] = useState('')
-  const [learnerFilter, setLearnerFilter] = useState('all')
+  const [learnerFilter, setLearnerFilter, assets] = useLearnerFilter(allAssets)
   const [goalFilter, setGoalFilter] = useState('all')
   const [sourceFilter, setSourceFilter] = useState<AssetSourceFilter>('all')
   const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | SceneTaskStatus>('all')
@@ -132,7 +135,6 @@ export default function AssetsPage() {
     const cutoff = dateCutoff(dateFilter)
     return assets
       .filter((asset) => {
-        if (learnerFilter !== 'all' && asset.learnerId !== learnerFilter) return false
         if (goalFilter !== 'all' && asset.trainingGoalId !== goalFilter) return false
         if (cutoff !== null && !(Date.parse(asset.createdAt) >= cutoff)) return false
         const task = tasksById.get(asset.taskId)
@@ -151,7 +153,6 @@ export default function AssetsPage() {
     assets,
     dateFilter,
     goalFilter,
-    learnerFilter,
     purposeFilter,
     query,
     sourceFilter,
@@ -162,15 +163,17 @@ export default function AssetsPage() {
 
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize))
   const currentPage = Math.min(page, totalPages)
+  const changeRef = useContentChange<HTMLDivElement>(currentPage)
   const paged = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   const resetPage = () => setPage(1)
   const advancedFilterCount = [learnerFilter, goalFilter, sourceFilter, taskStatusFilter, dateFilter]
     .filter((value) => value !== 'all').length
   const hasFilters = Boolean(query.trim() || tagFilter || purposeFilter || advancedFilterCount)
 
-  const updateQuery = (next: { tag?: string; purpose?: string }) => {
+  const updateQuery = (next: { tag?: string; purpose?: string; clearLearner?: boolean }) => {
     const base = lastParams.current?.from === params ? lastParams.current.to : params
     const updated = new URLSearchParams(base)
+    if (next.clearLearner) updated.delete('learner')
     if (next.tag === '') updated.delete('tag')
     else if (next.tag !== undefined) updated.set('tag', next.tag)
     if (next.purpose === '') updated.delete('purpose')
@@ -187,12 +190,11 @@ export default function AssetsPage() {
 
   const clearFilters = () => {
     setQuery('')
-    setLearnerFilter('all')
     setGoalFilter('all')
     setSourceFilter('all')
     setTaskStatusFilter('all')
     setDateFilter('all')
-    updateQuery({ tag: '', purpose: '' })
+    updateQuery({ tag: '', purpose: '', clearLearner: true })
   }
 
   const scriptAssets = assets.filter((asset) => asset.sourceType === 'script').length
@@ -213,7 +215,8 @@ export default function AssetsPage() {
             <Link to="/scenes/tasks" className="studio-button ui-action" data-variant="outline">
               生成任务
             </Link>
-            <BulkRemoval
+            <SceneArchive kind="assets" />
+            <BulkRemoval action="归档" subject="资产"
               items={rows}
               description="所选场景将从资产库和投影选择中移除。模型文件和生成记录保留。"
               onRemove={async (id) => {
@@ -312,7 +315,7 @@ export default function AssetsPage() {
         </div>
 
         <div className="relative">
-          <details className="group/asset-filters">
+          <details open={learnerFilter !== 'all'} className="group/asset-filters">
             <summary className="flex h-8 w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-2 text-caption font-medium text-ink-600 hover:bg-brand-50 hover:text-brand-700 focus-visible:outline-2 focus-visible:outline-brand-500 [&::-webkit-details-marker]:hidden">
               更多筛选
               {advancedFilterCount > 0 && <Badge tone="brand">{advancedFilterCount}</Badge>}
@@ -426,7 +429,7 @@ export default function AssetsPage() {
           />
         ) : view === 'grid' ? (
           <>
-            <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
+            <div ref={changeRef} className="motion-feedback grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
               {paged.map((asset) => {
                 const learner = asset.learnerId ? learnerMap.get(asset.learnerId) : undefined
                 const goal = asset.trainingGoalId ? goalMap.get(asset.trainingGoalId) : undefined
@@ -479,10 +482,10 @@ export default function AssetsPage() {
                             size="sm"
                             variant="ghost"
                             icon={<Trash2 />}
-                            aria-label={`删除场景 ${asset.name}`}
+                            aria-label={`归档场景 ${asset.name}`}
                             onClick={() => setRemoving(asset)}
                           >
-                            删除
+                            归档
                           </Button>
                         </div>
                       </div>
@@ -500,7 +503,7 @@ export default function AssetsPage() {
           </>
         ) : (
           <>
-            <DataTable minWidth={1000}>
+            <DataTable className="motion-feedback" minWidth={1000}>
               <THead>
                 <TH className="w-[280px]">场景资产</TH>
                 <TH>场景类型</TH>
@@ -510,7 +513,7 @@ export default function AssetsPage() {
                 <TH>创建时间</TH>
                 <TH className="text-right">操作</TH>
               </THead>
-              <TBody>
+              <TBody page={currentPage}>
                 {paged.map((asset) => {
                   const learner = asset.learnerId ? learnerMap.get(asset.learnerId) : undefined
                   const goal = asset.trainingGoalId ? goalMap.get(asset.trainingGoalId) : undefined
@@ -564,10 +567,10 @@ export default function AssetsPage() {
                             variant="ghost"
                             className="text-danger-600"
                             icon={<Trash2 />}
-                            aria-label={`删除场景 ${asset.name}`}
+                            aria-label={`归档场景 ${asset.name}`}
                             onClick={() => setRemoving(asset)}
                           >
-                            删除
+                            归档
                           </Button>
                         </div>
                       </TD>

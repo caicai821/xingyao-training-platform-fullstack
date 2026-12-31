@@ -1,9 +1,9 @@
+import { useAppData } from '@/context/AppDataContext'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, CheckCircle2, History, ListChecks } from 'lucide-react'
-import type { Activity, ActivityType, SceneTask, TrainingScript } from '@/types'
-import { AnimatedNumber, Badge, EmptyState, SectionCard } from '@/components/ui'
-import { TASK_STATUS_LABELS } from '@/lib/constants'
+import type { Activity, ActivityType } from '@/types'
+import { AnimatedNumber, EmptyState, SectionCard } from '@/components/ui'
 import { cn, relativeTime } from '@/lib/utils'
 
 const activityDots: Record<ActivityType, string> = {
@@ -50,30 +50,26 @@ function TodoGroup({
 }
 
 export function DashboardRail({
-  pendingScripts,
-  activeTasks,
+  groups,
+  summary,
   activities,
 }: {
-  pendingScripts: TrainingScript[]
-  activeTasks: SceneTask[]
+  groups: { key: string; label: string; to: string; items: { id: string; title: string; to: string; meta: string }[] }[]
+  summary: string
   activities: Activity[]
 }) {
-  const todoTotal = pendingScripts.length + activeTasks.length
+  const { unavailable, error } = useAppData()
+  const visible = groups.filter(group => group.items.length)
 
   return (
     <div className="space-y-4">
       <SectionCard
         title="今日待办"
-        description={todoTotal ? `共 ${todoTotal} 项待处理` : '今天没有积压事项'}
+        description={summary}
         icon={<ListChecks />}
-        actions={
-          <Badge tone="brand">
-            <AnimatedNumber value={todoTotal} />
-          </Badge>
-        }
         contentClassName="p-0"
       >
-        {todoTotal === 0 ? (
+        {!visible.length ? (
           <EmptyState
             compact
             icon={<CheckCircle2 />}
@@ -81,40 +77,18 @@ export function DashboardRail({
             description="待确认脚本与进行中的场景任务会显示在这里。"
           />
         ) : (
-          <>
-            {pendingScripts.length > 0 && (
-              <TodoGroup label="待确认脚本" to="/scripts" count={pendingScripts.length}>
-                {pendingScripts.slice(0, 3).map((script) => (
-                  <li key={script.id}>
-                    <Link
-                      to={`/scripts/${script.id}`}
-                      className="flex items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-caption transition hover:bg-brand-50/40"
-                    >
-                      <span className="min-w-0 truncate text-ink-700">{script.name}</span>
-                      <span className="shrink-0 text-ink-400">待确认</span>
-                    </Link>
-                  </li>
-                ))}
-              </TodoGroup>
-            )}
-            {activeTasks.length > 0 && (
-              <TodoGroup label="进行中的场景任务" to="/scenes/tasks" count={activeTasks.length}>
-                {activeTasks.slice(0, 3).map((task) => (
-                  <li key={task.id}>
-                    <Link
-                      to={`/scenes/tasks/${task.id}`}
-                      className="flex items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-caption transition hover:bg-brand-50/40"
-                    >
-                      <span className="min-w-0 truncate text-ink-700">{task.sceneName}</span>
-                      <span className="shrink-0 text-ink-400">
-                        {TASK_STATUS_LABELS[task.status]}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </TodoGroup>
-            )}
-          </>
+          visible.map(group => (
+            <TodoGroup key={group.key} label={group.label} to={group.to} count={group.items.length}>
+              {group.items.slice(0, 3).map(item => (
+                <li key={item.id}>
+                  <Link to={item.to} className="flex items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-caption transition hover:bg-brand-50/40">
+                    <span className="min-w-0 truncate text-ink-700">{item.title}</span>
+                    <span className="shrink-0 text-ink-400">{item.meta}</span>
+                  </Link>
+                </li>
+              ))}
+            </TodoGroup>
+          ))
         )}
       </SectionCard>
 
@@ -132,7 +106,7 @@ export function DashboardRail({
         contentClassName="px-4 py-4 sm:px-5"
       >
         {activities.length === 0 ? (
-          <p className="py-4 text-center text-caption text-ink-400">暂无操作记录</p>
+          <p className="py-4 text-center text-caption text-ink-400">{unavailable.includes('activities') ? (error ? '最近操作读取失败' : '正在读取最近操作…') : '暂无操作记录'}</p>
         ) : (
           activities.map((activity, index) => {
             const content = (

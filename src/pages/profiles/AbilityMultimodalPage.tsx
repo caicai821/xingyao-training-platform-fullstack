@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, Users } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { useAbilityWorkspace } from '@/hooks/useAbilityWorkspace'
-import { Badge, Button, Card, EmptyState } from '@/components/ui'
+import { Badge, Card } from '@/components/ui'
 import { MultimodalUploadBoard } from '@/components/domain/MultimodalUploadBoard'
 import { MultimodalFusionVisual } from '@/components/domain/SampleMethodVisual'
 import { MULTIMODAL_METHOD, MULTIMODAL_MIN_ASSETS } from '@/components/domain/sample-methods'
@@ -15,6 +15,8 @@ export default function AbilityMultimodalPage() {
   const workspace = useAbilityWorkspace({ includeEvidence: false })
   const { services } = useAppData()
   const { toast } = useToast()
+  const [sampleId, setSampleId] = useState('')
+  const [uploadedFiles] = useState(() => new WeakMap<File, string>())
   const [result, setResult] = useState<SampleAnalysisResult>()
 
   const backHref = workspace.learnerId
@@ -26,14 +28,17 @@ export default function AbilityMultimodalPage() {
     options: { guardianConsent: boolean; onProgress: (progress: number) => void },
   ) => {
     setResult(undefined)
-    const sample = await services.evidence.uploadMultimodalSample(
+    const sample = sampleId ? { id: sampleId } : await services.evidence.uploadMultimodalSample(
       assets,
       {
+        uploadedFiles,
         learnerId: workspace.learnerId,
         guardianConsent: options.guardianConsent,
       },
       options.onProgress,
     )
+    setSampleId(sample.id)
+    options.onProgress(100)
     const analyzed = await services.evidence.analyzeSample(sample.id)
     workspace.handleChanged()
     if (analyzed.status === 'failed') {
@@ -43,45 +48,20 @@ export default function AbilityMultimodalPage() {
       throw new Error(message)
     }
     toast(sampleAnalysisNotice(analyzed))
+    setSampleId('')
     setResult(analyzed)
-  }
-
-  if (!workspace.learners.length) {
-    return (
-      <div className="mx-auto flex min-h-[calc(100svh-7rem)] w-full max-w-page flex-col animate-fade-up">
-        <Link
-          to="/profiles/collect"
-          className="mb-3 inline-flex h-8 w-fit items-center gap-1.5 rounded-control px-2 text-label font-medium text-ink-500 transition hover:bg-ink-100 hover:text-ink-800"
-        >
-          <ArrowLeft className="size-4" />
-          返回采集与交互
-        </Link>
-        <Card className="flex flex-1 flex-col">
-          <EmptyState
-            icon={<Users />}
-            title="暂无学员档案"
-            description="先建立学员档案，再采集样本与场景交互记录。"
-            action={
-              <Link to="/learners/new">
-                <Button variant="outline">新建学员档案</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
   }
 
   return (
     <div className="mx-auto flex w-full max-w-page flex-col animate-fade-up">
-      <Link
-        to={backHref}
-        className="mb-3 inline-flex h-8 w-fit items-center gap-1.5 rounded-control px-2 text-label font-medium text-ink-500 transition hover:bg-ink-100 hover:text-ink-800"
-      >
-        <ArrowLeft className="size-4" />
-        返回采集与交互
-      </Link>
-
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Link to={backHref} className="inline-flex items-center gap-1.5 text-label font-medium text-ink-600 hover:text-brand-600">
+          <ArrowLeft className="size-4" /> 返回采集与交互
+        </Link>
+        <span className="text-label font-semibold text-ink-800">
+          {workspace.learner.name} · {workspace.learner.code}
+        </span>
+      </div>
       <Card className="overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-line px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
@@ -98,7 +78,8 @@ export default function AbilityMultimodalPage() {
           </div>
         </div>
         <div className="p-5">
-          <MultimodalUploadBoard onSubmit={handleSubmit} />
+          <MultimodalUploadBoard onSubmit={handleSubmit} retryAnalysis={!!sampleId}
+            onFilesChange={() => setSampleId('')} />
         </div>
       </Card>
 

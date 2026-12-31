@@ -60,7 +60,7 @@
   height: 100%;
   width: 100%;
   transform-origin: 50% 52%;
-  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--motion-panel) var(--motion-ease);
 }
 
 .group:hover .svp-scene {
@@ -70,7 +70,7 @@
 .svp-cube {
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--motion-panel) var(--motion-ease);
 }
 
 .group:hover .svp-cube {

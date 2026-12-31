@@ -26,10 +26,12 @@ import {
   listFusions,
   listProfileFeedbacks,
   listSamples,
+  listTrainingSessions,
 } from '../services/evidence.js'
 import { applyInteractionFeedback } from '../services/profileFeedback.js'
 import { refreshProfileFromFusion } from '../services/profilePipeline.js'
 import { refreshMonthlyDimensionInsights } from '../services/monthlyDimensionInsights.js'
+import { requireLearner } from '../services/activities.js'
 import { applyQuestionnaireResult } from '../services/questionnaire.js'
 import { saveEvidenceUpload } from '../services/uploads.js'
 import { badRequest } from '../utils/errors.js'
@@ -181,6 +183,13 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
       }
       const actor = currentUser(request)
       const guardianConsent = fields.guardianConsent === 'true'
+      // 在落盘前拦截失效链接和已归档档案，建样时仍会再次核对。
+      try {
+        await requireLearner(deps.prisma, fields.learnerId)
+      } catch (error) {
+        part.file.resume()
+        throw error
+      }
       const file = await saveEvidenceUpload(
         deps.prisma,
         deps.config,
@@ -335,6 +344,19 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
     },
   )
 
+  server.get(
+    '/training-sessions',
+    {
+      schema: { tags: ['多模态证据'], summary: '当前账号记录的训练会话', querystring: learnerPageQuerySchema },
+      preHandler: deps.requireAuth,
+    },
+    async (request, reply) => {
+      const pagination = resolvePagination(request.query)
+      const { items, total } = await listTrainingSessions(deps.prisma, currentUser(request).id, pagination)
+      return sendData(reply, items.map(serializeInteractionEvidence), buildPaginationMeta(total, pagination))
+    },
+  )
+
   server.post(
     '/interaction-evidence',
     {
@@ -352,6 +374,7 @@ export async function evidenceRoutes(app: FastifyInstance, deps: RouteDeps) {
       const { evidence } = await createInteractionEvidence(
         deps.prisma,
         request.body,
+        actor.id,
       )
       const result = await applyInteractionFeedback(
         deps.prisma,

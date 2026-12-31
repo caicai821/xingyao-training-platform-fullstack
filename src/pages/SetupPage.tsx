@@ -47,7 +47,7 @@ function Field({ id, label, value, placeholder, type = 'text', hint, error, icon
         />
       </div>
       {hint && !error && <p className="mt-1 text-caption leading-4 text-[#a28e7e]">{hint}</p>}
-      {error && <p className="mt-1 text-caption leading-4 text-danger-600">{error}</p>}
+      {error && <p role="alert" className="mt-1 text-caption leading-4 text-danger-600">{error}</p>}
     </div>
   )
 }
@@ -112,7 +112,7 @@ export default function SetupPage({ onDone }: { onDone?: () => void }) {
   }
 
   return (
-    <main className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-[#f8f2eb] px-5 py-10 text-[#4b3729]">
+    <main className="animate-fade-in relative flex min-h-dvh items-center justify-center overflow-hidden bg-[#f8f2eb] px-5 py-10 text-[#4b3729]">
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(900px_680px_at_80%_6%,rgba(255,255,255,0.94),transparent_62%),radial-gradient(760px_560px_at_92%_88%,rgba(207,207,250,0.5),transparent_64%),radial-gradient(640px_520px_at_30%_106%,rgba(255,206,168,0.4),transparent_68%),linear-gradient(128deg,#fbf4ec_0%,#f8f1ec_42%,#eeecfb_100%)]"
@@ -213,7 +213,7 @@ export default function SetupPage({ onDone }: { onDone?: () => void }) {
             <button
               type="submit"
               disabled={submitting}
-              className="group/cta relative mt-1 flex h-12 w-full items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[linear-gradient(135deg,#f0a15f_0%,#e48a45_52%,#d97a37_100%)] text-body font-semibold tracking-[0.04em] text-white shadow-[0_16px_30px_-16px_rgba(196,104,39,0.85),inset_0_1px_0_rgba(255,255,255,0.28)] transition duration-200 hover:-translate-y-0.5 hover:brightness-[1.035] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#e78f4d]/30 active:translate-y-0 disabled:pointer-events-none disabled:opacity-70"
+              className="group/cta relative mt-1 flex h-12 w-full items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[linear-gradient(135deg,#f0a15f_0%,#e48a45_52%,#d97a37_100%)] text-body font-semibold tracking-[0.04em] text-white shadow-[0_16px_30px_-16px_rgba(196,104,39,0.85),inset_0_1px_0_rgba(255,255,255,0.28)] transition duration-200 motion-safe:hover:-translate-y-0.5 hover:brightness-[1.035] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#e78f4d]/30 motion-safe:active:translate-y-0 disabled:pointer-events-none disabled:opacity-70"
             >
               {submitting ? (
                 <>
@@ -223,7 +223,7 @@ export default function SetupPage({ onDone }: { onDone?: () => void }) {
               ) : (
                 <>
                   完成初始化并进入
-                  <ArrowRight className="size-4 transition-transform duration-200 group-hover/cta:translate-x-0.5" strokeWidth={2} />
+                  <ArrowRight className="size-4 transition-transform duration-200 motion-safe:group-hover/cta:translate-x-0.5" strokeWidth={2} />
                 </>
               )}
             </button>

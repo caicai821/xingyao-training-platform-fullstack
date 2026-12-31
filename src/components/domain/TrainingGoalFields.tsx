@@ -80,7 +80,10 @@ export function TrainingGoalFields({ value, onChange, learners, disabled, wide =
           <Field label="学员" required>
             <Select value={value.learnerId} onChange={(event) => onChange({ ...value, learnerId: event.target.value })}>
               <option value="">选择学员</option>
-              {learners.map((learner) => (
+              {value.learnerId && !learners.some(item => item.id === value.learnerId && item.status !== 'archived') && (
+                <option disabled value={value.learnerId}>学员不可用，请换人或恢复档案</option>
+              )}
+              {learners.filter(item => item.status !== 'archived').map((learner) => (
                 <option key={learner.id} value={learner.id}>{learner.name}（{learner.code}）</option>
               ))}
             </Select>

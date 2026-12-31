@@ -1,15 +1,18 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { TrainingSync } from '@/components/training/TrainingHistory'
+import AbilityLearnerRoute from '@/pages/profiles/AbilityLearnerRoute'
+import { ProjectionProvider } from '@/context/ProjectionContext'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { BrandMark } from '@/components/brand/BrandMark'
 import { useAppData } from '@/context/AppDataContext'
 import { useAuth } from '@/context/AuthContext'
 // 登录 / 初始化引导 / 404 保持静态：它们是首屏或兜底路径，不应再等一次网络往返。
-import LoginPage from '@/pages/LoginPage'
+import LoginPage, { safeRedirect } from '@/pages/LoginPage'
 import SetupPage from '@/pages/SetupPage'
 import NotFoundPage from '@/pages/NotFoundPage'
 import { apiRequest } from '@/services/http'
-import { neuroEditHref, neuroNewHref, neuroRecordHref } from '@/lib/neuroRoutes'
+import { hasFnirsWorkspace, NEURO_MODULE_LABELS, neuroEditHref, neuroNewHref, neuroRecordHref } from '@/lib/neuroRoutes'
 import type { NeuroModality } from '@/types'
 
 // 其余页面按路由懒加载，各自成块；Three.js 只随全景查看相关页面加载。
@@ -49,6 +52,7 @@ const AssetDetailPage = lazy(() => import('@/pages/assets/AssetDetailPage'))
 const RecordsPage = lazy(() => import('@/pages/RecordsPage'))
 const TrainingPlayerPage = lazy(() => import('@/pages/training/TrainingPlayerPage'))
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'))
+const FnirsPage = lazy(() => import('@/pages/fnirs/FnirsPage'))
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -77,26 +81,31 @@ function WorkspaceGuard({ children }: { children?: ReactNode }) {
   const { status } = useAuth()
   const location = useLocation()
 
-  if (settings.apiMode !== 'live') return children ?? <AppLayout />
+  if (settings.apiMode !== 'live') return children ?? <ProjectionProvider><AppLayout /></ProjectionProvider>
   if (status === 'loading') return <AuthCheckingScreen />
   if (status !== 'authenticated') {
     return (
       <Navigate
         to="/login"
         replace
-        state={{ from: `${location.pathname}${location.search}` }}
+        state={{ from: `${location.pathname}${location.search}${location.hash}` }}
       />
     )
   }
-  return children ?? <AppLayout />
+  return children ?? <ProjectionProvider><AppLayout /></ProjectionProvider>
 }
 
 function LoginRoute() {
+  const location = useLocation()
   const { settings } = useAppData()
   const { status } = useAuth()
   if (settings.apiMode === 'live') {
     if (status === 'loading') return <AuthCheckingScreen />
-    if (status === 'authenticated') return <Navigate to="/dashboard" replace />
+    if (status === 'authenticated') {
+      const requested = new URLSearchParams(location.search).get('redirect')
+      const target = safeRedirect(requested) ?? safeRedirect(location.state?.from) ?? '/dashboard'
+      return <Navigate to={target} replace />
+    }
   }
   return <LoginPage />
 }
@@ -135,61 +144,62 @@ function BootstrapGate({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
+function SceneEditor({ type }: { type: 'image' | 'text' }) {
+  const { search } = useLocation()
+  return type === 'text' ? <TextScenePage key={search} /> : <ImageScenePage key={search} />
+}
+
+function NeuroPage({ modality, detail }: { modality: NeuroModality; detail?: boolean }) {
+  const { pathname } = useLocation()
+  return detail
+    ? <NeuroRecordDetailPage key={pathname} routeModality={modality} />
+    : <NeuroRecordFormPage key={pathname} routeModality={modality} />
+}
+
 function NeuroLegacyRedirect({ mode }: { mode: 'new' | 'detail' | 'edit' }) {
   const { learnerId = '', recordId = '' } = useParams()
   const { search } = useLocation()
   const { services } = useAppData()
-  const requestedModality: NeuroModality = new URLSearchParams(search).get('modality') === 'bci'
-    ? 'bci'
-    : 'fnirs'
+  const requested = new URLSearchParams(search).get('modality')
   const [target, setTarget] = useState<string | null>(null)
 
   useEffect(() => {
+    if (mode === 'new') return
     let alive = true
-    if (mode === 'new') {
-      setTarget(neuroNewHref(learnerId, requestedModality))
-      return () => {
-        alive = false
-      }
-    }
-    void services.neuro
-      .get(recordId)
-      .then((record) => {
-        if (!alive) return
-        const modality = record?.modality ?? requestedModality
-        setTarget(
-          mode === 'edit'
-            ? neuroEditHref(learnerId, recordId, modality)
-            : neuroRecordHref(learnerId, recordId, modality),
-        )
+    const href = mode === 'edit' ? neuroEditHref : neuroRecordHref
+    void services.neuro.get(recordId)
+      .then(record => {
+        if (alive) setTarget(record ? href(record.learnerId, record.id, record.modality) : '/profiles')
       })
       .catch(() => {
-        if (!alive) return
-        setTarget(
-          mode === 'edit'
-            ? neuroEditHref(learnerId, recordId, requestedModality)
-            : neuroRecordHref(learnerId, recordId, requestedModality),
-        )
+        if (alive) setTarget('/profiles')
       })
-    return () => {
-      alive = false
-    }
-  }, [learnerId, mode, recordId, requestedModality, services])
+    return () => { alive = false }
+  }, [mode, recordId, services])
 
-  if (!target) {
+  if (mode === 'new') {
+    if (requested === 'bci' || requested === 'fnirs') {
+      return <Navigate to={neuroNewHref(learnerId, requested)} replace />
+    }
     return (
-      <div className="flex min-h-[50vh] items-center justify-center text-label text-ink-500">
-        正在打开报告…
+      <div className="flex flex-wrap items-center gap-4 rounded-card bg-white p-5">
+        <h1 className="font-semibold">选择录入类型</h1>
+        {(['bci', 'fnirs'] as const).map(type => (
+          <Link key={type} replace to={neuroNewHref(learnerId, type)} className="text-brand-600">
+            {NEURO_MODULE_LABELS[type]}
+          </Link>
+        ))}
       </div>
     )
   }
-  return <Navigate to={target} replace />
+  return target ? <Navigate to={target} replace /> : <div role="status">正在打开报告…</div>
 }
 
 export default function App() {
   return (
     <>
       <ScrollToTop />
+      <TrainingSync />
       <BootstrapGate>
         <Routes>
           <Route path="login" element={<LoginRoute />} />
@@ -206,21 +216,25 @@ export default function App() {
             <Route path="learners/:id" element={<LearnerDetailPage />} />
             <Route path="learners/:id/edit" element={<LearnerFormPage />} />
             <Route path="profiles" element={<ProfilesPage />} />
-            <Route path="profiles/collect" element={<AbilityCollectPage />} />
-            <Route path="profiles/collect/multimodal" element={<AbilityMultimodalPage />} />
-            <Route path="profiles/collect/:kind" element={<AbilitySamplePage />} />
-            <Route path="profiles/reference" element={<AbilityReferencePage />} />
-            <Route path="profiles/reference/test" element={<PsychTestPage />} />
-            <Route path="profiles/analysis" element={<AbilityAnalysisPage />} />
+            <Route element={<AbilityLearnerRoute />}>
+              <Route path="profiles/collect" element={<AbilityCollectPage />} />
+              <Route path="profiles/collect/multimodal" element={<AbilityMultimodalPage />} />
+              <Route path="profiles/collect/:kind" element={<AbilitySamplePage />} />
+              <Route path="profiles/reference" element={<AbilityReferencePage />} />
+              <Route path="profiles/reference/test" element={<PsychTestPage />} />
+              <Route path="profiles/analysis" element={<AbilityAnalysisPage />} />
+            </Route>
             <Route path="neuro" element={<Navigate to="/neuro/fnirs" replace />} />
-            <Route path="neuro/fnirs" element={<NeuroRecordsPage modality="fnirs" />} />
+            <Route path="neuro/fnirs" element={hasFnirsWorkspace()
+              ? <FnirsPage /> : <NeuroRecordsPage modality="fnirs" />} />
+            <Route path="neuro/fnirs/legacy" element={<NeuroRecordsPage modality="fnirs" />} />
             <Route path="neuro/bci" element={<NeuroRecordsPage modality="bci" />} />
-            <Route path="neuro/fnirs/:learnerId/new" element={<NeuroRecordFormPage />} />
-            <Route path="neuro/bci/:learnerId/new" element={<NeuroRecordFormPage />} />
-            <Route path="neuro/fnirs/:learnerId/:recordId" element={<NeuroRecordDetailPage />} />
-            <Route path="neuro/bci/:learnerId/:recordId" element={<NeuroRecordDetailPage />} />
-            <Route path="neuro/fnirs/:learnerId/:recordId/edit" element={<NeuroRecordFormPage />} />
-            <Route path="neuro/bci/:learnerId/:recordId/edit" element={<NeuroRecordFormPage />} />
+            <Route path="neuro/fnirs/:learnerId/new" element={<NeuroPage modality="fnirs" />} />
+            <Route path="neuro/bci/:learnerId/new" element={<NeuroPage modality="bci" />} />
+            <Route path="neuro/fnirs/:learnerId/:recordId" element={<NeuroPage modality="fnirs" detail />} />
+            <Route path="neuro/bci/:learnerId/:recordId" element={<NeuroPage modality="bci" detail />} />
+            <Route path="neuro/fnirs/:learnerId/:recordId/edit" element={<NeuroPage modality="fnirs" />} />
+            <Route path="neuro/bci/:learnerId/:recordId/edit" element={<NeuroPage modality="bci" />} />
             <Route path="neuro/:learnerId/new" element={<NeuroLegacyRedirect mode="new" />} />
             <Route path="neuro/:learnerId/:recordId" element={<NeuroLegacyRedirect mode="detail" />} />
             <Route path="neuro/:learnerId/:recordId/edit" element={<NeuroLegacyRedirect mode="edit" />} />
@@ -235,8 +249,8 @@ export default function App() {
             <Route path="scripts/:id" element={<ScriptDetailPage />} />
             <Route path="scenes" element={<SceneCenterPage />} />
             <Route path="scenes/projection" element={<SceneProjectionPage />} />
-            <Route path="scenes/text" element={<TextScenePage />} />
-            <Route path="scenes/image" element={<ImageScenePage />} />
+            <Route path="scenes/text" element={<SceneEditor type="text" />} />
+            <Route path="scenes/image" element={<SceneEditor type="image" />} />
             <Route path="scenes/script" element={<ScriptScenePage />} />
             <Route path="scenes/script/:scriptId" element={<ScriptScenePage />} />
             <Route path="scenes/match" element={<SceneMatchPage />} />

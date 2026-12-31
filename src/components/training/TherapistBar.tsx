@@ -1,4 +1,4 @@
-import { Pause, Play, RotateCcw, Square } from 'lucide-react'
+import { Pause, Play } from 'lucide-react'
 import { Button } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import type { PromptLevel, TrainingStepResultValue } from '@/types/training'
@@ -11,24 +11,20 @@ export function TherapistBar({
   note,
   onNote,
   onResult,
-  onRepeat,
   onPause,
   paused,
-  onEnd,
+  onUndo,
   observationKeys,
-  allowRepeat = true,
 }: {
   helpLevel: PromptLevel
   onHelpLevel: (level: PromptLevel) => void
   note: string
   onNote: (value: string) => void
   onResult: (result: Extract<TrainingStepResultValue, 'independent' | 'prompted' | 'not_completed'>) => void
-  onRepeat: () => void
   onPause: () => void
   paused: boolean
-  onEnd: () => void
+  onUndo?: () => void
   observationKeys: string[]
-  allowRepeat?: boolean
 }) {
   return (
     <div className="pointer-events-auto w-full rounded-2xl border border-white/15 bg-ink-950/82 p-4 text-white shadow-2xl backdrop-blur-md">
@@ -48,6 +44,8 @@ export function TherapistBar({
           <button
             key={label}
             type="button"
+            disabled={paused}
+            aria-pressed={level === helpLevel}
             onClick={() => onHelpLevel(level as PromptLevel)}
             className={cn(
               'rounded-lg border px-1 py-1.5 text-[10px] leading-4 transition',
@@ -64,6 +62,7 @@ export function TherapistBar({
 
       <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <input
+          aria-label="本步备注"
           value={note}
           onChange={(event) => onNote(event.target.value)}
           placeholder="备注：情绪、提示方式、需要下次注意的点…"
@@ -74,6 +73,7 @@ export function TherapistBar({
           <Button
             size="sm"
             className="flex-1 bg-success-600 text-white hover:bg-success-700"
+            disabled={paused || helpLevel !== 0}
             onClick={() => onResult('independent')}
           >
             独立完成
@@ -83,7 +83,7 @@ export function TherapistBar({
             variant="outline"
             className="flex-1 border-white/20 bg-white/5 text-white hover:bg-white/15 hover:text-white"
             onClick={() => onResult('prompted')}
-            disabled={helpLevel === 0}
+            disabled={paused || helpLevel === 0}
             title={helpLevel === 0 ? '请先选择 1–5 级提示' : undefined}
           >
             提示后完成
@@ -92,6 +92,8 @@ export function TherapistBar({
             size="sm"
             variant="ghost"
             className="flex-1 text-white/60 hover:bg-white/10 hover:text-white"
+            disabled={paused}
+            title="未完成 (Backspace)"
             onClick={() => onResult('not_completed')}
           >
             未完成
@@ -99,42 +101,25 @@ export function TherapistBar({
         </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+      <div className="mt-2 flex items-center justify-end border-t border-white/10 pt-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {allowRepeat && (
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<RotateCcw />}
-              onClick={onRepeat}
-              className="text-white/65 hover:bg-white/10 hover:text-white"
-            >
-              重复提示
+          {onUndo && (
+            <Button size="sm" variant="ghost" onClick={onUndo} disabled={paused}
+              className="text-white/80 hover:bg-white/10 hover:text-white">
+              撤销上一步
             </Button>
           )}
           <Button
             size="sm"
             variant="ghost"
             icon={paused ? <Play /> : <Pause />}
+            title="暂停或继续 (P)"
             onClick={onPause}
             className="text-white/65 hover:bg-white/10 hover:text-white"
           >
             {paused ? '继续' : '暂停'}
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<Square />}
-            onClick={onEnd}
-            className="text-danger-200 hover:bg-danger-500/15 hover:text-danger-100"
-          >
-            结束会话
-          </Button>
         </div>
-        <p className="text-[9px] text-white/30">
-          快捷键：0–5 提示等级 · Enter 独立 · Backspace 未完成
-          {allowRepeat ? ' · R 重复' : ''} · P 暂停
-        </p>
       </div>
     </div>
   )

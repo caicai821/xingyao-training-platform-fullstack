@@ -1,3 +1,4 @@
+import { TrainingHistory } from '@/components/training/TrainingHistory'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -47,7 +48,7 @@ export default function RecordsPage() {
   const { scripts, tasks, assets, learners, goals, profiles } = useAppData()
 
   const view = searchParams.get('view')
-  const [tab, setTab] = useState(view === 'tasks' ? 'tasks' : 'scripts')
+  const tab = view === 'tasks' || view === 'training' ? view : 'scripts'
   const [query, setQuery] = useState('')
   const [learnerFilter, setLearnerFilter] = useState(searchParams.get('learner') ?? 'all')
   const [goalFilter, setGoalFilter] = useState(searchParams.get('goal') ?? 'all')
@@ -134,7 +135,7 @@ export default function RecordsPage() {
         description="统一追踪训练方案、训练脚本与场景生成任务，查看学员档案到场景资产的完整关联链路。"
         actions={
           <Link to="/scripts/new">
-            <Button icon={<FileText />}>生成新方案</Button>
+            <Button icon={<FileText />}>生成场景描述</Button>
           </Link>
         }
       />
@@ -159,16 +160,22 @@ export default function RecordsPage() {
           <Tabs
             items={[
               { key: 'scripts', label: '训练方案记录', count: scriptRows.length },
+              { key: 'training', label: '训练记录' },
               { key: 'tasks', label: '场景任务记录', count: taskRows.length },
             ]}
             value={tab}
             onChange={(value) => {
-              setTab(value)
-              setSearchParams(value === 'tasks' ? { view: 'tasks' } : { view: 'plans' }, { replace: true })
+              setSearchParams({ view: value, ...(learnerFilter !== 'all' ? { learner: learnerFilter } : {}) }, { replace: true })
               resetPage()
             }}
           />
-          <div className="mt-3 flex flex-col gap-2 xl:flex-row xl:items-center">
+          {tab === 'training' ? (
+            <Select className="mt-3 w-56" aria-label="按学员筛选" value={learnerFilter}
+              onChange={event => setLearnerFilter(event.target.value)}>
+              <option value="all">全部学员</option>
+              {learners.map(item => <option key={item.id} value={item.id}>{item.name} · {item.code}</option>)}
+            </Select>
+          ) : <div className="mt-3 flex flex-col gap-2 xl:flex-row xl:items-center">
             <SearchInput
               value={query}
               onChange={(value) => {
@@ -261,17 +268,17 @@ export default function RecordsPage() {
             <p className="text-label text-ink-400 xl:ml-auto">
               共 <span className="font-medium text-ink-700">{activeRows.length}</span> 条记录
             </p>
-          </div>
+          </div>}
         </div>
 
-        {activeRows.length === 0 ? (
+        {tab === 'training' ? <TrainingHistory learner={learnerFilter} /> : activeRows.length === 0 ? (
           <EmptyState
             icon={<History />}
             title={hasFilters ? '没有符合条件的记录' : '还没有相关记录'}
             description={
               hasFilters
                 ? '尝试调整搜索关键词或筛选条件。'
-                : '生成训练脚本或创建场景任务后，记录会汇总在此处。'
+                : '生成场景描述或创建场景任务后，记录会汇总在此处。'
             }
             action={
               hasFilters ? (
@@ -298,7 +305,7 @@ export default function RecordsPage() {
                 <TH>更新时间</TH>
                 <TH className="w-[120px] text-right">操作</TH>
               </THead>
-              <TBody>
+              <TBody page={tab + page}>
                 {pagedScripts.map((script) => {
                   const learner = learnerMap.get(script.learnerId)
                   const goal = script.goalId ? goalMap.get(script.goalId) : undefined
@@ -326,7 +333,7 @@ export default function RecordsPage() {
                         {relatedTasks.length ? (
                           <div className="flex items-center gap-1.5">
                             <span className="text-label text-ink-600">{relatedTasks.length} 个</span>
-                            {latestTask && <TaskStatusBadge status={latestTask.status} />}
+                            {latestTask && <TaskStatusBadge task={latestTask} />}
                           </div>
                         ) : (
                           <span className="text-label text-ink-300">—</span>
@@ -377,7 +384,7 @@ export default function RecordsPage() {
                 <TH>创建时间</TH>
                 <TH className="text-right">操作</TH>
               </THead>
-              <TBody>
+              <TBody page={tab + page}>
                 {pagedTasks.map((task) => {
                   const learner = task.learnerId ? learnerMap.get(task.learnerId) : undefined
                   const goal = task.trainingGoalId ? goalMap.get(task.trainingGoalId) : undefined
@@ -414,7 +421,7 @@ export default function RecordsPage() {
                         </p>
                       </TD>
                       <TD>
-                        <TaskStatusBadge status={task.status} />
+                        <TaskStatusBadge task={task} />
                       </TD>
                       <TD>
                         <span className="text-label text-ink-400">{relativeTime(task.createdAt)}</span>
@@ -554,7 +561,7 @@ export default function RecordsPage() {
                           {task.code} · {formatDate(task.createdAt)}
                         </span>
                       </span>
-                      <TaskStatusBadge status={task.status} />
+                      <TaskStatusBadge task={task} />
                     </Link>
                   ))}
                 </div>

@@ -633,13 +633,22 @@ export async function applyOverride(
 export async function createInteractionEvidence(
   db: Db,
   input: InteractionEvidenceCreateInput,
+  actorId: string,
 ) {
-  await requireLearner(db, input.learnerId)
+  if (input.expectedUserId && input.expectedUserId !== actorId) throw forbidden('登录账号已变更，请切回原账号同步')
+  const replay = (evidence: Prisma.InteractionEvidenceGetPayload<object>) => {
+    const owner = (evidence.metrics as Prisma.JsonObject)?.recordedBy
+    if (evidence.learnerId !== input.learnerId || (owner && owner !== actorId)) {
+      throw conflict('会话编号已被使用，请核对训练记录')
+    }
+    return { evidence, created: false }
+  }
   const idempotencyKey = input.idempotencyKey ?? `auto:${randomUUID()}`
   const existing = await db.interactionEvidence.findUnique({
     where: { idempotencyKey },
   })
-  if (existing) return { evidence: existing, created: false }
+  if (existing) return replay(existing)
+  await requireLearner(db, input.learnerId)
 
   const data = {
     learnerId: input.learnerId,
@@ -648,7 +657,8 @@ export async function createInteractionEvidence(
     taskId: input.taskId ?? null,
     stepId: input.stepId ?? null,
     eventType: input.eventType.toUpperCase(),
-    metrics: input.metrics as unknown as Prisma.InputJsonValue,
+    // 原始观察与记录人一起落库，画像计算只读取 observationScores。
+    metrics: (input.metrics.steps ? { ...input.metrics, recordedBy: actorId } : input.metrics) as Prisma.InputJsonValue,
     observationScores:
       input.observationScores as unknown as Prisma.InputJsonValue,
     source: 'device',
@@ -667,10 +677,21 @@ export async function createInteractionEvidence(
       const evidence = await db.interactionEvidence.findUniqueOrThrow({
         where: { idempotencyKey },
       })
-      return { evidence, created: false }
+      return replay(evidence)
     }
     throw error
   }
+}
+
+export async function listTrainingSessions(db: Db, actorId: string, page: PageParams) {
+  const where = { metrics: { path: ['recordedBy'], equals: actorId }, status: 'ACTIVE' }
+  return readPage(
+    page,
+    range => db.interactionEvidence.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...range,
+    }),
+    () => db.interactionEvidence.count({ where }),
+  )
 }
 
 export async function listProfileFeedbacks(db: Db, learnerId: string, page: PageParams) {

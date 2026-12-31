@@ -9,13 +9,14 @@ import {
   type ReactNode,
 } from 'react'
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
+import { motionReduced, motionTiming } from '@/hooks/useMotion'
 import { cn, uid } from '@/lib/utils'
 
 type ToastTone = 'success' | 'error' | 'info' | 'warning'
 
 interface ToastInput {
   title: string
-  description?: string
+  description?: ReactNode
   tone?: ToastTone
 }
 
@@ -65,6 +66,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       timersRef.current.delete(id)
     }
 
+    if (motionReduced()) {
+      setItems(previous => previous.filter(item => item.id !== id))
+      return
+    }
     setItems((previous) => {
       const target = previous.find((item) => item.id === id)
       if (!target || target.exiting) return previous
@@ -75,7 +80,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const exitTimer = window.setTimeout(() => {
         setItems((previous) => previous.filter((item) => item.id !== id))
         exitTimersRef.current.delete(id)
-      }, 220)
+      }, motionTiming().exit)
       exitTimersRef.current.set(id, exitTimer)
     }
   }, [])
@@ -114,19 +119,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           return (
             <div
               key={item.id}
-              className={cn(
-                'grid w-full max-w-sm transition-[grid-template-rows,opacity,margin] duration-220 ease-out pointer-events-none',
-                item.exiting ? 'grid-rows-[0fr] opacity-0 -mb-2' : 'grid-rows-[1fr] opacity-100',
-              )}
+              inert={item.exiting}
+              data-open={!item.exiting}
+              className="motion-toast grid w-full max-w-sm pointer-events-none"
             >
-              <div className="overflow-hidden">
+              <div className="min-h-0">
                 <div
                   className={cn(
-                    'pointer-events-auto flex w-full items-start gap-3 rounded-xl border p-4 shadow-pop backdrop-blur-md transition-all duration-200 ease-out',
+                    'pointer-events-auto flex w-full items-start gap-3 rounded-xl border p-4 shadow-pop',
                     toneStyles[item.tone],
-                    item.exiting
-                      ? '-translate-y-2 scale-95 opacity-0 pointer-events-none'
-                      : 'translate-y-0 scale-100 opacity-100 animate-fade-up',
                   )}
                   role="status"
                 >

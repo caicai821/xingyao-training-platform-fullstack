@@ -52,6 +52,7 @@ import type {
 } from '@/types/sceneLibrary'
 
 export interface LearnerService {
+  restore(id: string): Promise<Learner>
   archive(id: string): Promise<Learner>
   list(): Promise<Learner[]>
   get(id: string): Promise<Learner | null>
@@ -136,6 +137,8 @@ export type SceneConfigInput = {
 }
 
 export interface SceneTaskService {
+  archived(): Promise<SceneTask[]>
+  restore(id: string): Promise<SceneTask>
   providerStatus(probe?: boolean): Promise<SceneProviderStatus>
   list(): Promise<SceneTask[]>
   listByIds(ids: readonly string[]): Promise<SceneTask[]>
@@ -151,6 +154,8 @@ export interface SceneTaskService {
 }
 
 export interface SceneAssetService {
+  archived(): Promise<SceneAsset[]>
+  restore(id: string): Promise<SceneAsset>
   list(): Promise<SceneAsset[]>
   get(id: string): Promise<SceneAsset | null>
   archive(id: string): Promise<SceneAsset>
@@ -164,7 +169,7 @@ export interface SceneAssetService {
   update(
     id: string,
     patch: Partial<
-      Pick<SceneAsset, 'name' | 'description' | 'tags' | 'note' | 'planJson' | 'representation'>
+      Pick<SceneAsset, 'name' | 'description' | 'tags' | 'note' | 'planJson' | 'representation' | 'learnerId' | 'scriptId'> & { scriptVersion: number }
     >,
   ): Promise<SceneAsset>
 }
@@ -208,6 +213,7 @@ export interface MultimodalSampleAssetInput {
 }
 
 export interface MultimodalSampleInput {
+  uploadedFiles?: WeakMap<File, string>
   learnerId: string
   guardianConsent: boolean
   assessmentId?: string
@@ -216,6 +222,8 @@ export interface MultimodalSampleInput {
 
 /** 场景交互评分输入；idempotencyKey 保证重复提交不会产生重复反馈。 */
 export interface InteractionInput {
+  /** 离线重试前核对账号，服务端仍从登录会话确定记录人。 */
+  expectedUserId?: string
   learnerId: string
   sessionId?: string
   scriptId?: string
@@ -286,6 +294,7 @@ export interface EvidenceService {
   submitQuestionnaire(input: QuestionnaireResultInput): Promise<QuestionnaireSyncResult>
   listFusions(learnerId: string): Promise<AssessmentFusion[]>
   listFeedbacks(learnerId: string): Promise<ProfileFeedback[]>
+  listTrainingSessions(): Promise<InteractionEvidence[]>
   submitInteraction(input: InteractionInput): Promise<InteractionEvidence>
   saveOverride(input: OverrideInput): Promise<FusionOverride>
 }

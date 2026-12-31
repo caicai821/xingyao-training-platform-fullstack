@@ -1,3 +1,4 @@
+import { useReducedMotion } from '@/hooks/useMotion'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import {
@@ -26,6 +27,7 @@ interface PanoramaViewerProps {
   onViewChange?: (view: { yaw: number; pitch: number; fov: number }) => void
   /** 默认是否自动旋转；训练舞台建议关闭 */
   autoRotateDefault?: boolean
+  hideControls?: boolean
   /** 减少动态：锚点切换直接跳转 */
   reducedMotion?: boolean
   projection?: WallProjection
@@ -120,21 +122,28 @@ function panoramaCandidates(src: string): string[] {
 export function PanoramaViewer({
   src,
   alt = '场景全景',
+  hideControls = false,
   className,
   initialView,
   onViewChange,
   autoRotateDefault = true,
-  reducedMotion = false,
+  reducedMotion: requestedReduction = false,
   projection,
   originalPanorama = false,
   onPanoramaReady,
   onLoadState,
 }: PanoramaViewerProps) {
+  const reducedMotion = useReducedMotion() || requestedReduction
+  const anchorFrame = useRef(0)
+  const stopAnchor = useCallback(() => {
+    cancelAnimationFrame(anchorFrame.current)
+    anchorFrame.current = 0
+  }, [])
   const containerRef = useRef<HTMLDivElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
   const yawRef = useRef(initialView?.yaw ?? 0)
   const pitchRef = useRef(initialView?.pitch ?? 0)
-  const autoRotateRef = useRef(autoRotateDefault)
+  const autoRotateRef = useRef(autoRotateDefault && !reducedMotion)
   const dragRef = useRef({ active: false, x: 0, y: 0 })
   /** 按需渲染标记：视角/贴图/尺寸变化时置脏，静止时跳过 GPU 渲染 */
   const dirtyRef = useRef(true)
@@ -157,7 +166,13 @@ export function PanoramaViewer({
   const [reloadToken, setReloadToken] = useState(0)
 
   const [pending, setPending] = useState(true)
-  const [autoRotate, setAutoRotate] = useState(autoRotateDefault)
+  const [autoRotate, setAutoRotate] = useState(autoRotateDefault && !reducedMotion)
+  useEffect(() => {
+    if (reducedMotion) {
+      autoRotateRef.current = false
+      setAutoRotate(false)
+    }
+  }, [reducedMotion])
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [hintVisible, setHintVisible] = useState(true)
   const [zoomLabel, setZoomLabel] = useState(100)
@@ -182,6 +197,7 @@ export function PanoramaViewer({
   }, [])
 
   const resetView = useCallback(() => {
+    stopAnchor()
     yawRef.current = 0
     pitchRef.current = 0
     const camera = cameraRef.current
@@ -192,7 +208,7 @@ export function PanoramaViewer({
     dirtyRef.current = true
     setZoomLabel(100)
     emitView()
-  }, [emitView])
+  }, [emitView, stopAnchor])
 
   const toggleAutoRotate = useCallback(() => {
     setAutoRotate((previous) => {
@@ -421,6 +437,8 @@ export function PanoramaViewer({
     // 拖拽旋转：换算成偏航/俯仰角，接近「在人眼位置转头」的直觉
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return
+      stopAnchor()
+      setZoomLabel(Math.round((DEFAULT_FOV / camera.fov) * 100))
       dragRef.current = { active: true, x: event.clientX, y: event.clientY }
       renderer.domElement.style.cursor = 'grabbing'
       renderer.domElement.setPointerCapture(event.pointerId)
@@ -455,6 +473,7 @@ export function PanoramaViewer({
 
     // 滚轮缩放：透视相机通过改变视野角实现「拉近拉远」
     const onWheel = (event: WheelEvent) => {
+      stopAnchor()
       event.preventDefault()
       const next = THREE.MathUtils.clamp(camera.fov + event.deltaY * 0.03, MIN_FOV, MAX_FOV)
       camera.fov = next
@@ -479,11 +498,14 @@ export function PanoramaViewer({
     let frameId = 0
     // 按需渲染：自动旋转或交互时才重绘；页面隐藏时完全跳过，
     // 静止状态 rAF 只做一次布尔检查，不再持续占用 GPU。
-    const renderFrame = () => {
+    let previousTime = performance.now()
+    const renderFrame = (now = performance.now()) => {
+      const elapsed = Math.max(0, Math.min(50, now - previousTime))
+      previousTime = now
       frameId = requestAnimationFrame(renderFrame)
       if (document.hidden) return
-      if (!projectionRef.current && autoRotateRef.current && !dragRef.current.active) {
-        yawRef.current += 0.0011
+      if (!projectionRef.current && autoRotateRef.current && !anchorFrame.current && !dragRef.current.active) {
+        yawRef.current += 0.000066 * elapsed
         dirtyRef.current = true
       }
       if (!dirtyRef.current) return
@@ -531,7 +553,7 @@ export function PanoramaViewer({
       }
       cameraRef.current = null
     }
-  }, [mode, objectUrl, src, toggleFullscreen])
+  }, [mode, objectUrl, src, toggleFullscreen, stopAnchor])
 
   // 锚点切换：yaw/pitch/fov 用 700ms ease-out 过渡，避免瞬移造成眩晕。
   useEffect(() => {
@@ -557,7 +579,6 @@ export function PanoramaViewer({
 
     const duration = reducedMotion ? 0 : 700
     const startedAt = performance.now()
-    let frame = 0
 
     const apply = (eased: number) => {
       yawRef.current = startYaw + deltaYaw * eased
@@ -581,14 +602,15 @@ export function PanoramaViewer({
       const t = Math.min(1, (performance.now() - startedAt) / duration)
       apply(1 - Math.pow(1 - t, 3))
       if (t < 1) {
-        frame = requestAnimationFrame(tick)
+        anchorFrame.current = requestAnimationFrame(tick)
       } else {
+        anchorFrame.current = 0
         setZoomLabel(Math.round((DEFAULT_FOV / camera.fov) * 100))
       }
     }
-    frame = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(frame)
-  }, [mode, initialView?.yaw, initialView?.pitch, initialView?.fov, reducedMotion])
+    anchorFrame.current = requestAnimationFrame(tick)
+    return stopAnchor
+  }, [stopAnchor, mode, objectUrl, initialView?.yaw, initialView?.pitch, initialView?.fov, reducedMotion])
 
   // 图片取不到：给出原因 + 重试入口，而不是一块没有任何操作余地的黑屏
   if (mode === 'error') {
@@ -654,7 +676,7 @@ export function PanoramaViewer({
         </div>
       )}
 
-      {!pending && !projection && (
+      {!pending && !projection && !hideControls && (
         <>
           {hintVisible && (
             <div className="pointer-events-none absolute left-4 top-4 z-10 flex items-center gap-1.5 rounded-full bg-ink-950/60 px-3 py-1.5 text-[11px] text-white/85 backdrop-blur-sm">

@@ -11,11 +11,11 @@ import {
 import { useAppData } from '@/context/AppDataContext'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Alert, Badge, Button, Card, Field, Input, Select } from '@/components/ui'
-import { ProjectionView, type ProjectionLoadState } from '@/components/scenes/ProjectionView'
+import { useProjection, type ProjectionState } from '@/context/ProjectionContext'
+import { ProjectionView } from '@/components/scenes/ProjectionView'
 import {
   getProjectionSource,
   libraryProjectionSource,
-  projectionChannel,
   type ProjectionSource,
 } from '@/components/scenes/sceneProjection'
 import {
@@ -28,14 +28,6 @@ import {
 } from '@/components/scenes/projectionRoom'
 import { enableSceneWalking } from '@/components/training/sceneWalking'
 import { errorMessage } from '@/hooks/useAsyncAction'
-
-interface ProjectionState {
-  source?: ProjectionSource
-  room: ProjectionRoom
-  testPattern: boolean
-  showBoundaries: boolean
-  offset?: ProjectionOffset
-}
 
 const roomKey = 'xingyao_projection_room'
 const presetKey = 'xingyao_projection_room_presets'
@@ -165,29 +157,25 @@ function readRoom(): ProjectionRoom {
 }
 
 export default function SceneProjectionPage() {
-  const [params, setParams] = useSearchParams()
+  const [query, setParams] = useSearchParams()
+  const { session, windows, opened, setOpened, outputStatus, setOutputStatus, latest, publish, close } = useProjection()
+  const [resume] = useState(() => opened.length ? latest.current : undefined)
+  const params = query.size || !resume ? query : new URLSearchParams(resume.query)
+  const search = params.toString()
   const { assets, tasks, services, loading, error } = useAppData()
   const [selection, setSelection] = useState<{ id: string; source?: ProjectionSource; error?: string }>()
-  const [session] = useState(() =>
-    Array.from(crypto.getRandomValues(new Uint8Array(16)), (part) => part.toString(16).padStart(2, '0')).join(''),
-  )
-  const [room, setRoom] = useState(readRoom)
+  const [room, setRoom] = useState(() => resume?.state.room ?? readRoom())
   const [presets, setPresets] = useState(readPresets)
   const [presetName, setPresetName] = useState('')
   const [selectedPreset, setSelectedPreset] = useState('')
   const [presetMessage, setPresetMessage] = useState('')
   const [formKey, setFormKey] = useState(0)
-  const [testPattern, setTestPattern] = useState(false)
-  const [showBoundaries, setShowBoundaries] = useState(false)
-  const [opened, setOpened] = useState<Array<typeof projectionWalls[number]['id']>>([])
+  const [testPattern, setTestPattern] = useState(resume?.state.testPattern ?? false)
+  const [showBoundaries, setShowBoundaries] = useState(resume?.state.showBoundaries ?? false)
   const [popupError, setPopupError] = useState('')
-  const [outputStatus, setOutputStatus] = useState<
-    Partial<Record<typeof projectionWalls[number]['id'], { media: ProjectionLoadState; fullscreen: boolean }>>
-  >({})
-  const [walking, setWalking] = useState<{ url: string; offset: ProjectionOffset }>()
-
-  const windows = useRef<Partial<Record<typeof projectionWalls[number]['id'], Window>>>({})
-  const channel = useRef<BroadcastChannel | null>(null)
+  const [walking, setWalking] = useState<{ url: string; offset: ProjectionOffset } | undefined>(
+    resume?.state.source && resume.state.offset ? { url: resume.state.source.url, offset: resume.state.offset } : undefined,
+  )
 
   const selectionId = params.get('selection')
   const taskParam = params.get('task')
@@ -227,7 +215,6 @@ export default function SceneProjectionPage() {
     () => ({ source, room, testPattern, showBoundaries, offset }),
     [source, room, testPattern, showBoundaries, offset],
   )
-  const latestState = useRef(state)
 
   useEffect(() => {
     if (!selectionId) return
@@ -245,48 +232,9 @@ export default function SceneProjectionPage() {
   }, [selectionId, services])
 
   useEffect(() => {
-    const connection = projectionChannel(session)
-    channel.current = connection
-    connection.onmessage = ({ data }) => {
-      if (data?.type === 'request') {
-        connection.postMessage({ type: 'state', state: latestState.current })
-      }
-      if (data?.type === 'output-status') {
-        const wall = data.wall as typeof projectionWalls[number]['id']
-        const output = windows.current[wall]
-        if (!output || output.closed) return
-        const status = data.status as { media: ProjectionLoadState; fullscreen: boolean }
-        setOutputStatus((previous) => {
-          const current = previous[wall]
-          return current?.media === status.media && current.fullscreen === status.fullscreen
-            ? previous
-            : { ...previous, [wall]: status }
-        })
-      }
-    }
-    const close = () => Object.values(windows.current).forEach((output) => output.close())
-    window.addEventListener('pagehide', close)
-    const timer = window.setInterval(() => {
-      const walls = projectionWalls
-        .filter(({ id }) => windows.current[id] && !windows.current[id]?.closed)
-        .map(({ id }) => id)
-      setOpened((previous) =>
-        previous.length === walls.length && previous.every((id) => walls.includes(id)) ? previous : walls,
-      )
-    }, 500)
-    return () => {
-      window.removeEventListener('pagehide', close)
-      clearInterval(timer)
-      close()
-      connection.close()
-      channel.current = null
-    }
-  }, [session])
-
-  useEffect(() => {
-    latestState.current = state
-    channel.current?.postMessage({ type: 'state', state })
-  }, [state])
+    if (selectionId && !activeSelection) return
+    publish(search, state)
+  }, [search, state, publish, selectionId, activeSelection])
 
   const openOutput = (wall: typeof projectionWalls[number]['id']) => {
     const existing = windows.current[wall]
@@ -294,6 +242,7 @@ export default function SceneProjectionPage() {
       existing.focus()
       return
     }
+    publish(search, state)
     const output = window.open(
       `/scenes/projection/output/${session}/${wall}`,
       `projection-${session}-${wall}`,
@@ -363,7 +312,7 @@ export default function SceneProjectionPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-page">
+    <div className="animate-fade-up mx-auto w-full max-w-page">
       <PageHeader
         title="三面墙投影"
         className="mb-3 pb-3"
@@ -374,11 +323,7 @@ export default function SceneProjectionPage() {
             variant="outline"
             icon={<X />}
             disabled={!opened.length}
-            onClick={() => {
-              Object.values(windows.current).forEach((output) => output.close())
-              windows.current = {}
-              setOpened([])
-            }}
+            onClick={close}
           >
             关闭全部输出
           </Button>
@@ -396,7 +341,7 @@ export default function SceneProjectionPage() {
               setParams(
                 value
                   ? { asset: value, ...(walkMode ? { mode: 'walk' } : {}) }
-                  : {},
+                  : { empty: '1' },
               )
             }}
           >

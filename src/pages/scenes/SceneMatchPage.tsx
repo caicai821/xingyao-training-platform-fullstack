@@ -1,3 +1,5 @@
+import { respectsExclusions } from '../../../server/src/services/sceneMatching'
+import { newRequestId } from '@/lib/utils'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Box, Check, ChevronDown, ChevronUp, Search } from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -27,22 +29,35 @@ function searchFailure(error: unknown): Extract<SearchState, { status: 'error' }
   return { status: 'error', title: '暂时无法查看场景', message: errorMessage(error) }
 }
 
-function selectionRequestId(): string {
-  if (window.crypto.randomUUID) return window.crypto.randomUUID()
-  const bytes = window.crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
-}
-
 export default function SceneMatchPage() {
-  const { services } = useAppData()
-  const navigate = useNavigate()
   const [params] = useSearchParams()
   const taskId = params.get('taskId') || undefined
+  const { tasks, learners, goals, initialized } = useAppData()
+  if (taskId && initialized) {
+    const draft = tasks.find(item => item.id === taskId && item.status === 'draft')
+    const unavailable = !draft || (draft.learnerId && !learners.some(item => item.id === draft.learnerId && item.status !== 'archived')) ||
+      (draft.trainingGoalId && !goals.some(item => item.id === draft.trainingGoalId && item.status !== 'archived'))
+    if (unavailable) return (
+      <EmptyState icon={<Box />} title={draft ? '草稿关联的学员或目标不可用' : '任务草稿已不可用'}
+        action={<Link to="/scenes/tasks"><Button variant="outline">返回任务列表</Button></Link>} />
+    )
+  }
+  return <MatchingForm key={taskId} taskId={taskId} />
+}
+
+function MatchingForm({ taskId }: { taskId?: string }) {
+  const { services, tasks, goals } = useAppData()
+  const navigate = useNavigate()
+  const draft = taskId ? tasks.find(item => item.id === taskId && item.status === 'draft') : undefined
+  const goal = draft && goals.find(item => item.id === draft.trainingGoalId && item.learnerId === draft.learnerId && item.status !== 'archived')
+  const config = draft?.sceneConfig
+  const avoid = config?.avoidElements ?? []
+  const [defaults] = useState(() => {
+    const terms = [goal?.title ?? draft?.scenePurpose, config?.sceneType, ...(config?.sensoryPrefs ?? []), ...(config?.keyElements ?? [])]
+    return [...new Set(terms.filter(Boolean))].join('，').slice(0, 500)
+  })
   const taskPath = taskId ? `/scenes/tasks/${encodeURIComponent(taskId)}` : undefined
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(defaults)
   const [selected, setSelected] = useState<string[]>([])
   const [expandedGroups, setExpandedGroups] = useState<string[]>([])
   const [options, setOptions] = useState<SceneSearchGroup[] | null>(null)
@@ -72,6 +87,12 @@ export default function SceneMatchPage() {
 
   useEffect(() => () => request.current?.abort(), [services])
 
+  useEffect(() => {
+    if (!defaults) return
+    const timer = window.setTimeout(() => void search(), 0)
+    return () => window.clearTimeout(timer)
+  }, [defaults])
+
   function resetResults() {
     request.current?.abort()
     setSelectionError('')
@@ -87,7 +108,7 @@ export default function SceneMatchPage() {
     setResults({ status: 'loading' })
     try {
       const scenes = await services.assets.search({ keywords: selected, query: query.trim() }, controller.signal)
-      if (!controller.signal.aborted) setResults({ status: 'success', scenes })
+      if (!controller.signal.aborted) setResults({ status: 'success', scenes: scenes.filter(item => respectsExclusions(avoid, item.scene?.absentElements)) })
     } catch (error) {
       if (!controller.signal.aborted) setResults(searchFailure(error))
     }
@@ -102,7 +123,7 @@ export default function SceneMatchPage() {
     if (pending.current) return
     const note = description.trim()
     const key = JSON.stringify([scene.id, scene.version, taskId, note])
-    const requestId = requestIds.current.get(key) ?? selectionRequestId()
+    const requestId = requestIds.current.get(key) ?? newRequestId()
     requestIds.current.set(key, requestId)
     pending.current = true
     setSaving(true)
@@ -124,14 +145,15 @@ export default function SceneMatchPage() {
   }
 
   return (
-    <div className="w-full space-y-5">
+    <div className="animate-fade-up w-full space-y-5">
       <PageHeader title="个性化匹配"
         breadcrumbs={[{ label: '场景生成', to: '/scenes' }, { label: '个性化匹配' }]}
         actions={taskPath && <Link className="text-label font-semibold text-brand-700 hover:underline" to={taskPath}>返回任务草稿</Link>}
       />
       <Card className="p-5">
         <form className="space-y-4" onSubmit={submit}>
-          <Field label="学员适合什么样的场景？" hint="可以描述学员的训练目标、感官偏好和兴趣，也可以组合下方条件。符合条件越多的场景越靠前。">
+          {avoid.length > 0 && <Badge tone="warning">必须已核验不含 · {avoid.join('、')}</Badge>}
+          <Field label="匹配条件">
             <Input
               maxLength={500}
               placeholder="例如：练习主动求助，光线柔和，旁边有绘本"
@@ -193,15 +215,16 @@ export default function SceneMatchPage() {
           ) : null}
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" icon={<Search />} disabled={!canSearch} loading={results.status === 'loading'}>匹配场景</Button>
-            {selected.length > 0 && (
+            {canSearch && (
               <>
-                <span role="status" className="text-caption text-ink-600">
+                {selected.length > 0 && <span role="status" className="text-caption text-ink-600">
                   {selected.length >= 30 ? '已达到 30 项条件上限' : `已选 ${selected.length} 项条件`}
-                </span>
+                </span>}
                 <Button size="sm" variant="ghost" onClick={() => {
                   setSelected([])
+                  setQuery('')
                   resetResults()
-                }}>清除已选</Button>
+                }}>清空匹配条件</Button>
               </>
             )}
           </div>
@@ -256,7 +279,7 @@ export default function SceneMatchPage() {
             </div>
           ) : (
             <Card className="p-5">
-              <EmptyState icon={<Box />} title="暂无相关场景" description="可以换种说法，或试试上方其他条件。" />
+              <EmptyState icon={<Box />} title={avoid.length ? "暂无符合排除条件的已核验场景" : "暂无相关场景"} />
             </Card>
           ))}
         </section>

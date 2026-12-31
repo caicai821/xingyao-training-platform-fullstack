@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { AlertCircle, FileText, Trash2, UploadCloud } from 'lucide-react'
-import { Button } from '@/components/ui'
+import { AnimatedNumber, Button } from '@/components/ui'
 import { ProgressBar } from '@/components/ui/feedback'
 import { cn, formatFileSize } from '@/lib/utils'
 import { matchesAccept } from '@/lib/mediaAccept'
@@ -24,6 +24,8 @@ export interface MediaUploadProps {
   fill?: boolean
   onUpload: (file: File, options: MediaUploadOptions) => Promise<void>
   onDone?: () => void
+  retryAnalysis?: boolean
+  onFileChange?: () => void
 }
 
 /**
@@ -40,6 +42,8 @@ export function MediaUpload({
   fill = false,
   onUpload,
   onDone,
+  retryAnalysis,
+  onFileChange,
 }: MediaUploadProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   /** 每次选文件/清空自增，用于丢弃迟到的预览读取结果 */
@@ -67,6 +71,7 @@ export function MediaUpload({
       setError('文件类型与当前样本类型不匹配')
       return
     }
+    onFileChange?.()
     setFile(picked)
     setProgress(0)
     setConsent(false)
@@ -89,6 +94,7 @@ export function MediaUpload({
 
   const clearFile = () => {
     readTokenRef.current += 1
+    onFileChange?.()
     setFile(null)
     setPreviewUrl(null)
     setProgress(0)
@@ -172,7 +178,9 @@ export function MediaUpload({
         {previewUrl ? (
           <>
             <img
+              key={previewUrl}
               src={previewUrl}
+              onLoad={event => event.currentTarget.classList.add('animate-fade-in')}
               alt="样本预览"
               className="absolute inset-0 h-full w-full object-cover"
             />
@@ -188,7 +196,7 @@ export function MediaUpload({
             </div>
           </>
         ) : file ? (
-          <div className="flex flex-col items-center gap-2">
+          <div className="motion-feedback flex flex-col items-center gap-2">
             <span className="flex size-11 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
               <FileText className="size-5" />
             </span>
@@ -198,7 +206,7 @@ export function MediaUpload({
             </p>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-2">
+          <div className="motion-feedback flex flex-col items-center gap-2">
             <span className="flex size-11 items-center justify-center rounded-xl bg-ink-100 text-ink-500">
               <UploadCloud className="size-5" />
             </span>
@@ -238,7 +246,7 @@ export function MediaUpload({
         <div>
           <div className="mb-1.5 flex justify-between text-caption text-ink-400">
             <span>{progress >= 100 ? '上传完成，正在分析…' : '正在上传…'}</span>
-            <span className="tnum">{progress}%</span>
+            <span className="tnum"><AnimatedNumber value={progress} />%</span>
           </div>
           <ProgressBar value={progress} />
         </div>
@@ -274,7 +282,7 @@ export function MediaUpload({
           loading={uploading}
           disabled={!file || uploading || disabled || (requireConsent && !consent)}
         >
-          {uploading ? '处理中…' : '上传并分析'}
+          {uploading ? '处理中…' : retryAnalysis ? '重新分析' : '上传并分析'}
         </Button>
       </div>
     </div>

@@ -1,6 +1,7 @@
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { motionReduced, motionTiming, playMotion } from '@/hooks/useMotion'
 import { Outlet, useLocation } from 'react-router-dom'
-import { ChevronsLeft, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ChevronsLeft, RefreshCw } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useTheme } from '@/context/ThemeContext'
 import { BrandMark } from '@/components/brand/BrandMark'
@@ -19,11 +20,43 @@ function readSidebarCollapsed(): boolean {
 }
 
 export function AppLayout() {
-  const { loading, initialized, error, refreshAll, updateSettings, settings } = useAppData()
+  const { loading, initialized, error, retryFailed, unavailable } = useAppData()
   const location = useLocation()
   const { theme, palette, setTheme, setPalette } = useTheme()
   const [mobileNav, setMobileNav] = useState<'unopened' | 'open' | 'closed'>('unopened')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
+  const main = useRef<HTMLElement>(null)
+  const previous = useRef<{ target: HTMLElement; left: number } | null>(null)
+  const toggleSidebar = () => {
+    const node = main.current
+    if (node && !motionReduced()) {
+      // 超长表格整页平移会导致浏览器每帧计算溢出边界，只移动可见页头。
+      const target = node.offsetHeight > window.innerHeight * 3
+        ? node.querySelector<HTMLElement>('.workspace-page-header, .studio-hero')
+        : node
+      const rect = target?.getBoundingClientRect()
+      if (target && rect && rect.bottom > 0) previous.current = { target, left: rect.left }
+    }
+    setSidebarCollapsed(value => !value)
+  }
+
+  useLayoutEffect(() => {
+    const from = previous.current
+    previous.current = null
+    if (!from || !from.target.isConnected) return
+    // 宽度只变一次。快速反向时从上一帧的可见位置继续，缩放窗口时立即结束。
+    const { target, left } = from
+    const dx = left - target.getBoundingClientRect().left
+    if (!dx) return
+    const animation = playMotion(target, [{ transform: 'translateX(' + dx + 'px)' }, { transform: 'none' }], motionTiming().panel)
+    const finish = () => animation?.cancel()
+    window.addEventListener('resize', finish)
+    return () => {
+      window.removeEventListener('resize', finish)
+      finish()
+    }
+  }, [sidebarCollapsed])
+
   const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
   const mobileOpen = mobileNav === 'open'
   const closeMobile = () => setMobileNav('closed')
@@ -57,7 +90,16 @@ export function AppLayout() {
     )
   }
 
-  if (!initialized && error) {
+  const path = location.pathname
+  const blocked = unavailable.some(group => {
+    if (group === 'activities' || path === '/settings' || path === '/training/demo') return false
+    if (path === '/dashboard' || path === '/') return true
+    if (group === 'learners') return true
+    if (path.startsWith('/neuro/')) return false
+    if (path.startsWith('/learners') || path.startsWith('/profiles')) return group === 'assessments' || group === 'profiles'
+    return group !== 'assessments'
+  })
+  if (blocked && error) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-canvas px-6">
         <div className="w-full max-w-md rounded-card border border-line bg-surface p-6 text-center shadow-card">
@@ -67,22 +109,10 @@ export function AppLayout() {
           <h1 className="mt-3 text-title font-semibold text-ink-900">无法加载工作区数据</h1>
           <p className="mt-2 text-caption leading-6 text-ink-500">{error}</p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-            <Button icon={<RefreshCw />} onClick={() => void refreshAll()} loading={loading}>
+            <Button icon={<RefreshCw />} onClick={() => void retryFailed()} loading={loading}>
               重新加载
             </Button>
-            <Button
-              variant="outline"
-              icon={<ShieldCheck />}
-              onClick={() => updateSettings({ apiMode: 'mock' })}
-            >
-              切换到演示模式
-            </Button>
           </div>
-          <p className="mt-5 rounded-control bg-ink-50 px-3 py-2 text-caption leading-[18px] text-ink-400">
-            当前模式：{settings.apiMode === 'mock' ? '演示模式' : '真实 API 模式'}
-            <br />
-            服务地址：{settings.apiBaseUrl}
-          </p>
         </div>
       </div>
     )
@@ -109,9 +139,8 @@ export function AppLayout() {
     <div
       data-sidebar-collapsed={sidebarCollapsed}
       className={cn(
-        'workspace-shell group/workspace min-h-screen bg-canvas lg:grid',
+        'workspace-shell overflow-x-clip group/workspace min-h-screen bg-canvas lg:grid',
         'grid-cols-[var(--sidebar-full-width)_minmax(0,1fr)] data-[sidebar-collapsed=true]:grid-cols-[var(--sidebar-rail-width)_minmax(0,1fr)]',
-        'lg:motion-safe:transition-[grid-template-columns] lg:motion-safe:duration-[var(--sb-duration)] lg:motion-safe:ease-[var(--sb-ease)]',
       )}
     >
       <aside className="pointer-events-none fixed inset-y-0 left-0 z-40 hidden w-(--sidebar-full-width) p-2.5 lg:block">
@@ -148,7 +177,7 @@ export function AppLayout() {
               aria-expanded={!sidebarCollapsed}
               aria-label={sidebarLabel}
               title={sidebarLabel}
-              onClick={() => setSidebarCollapsed((value) => !value)}
+              onClick={toggleSidebar}
               className="sb-collapse sb-desktop-toggle pointer-events-auto absolute z-10 flex size-7 items-center justify-center rounded-full"
             >
               <ChevronsLeft className="size-3.5" strokeWidth={1.8} />
@@ -196,11 +225,11 @@ export function AppLayout() {
       <div className="workspace-content lg:col-start-2">
         <Topbar onOpenSidebar={() => setMobileNav('open')} />
         {loading && initialized && (
-          <div className="h-px w-full overflow-hidden bg-brand-50">
+          <div className="absolute inset-x-0 z-10 h-px overflow-hidden bg-brand-50">
             <div className="h-full w-1/3 animate-pulse-soft bg-brand-600" />
           </div>
         )}
-        <main className={cn('mx-auto w-full px-5 py-5 lg:px-6 lg:py-6',
+        <main ref={main} className={cn('mx-auto w-full px-5 py-5 lg:px-6 lg:py-6',
           location.pathname.replace(/\/+$/, '') !== '/scenes/match' && 'max-w-page',
         )}>
           {error && (
@@ -210,7 +239,7 @@ export function AppLayout() {
               description={error}
               className="mb-4"
               action={
-                <Button size="sm" variant="outline" onClick={() => void refreshAll()}>
+                <Button size="sm" variant="outline" onClick={() => void retryFailed()}>
                   重试
                 </Button>
               }

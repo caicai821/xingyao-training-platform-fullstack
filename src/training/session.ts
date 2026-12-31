@@ -91,6 +91,7 @@ export function buildInteractionInput(
     taskId,
     eventType: summary.status === 'completed' ? 'task_completed' : 'abandoned',
     metrics: {
+      steps: summary.results,
       completed: summary.status === 'completed',
       attempts: summary.results.length,
       promptCount,

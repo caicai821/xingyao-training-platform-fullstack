@@ -11,7 +11,7 @@ import {
   Target,
   UserRound,
 } from 'lucide-react'
-import { isSceneOnlyScript } from '@/lib/selectors'
+import { trainingAction } from '@/lib/selectors'
 import { useAppData } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -33,7 +33,7 @@ import { formatDateTime, relativeTime } from '@/lib/utils'
 
 export default function TaskResultPage() {
   const { id } = useParams()
-  const { tasks, learners, goals, scripts, assets, loading, initialized } = useAppData()
+  const { tasks, learners, goals, scripts, assets, loading, initialized, settings } = useAppData()
   const { toast } = useToast()
 
   const task = tasks.find((item) => item.id === id)
@@ -80,9 +80,11 @@ export default function TaskResultPage() {
   const learner = task.learnerId ? learners.find((item) => item.id === task.learnerId) : undefined
   const goal = task.trainingGoalId ? goals.find((item) => item.id === task.trainingGoalId) : undefined
   const script = task.scriptId ? scripts.find((item) => item.id === task.scriptId) : undefined
-  const sceneOnly = isSceneOnlyScript(script)
   const asset = task.assetId ? assets.find((item) => item.id === task.assetId) : undefined
 
+  const activeScript = scripts.find(row => row.id === asset?.scriptId)
+  const owner = learners.find(row => row.id === (asset?.learnerId ?? activeScript?.learnerId))
+  const action = asset && trainingAction(asset, activeScript, owner, task)
   const previewReference =
     task.result.previewUrl ?? task.result.sceneUrl ?? `scene://preview/${task.id}`
 
@@ -108,7 +110,8 @@ export default function TaskResultPage() {
         ]}
         meta={
           <>
-            <TaskStatusBadge status={task.status} />
+            <TaskStatusBadge task={task} />
+            {settings.apiMode === 'live' && (task.isDemo || task.providerMode === 'mock') && <Badge tone="warning">示例场景</Badge>}
             <SourceTypeBadge sourceType={task.sourceType} />
           </>
         }
@@ -134,14 +137,14 @@ export default function TaskResultPage() {
                 <Button icon={<ImageIcon />}>查看场景资产</Button>
               </Link>
             )}
-            {!sceneOnly && asset && (asset.planJson && script ? (
+            {asset && action !== 'preview' && action !== 'roam' && (action === 'record' || action === 'demo' ? (
               <Link to={`/training/asset/${asset.id}`}>
-                <Button icon={<Play />}>开始训练</Button>
+                <Button icon={<Play />}>{action === 'demo' ? '开始演示' : '开始记录训练'}</Button>
               </Link>
             ) : (
               <Link to={`/assets/${asset.id}`}>
                 <Button variant="outline" icon={<ListChecks />}>
-                  编排为训练场景
+                  {action === 'observe' ? '查看观察计划' : '编排为训练场景'}
                 </Button>
               </Link>
             ))}

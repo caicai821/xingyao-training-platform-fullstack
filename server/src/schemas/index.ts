@@ -72,7 +72,7 @@ const learnerFields = {
 
 export const learnerCreateSchema = z.object({
   ...learnerFields,
-  status: learnerFields.status.default('active'),
+  status: z.enum(['active', 'paused']).default('active'),
   traits: learnerFields.traits.default([]),
   interests: learnerFields.interests.default([]),
   communicationStyle: learnerFields.communicationStyle.default(''),
@@ -82,7 +82,7 @@ export const learnerCreateSchema = z.object({
   notes: learnerFields.notes.default(''),
 })
 
-export const learnerUpdateSchema = z.object(learnerFields).partial()
+export const learnerUpdateSchema = z.object({ ...learnerFields, status: z.enum(['active', 'paused']) }).partial()
 
 export const learnerListQuery = z.object({
   ...paginationQuery,
@@ -235,11 +235,13 @@ const legacyScriptGenerateSchema = z.object({
 
 export const promptScriptGenerateSchema = z.discriminatedUnion('source', [
   z.object({
+    requestId: z.uuid().optional(),
     source: z.literal('goal'),
     learnerId: z.string().min(1, '请选择学员').max(64),
     goalId: z.string().min(1, '请选择训练目标').max(64),
   }).strict(),
   z.object({
+    requestId: z.uuid().optional(),
     source: z.literal('profile'),
     learnerId: z.string().min(1, '请选择学员').max(64),
     recommendation: z.object({
@@ -349,6 +351,7 @@ export const scenePromptTranslationSchema = z.object({
 })
 
 export const sceneTaskListQuery = z.object({
+  archivedOnly: z.enum(['true', 'false']).optional(),
   ...paginationQuery,
   ids: z.string().max(3250).transform((text) => text.split(','))
     .pipe(z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).min(1).max(50)).optional(),
@@ -361,6 +364,9 @@ export const sceneTaskListQuery = z.object({
 
 export const assetUpdateSchema = z
   .object({
+    scriptId: z.string().min(1).max(64),
+    learnerId: z.string().min(1).max(64),
+    scriptVersion: z.number().int().positive(),
     name: z.string().trim().min(1).max(200),
     description: z.string().trim().max(4000),
     tags: z.array(z.string().trim().min(1).max(60)).max(30),
@@ -371,6 +377,7 @@ export const assetUpdateSchema = z
   .partial()
 
 export const assetListQuery = z.object({
+  archivedOnly: z.enum(['true', 'false']).optional(),
   ...paginationQuery,
   q: z.string().trim().max(120).optional(),
   learnerId: z.string().min(1).max(64).optional(),
@@ -560,6 +567,7 @@ export const questionnaireResultCreateSchema = z.object({
 
 /** 交互任务完成上报（上报即触发评分 → 画像修订闭环） */
 export const interactionEvidenceCreateSchema = z.object({
+  expectedUserId: z.string().min(1).max(120).optional(),
   learnerId: z.string().min(1).max(64),
   sessionId: z.string().max(120).optional(),
   scriptId: z.string().max(64).optional(),
@@ -575,12 +583,37 @@ export const interactionEvidenceCreateSchema = z.object({
     durationMs: z.number().int().min(0).optional(),
     accuracy: z.number().min(0).max(1).optional(),
     latencyMs: z.number().int().min(0).optional(),
-    helpLevel: z.number().int().min(0).max(5).optional(),
+    steps: z.array(z.object({
+      stepId: z.string().min(1).max(200),
+      stepTitle: z.string().max(1000),
+      startedAt: z.iso.datetime(),
+      endedAt: z.iso.datetime(),
+      latencyMs: z.number().int().nonnegative(),
+      helpLevel: z.number().int().min(0).max(5),
+      result: z.enum(['independent', 'prompted', 'not_completed', 'abandoned']),
+      note: z.string().max(300),
+    })).min(1).max(1000).optional(),
+    // 会话汇总上报平均等级，单步上报实际等级。
+    helpLevel: z.number().min(0).max(5).optional(),
     abandoned: z.boolean().optional(),
     emotionEvents: z.array(z.string().max(120)).max(50).optional(),
   }).default({}),
   observationScores: z.array(observationScoreSchema).max(30).default([]),
   idempotencyKey: z.string().min(1).max(200).optional(),
+}).superRefine(({ eventType, sessionId, stepId, metrics }, ctx) => {
+  const session = !!sessionId && stepId === undefined &&
+    (eventType === 'task_completed' || eventType === 'abandoned')
+  if (metrics.steps && !session) {
+    ctx.addIssue({ code: 'custom', path: ['metrics', 'steps'], message: '逐步记录需要对应的训练会话' })
+  }
+  if (metrics.helpLevel === undefined) return
+  if (!Number.isInteger(metrics.helpLevel * (session ? 10 : 1))) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['metrics', 'helpLevel'],
+      message: session ? '平均提示等级最多保留一位小数' : '单步提示等级必须为整数',
+    })
+  }
 })
 
 export const fusionOverrideSchema = z.object({

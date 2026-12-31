@@ -13,6 +13,7 @@ import {
   type NeuroRecordContent,
 } from '../config/neuro.js'
 import type { NeuroRecordCreateInput, NeuroRecordUpdateInput } from '../schemas/neuro.js'
+import { requireLearner } from './activities.js'
 import { badRequest, invalidTransition, notFound, uploadExpired } from '../utils/errors.js'
 import { notifyNeuroRecordChanged, type NeuroScoringEvent } from './neuroScoring.js'
 
@@ -228,8 +229,7 @@ export async function createNeuroRecord(
   input: NeuroRecordCreateInput,
   actorId: string,
 ): Promise<NeuroRecordWithRelations> {
-  const learner = await prisma.learner.findUnique({ where: { id: learnerId } })
-  if (!learner) throw notFound('未找到对应学员档案')
+  await requireLearner(prisma, learnerId)
   if (input.content.kind !== input.modality) throw badRequest('报告内容模板与所选模块不一致')
 
   const content = normalizeNeuroContent(input.content)

@@ -1,5 +1,6 @@
-# Local SenseVoice ASR tunnel: forwards the GPU server's 127.0.0.1:8001 to local 127.0.0.1:8001.
+﻿# Local SenseVoice ASR tunnel: forwards the GPU server's 127.0.0.1:8001 to local 127.0.0.1:8001.
 # Reconnects automatically; started at logon via HKCU Run, or run manually.
+#Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 
 $sshExe = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'

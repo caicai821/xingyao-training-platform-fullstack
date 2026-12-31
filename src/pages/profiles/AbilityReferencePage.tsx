@@ -1,14 +1,13 @@
 import { useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowRight, ClipboardCheck, Timer, Users } from 'lucide-react'
+import { ArrowRight, ClipboardCheck, Timer } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { useAppData } from '@/context/AppDataContext'
+import { useAbilityLearner } from '@/hooks/useAbilityWorkspace'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Badge,
   Button,
   Card,
-  EmptyState,
   ProgressBar,
   SectionCard,
   Select,
@@ -23,11 +22,9 @@ const testModes: { mode: PsychTestMode; icon: LucideIcon }[] = [
 ]
 
 export default function AbilityReferencePage() {
-  const { learners } = useAppData()
+  const { learners, learner } = useAbilityLearner()
   const [searchParams, setSearchParams] = useSearchParams()
-  const learnerParam = searchParams.get('learner') ?? ''
-  const learner = learners.find((item) => item.id === learnerParam) ?? learners[0]
-  const learnerId = learner?.id ?? ''
+  const learnerId = learner.id
   const latestTest = useMemo(() => latestPsychTestResult(learnerId), [learnerId])
   const latestTestFocus = latestTest
     ? [...latestTest.domains]
@@ -49,46 +46,6 @@ export default function AbilityReferencePage() {
       breadcrumbs={[{ label: '能力画像', to: '/profiles' }, { label: '测试题参考评分' }]}
     />
   )
-
-  if (!learners.length) {
-    return (
-      <div className="animate-fade-up mx-auto w-full max-w-page">
-        {header}
-        <Card>
-          <EmptyState
-            icon={<Users />}
-            title="暂无学员档案"
-            description="先建立学员档案，再开始测试。"
-            action={
-              <Link to="/learners/new">
-                <Button variant="outline">新建学员档案</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
-  }
-
-  if (!learner) {
-    return (
-      <div className="animate-fade-up mx-auto w-full max-w-page">
-        {header}
-        <Card>
-          <EmptyState
-            icon={<Users />}
-            title="未找到该学员"
-            description="请返回并重新选择学员。"
-            action={
-              <Link to="/profiles/reference">
-                <Button variant="outline">返回</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
-  }
 
   return (
     <div className="animate-fade-up mx-auto w-full max-w-page">
@@ -139,12 +96,6 @@ export default function AbilityReferencePage() {
                         </p>
                       </div>
                     </div>
-                    <Badge
-                      className="mt-2"
-                      tone={mode === 'full' ? 'brand' : 'neutral'}
-                    >
-                      {meta.testerHint}
-                    </Badge>
                   </div>
 
                   <div className="flex flex-1 items-center justify-center">

@@ -1,3 +1,4 @@
+import { useContentChange } from '@/hooks/useMotion'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
@@ -54,6 +55,7 @@ export default function LearnerDetailPage() {
     useAppData()
   const { status: authStatus, user } = useAuth()
   const [tab, setTab] = useState('profile')
+  const changeRef = useContentChange<HTMLDivElement>(tab)
   const [archiveOpen, setArchiveOpen] = useState(false)
 
   const learner = learners.find((item) => item.id === id)
@@ -87,6 +89,7 @@ export default function LearnerDetailPage() {
   const latestAssessment = latestAssessmentFor(assessments, learner.id)
   const latestProfile = latestProfileFor(profiles, learner.id)
   const fusion = currentProfileFusion(latestProfile)
+  const archived = learner.status === 'archived'
   const learnerGoals = goals
     .filter((goal) => goal.learnerId === learner.id)
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
@@ -120,21 +123,21 @@ export default function LearnerDetailPage() {
         ]}
         actions={
           <>
-            {(user?.role === 'ADMIN' || authStatus === 'disabled') && learner.status !== 'archived' && (
+            {(user?.role === 'ADMIN' || authStatus === 'disabled') && (
               <Button variant="outline" icon={<Archive />} onClick={() => setArchiveOpen(true)}>
-                归档档案
+                {archived ? '恢复档案' : '归档档案'}
               </Button>
             )}
-            <Link to={`/learners/${learner.id}/edit`}>
+            {!archived && <Link to={`/learners/${learner.id}/edit`}>
               <Button variant="outline" icon={<Pencil />}>
                 编辑档案
               </Button>
-            </Link>
-            <Link to={`/profiles/collect?learner=${learner.id}`}>
+            </Link>}
+            {!archived && <Link to={`/profiles/collect?learner=${learner.id}`}>
               <Button variant="outline" icon={<ClipboardList />}>
                 能力记录
               </Button>
-            </Link>
+            </Link>}
             <Link to={`/profiles/${learner.id}`}>
               <Button icon={<Sparkles />}>查看能力画像</Button>
             </Link>
@@ -144,12 +147,14 @@ export default function LearnerDetailPage() {
 
       <RecordRemovalDialog
         record={archiveOpen ? { id: learner.id, name: learner.name } : null}
-        title="归档学员档案"
-        description={(name) => `“${name}”的档案将标为已归档，已有画像、脚本及训练记录保留。可通过「已归档」状态筛选查看。`}
-        confirmLabel="归档档案"
-        successTitle="学员档案已归档"
+        tone={archived ? 'primary' : 'danger'}
+        title={archived ? '恢复学员档案' : '归档学员档案'}
+        description={(name) => archived ? name + ' 的档案将恢复为在训，已有记录继续保留。' : `“${name}”的档案将标为已归档，已有画像、脚本及训练记录保留。可通过「已归档」状态筛选查看。`}
+        confirmLabel={archived ? '恢复为在训' : '归档档案'}
+        successTitle={archived ? '学员档案已恢复' : '学员档案已归档'}
         onRemove={async (id) => {
-          await services.learners.archive(id)
+          if (archived) await services.learners.restore(id)
+          else await services.learners.archive(id)
           await refreshAll(true)
         }}
         onClose={() => setArchiveOpen(false)}
@@ -219,7 +224,7 @@ export default function LearnerDetailPage() {
           <Card className="p-5 sm:p-6">
             <Tabs items={tabs} value={tab} onChange={setTab} />
 
-            <div className="pt-5">
+            <div ref={changeRef} className="pt-5">
               {tab === 'profile' && (
                 <div className="space-y-5">
                   {latestProfile ? (
@@ -258,11 +263,11 @@ export default function LearnerDetailPage() {
                             查看分析详情
                           </Button>
                         </Link>
-                        <Link to={`/profiles/collect?learner=${learner.id}`}>
+                        {!archived && <Link to={`/profiles/collect?learner=${learner.id}`}>
                           <Button size="sm" variant="secondary" icon={<ClipboardList />}>
                             采集与交互
                           </Button>
-                        </Link>
+                        </Link>}
                       </div>
                     </>
                   ) : latestAssessment ? (
@@ -274,9 +279,9 @@ export default function LearnerDetailPage() {
                         <RadarChart data={radarData(latestAssessment.scores)} />
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <Link to={`/profiles/collect?learner=${learner.id}`}>
+                        {!archived && <Link to={`/profiles/collect?learner=${learner.id}`}>
                           <Button size="sm" icon={<ClipboardList />}>前往能力记录</Button>
-                        </Link>
+                        </Link>}
                         <Link to={`/profiles/analysis?learner=${learner.id}`}>
                           <Button size="sm" variant="outline">查看分析详情</Button>
                         </Link>
@@ -288,7 +293,7 @@ export default function LearnerDetailPage() {
                       title="尚无自动能力画像"
                       description="完成样本采集或场景交互后会自动生成能力画像。"
                       action={
-                        <Link to={`/profiles/collect?learner=${learner.id}`}>
+                        !archived && <Link to={`/profiles/collect?learner=${learner.id}`}>
                           <Button icon={<ClipboardList />}>采集与交互</Button>
                         </Link>
                       }
@@ -302,7 +307,7 @@ export default function LearnerDetailPage() {
                   <SectionCard
                     title="训练目标"
                     description="与当前学员关联的训练方向。"
-                    actions={
+                    actions={!archived &&
                       <Link to={`/goals/new?learner=${learner.id}`}>
                         <Button size="sm" variant="outline" icon={<Plus />}>
                           新建目标
@@ -334,12 +339,12 @@ export default function LearnerDetailPage() {
                               {` · ${GOAL_PRIORITY_LABELS[goal.priority]}`}
                             </p>
                           </div>
-                          <Link
+                          {!archived && goal.status !== 'archived' && <Link
                             to={`/scripts/new?learner=${learner.id}&goal=${goal.id}`}
                             className="shrink-0 text-xs font-medium text-brand-600 hover:text-brand-700"
                           >
-                            生成脚本
-                          </Link>
+                            生成场景描述
+                          </Link>}
                         </div>
                       ))
                     )}
@@ -347,10 +352,10 @@ export default function LearnerDetailPage() {
 
                   <SectionCard
                     title="训练脚本"
-                    actions={
+                    actions={!archived &&
                       <Link to={`/scripts/new?learner=${learner.id}`}>
                         <Button size="sm" variant="outline" icon={<Plus />}>
-                          生成脚本
+                          生成场景描述
                         </Button>
                       </Link>
                     }
@@ -392,7 +397,7 @@ export default function LearnerDetailPage() {
                   title="场景生成任务"
                   description={`该学员关联的 ${learnerTasks.length} 个任务，以及 ${learnerAssets.length} 个场景资产。`}
                   actions={
-                    <Link to={`/scenes/text?learner=${learner.id}`}>
+                    !archived && <Link to={`/scenes/text?learner=${learner.id}`}>
                       <Button size="sm" variant="outline" icon={<Plus />}>
                         创建场景
                       </Button>
@@ -424,7 +429,7 @@ export default function LearnerDetailPage() {
                               <span className="text-label font-medium text-ink-800">
                                 {task.sceneName}
                               </span>
-                              <TaskStatusBadge status={task.status} />
+                              <TaskStatusBadge task={task} />
                               <SourceTypeBadge sourceType={task.sourceType} />
                             </span>
                             <span className="mt-0.5 block text-caption text-ink-400">
@@ -460,11 +465,11 @@ export default function LearnerDetailPage() {
                       <p className="text-xs text-ink-400">
                         共 {learnerAssessments.length} 次能力记录。
                       </p>
-                      <Link to={`/profiles/reference?learner=${learner.id}`}>
+                      {!archived && <Link to={`/profiles/reference?learner=${learner.id}`}>
                         <Button size="sm" variant="outline" icon={<Plus />}>
                           新增记录
                         </Button>
-                      </Link>
+                      </Link>}
                     </div>
                   )}
                   {learnerAssessments.length === 0 ? (
@@ -473,7 +478,7 @@ export default function LearnerDetailPage() {
                       icon={<ClipboardList />}
                       title="还没有能力信息记录"
                       action={
-                        <Link to={`/profiles/collect?learner=${learner.id}`}>
+                        !archived && <Link to={`/profiles/collect?learner=${learner.id}`}>
                           <Button size="sm">生成 / 更新能力画像</Button>
                         </Link>
                       }
@@ -554,7 +559,7 @@ export default function LearnerDetailPage() {
               return (
                 <Link
                   key={item.label}
-                  to={item.to}
+                  to={item.to + '?learner=' + encodeURIComponent(learner.id)}
                   className="flex items-center gap-3 border-b border-line/70 px-5 py-3 transition last:border-0 hover:bg-ink-50/60"
                 >
                   <Icon className="size-4 text-ink-400" />

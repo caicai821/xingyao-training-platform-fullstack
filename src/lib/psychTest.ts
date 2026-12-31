@@ -187,21 +187,19 @@ export const PSYCH_QUESTIONS: PsychQuestion[] = ABILITY_DIMENSIONS.flatMap((dime
 
 export const PSYCH_MODE_META: Record<
   PsychTestMode,
-  { label: string; shortLabel: string; description: string; minutes: string; testerHint: string }
+  { label: string; shortLabel: string; description: string; minutes: string }
 > = {
   quick: {
     label: '20 题 · 快速筛查',
     shortLabel: '20 题快速版',
     description: '每个能力领域抽取 2-3 个代表性条目，适合快速了解整体情况。',
     minutes: '约 3 分钟',
-    testerHint: '开发自测推荐',
   },
   full: {
     label: '80 题 · 完整评估',
     shortLabel: '80 题完整版',
     description: '八个能力领域各 10 题，覆盖更细，适合建立完整参考记录。',
     minutes: '约 12 分钟',
-    testerHint: '正式记录推荐',
   },
 }
 

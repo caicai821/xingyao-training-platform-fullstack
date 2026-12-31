@@ -1,3 +1,4 @@
+import { useReducedMotion } from '@/hooks/useMotion'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import * as THREE from 'three'
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
@@ -23,6 +24,7 @@ interface PhotorealStageProps {
   onReady?: (ready: boolean) => void
   onLoadState?: (state: 'loading' | 'ready' | 'error') => void
   originalPanorama?: boolean
+  hideControls?: boolean
   browseMode?: boolean
   walkSpeed?: number
   controlsRef?: Ref<PhotorealStageControls>
@@ -65,12 +67,10 @@ function HotspotOverlay({
   hotspots,
   anchorId,
   onHotspotClick,
-  note,
 }: {
   hotspots: SceneHotspot[]
   anchorId?: string
   onHotspotClick?: (hotspot: SceneHotspot) => void
-  note?: string
 }) {
   const visible = anchorId ? hotspots.filter((hotspot) => hotspot.anchorId === anchorId) : []
   if (visible.length === 0) return null
@@ -83,7 +83,7 @@ function HotspotOverlay({
           onClick={() => onHotspotClick?.(hotspot)}
           className="absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/40 bg-ink-950/55 px-2.5 py-1 text-[10px] text-white/85 backdrop-blur-sm transition hover:bg-white/20"
           style={{ left: `${hotspot.x * 100}%`, top: `${hotspot.y * 100}%` }}
-          title={note}
+          disabled={!onHotspotClick}
         >
           {hotspot.label}
         </button>
@@ -118,12 +118,13 @@ export function PhotorealStage({
   representation = 'panorama',
   environmentUrl,
   anchor,
-  reducedMotion = false,
+  reducedMotion: requestedReduction = false,
   hotspots = [],
   onHotspotClick,
   onReady,
   onLoadState,
   originalPanorama = false,
+  hideControls = false,
   browseMode,
   walkSpeed,
   controlsRef,
@@ -135,6 +136,7 @@ export function PhotorealStage({
   scenePivot,
   projection,
 }: PhotorealStageProps) {
+  const reducedMotion = useReducedMotion() || requestedReduction
   if (representation === 'panorama') {
     if (!environmentUrl) {
       return (
@@ -152,6 +154,7 @@ export function PhotorealStage({
           className="h-full w-full"
           initialView={anchor ? { yaw: anchor.yaw, pitch: anchor.pitch, fov: anchor.fov } : undefined}
           autoRotateDefault={false}
+          hideControls={hideControls}
           reducedMotion={reducedMotion}
           projection={projection}
           originalPanorama={originalPanorama}
@@ -161,7 +164,6 @@ export function PhotorealStage({
           hotspots={hotspots}
           anchorId={anchor?.id}
           onHotspotClick={onHotspotClick}
-          note="Phase 1 为屏幕空间热区示意；Phase 2 支持 3D 锚定。"
         />
         <ActorPanel url={actorUrl} />
       </div>
@@ -186,6 +188,7 @@ export function PhotorealStage({
         onHotspotClick={onHotspotClick}
         onReady={onReady}
         onLoadState={onLoadState}
+        hideControls={hideControls}
         browseMode={browseMode}
         walkSpeed={walkSpeed}
         controlsRef={controlsRef}
@@ -202,8 +205,7 @@ export function PhotorealStage({
 
   return (
     <StageMessage
-      title="该场景使用 GLB 表示"
-      detail="Phase 1 先支持全景与 3DGS；GLB 回退舞台会在 Phase 2 接入。当前可先在场景资产页打开模型文件。"
+      title="请在场景资产页打开模型文件"
     />
   )
 }
@@ -238,6 +240,7 @@ function SplatStage({
   onHotspotClick,
   onReady,
   onLoadState,
+  hideControls,
   browseMode,
   walkSpeed,
   controlsRef,
@@ -256,6 +259,7 @@ function SplatStage({
   onHotspotClick?: (hotspot: SceneHotspot) => void
   onReady?: (ready: boolean) => void
   onLoadState?: (state: 'loading' | 'ready' | 'error') => void
+  hideControls?: boolean
   browseMode?: boolean
   walkSpeed?: number
   controlsRef?: Ref<PhotorealStageControls>
@@ -278,6 +282,11 @@ function SplatStage({
   const dragRef = useRef({ active: false, x: 0, y: 0 })
   const velocityRef = useRef({ yaw: 0, pitch: 0 })
   const momentumRef = useRef(0)
+  const reducedRef = useRef(reducedMotion)
+  useEffect(() => {
+    reducedRef.current = reducedMotion
+    if (reducedMotion) cancelAnimationFrame(momentumRef.current)
+  }, [reducedMotion])
   const animRef = useRef(0)
   const renderRef = useRef<() => void>(() => {})
   const projectionRef = useRef(projection)
@@ -416,7 +425,7 @@ function SplatStage({
       const euler = new THREE.Euler().setFromQuaternion(temp.quaternion, 'YXZ')
 
       cancelAnimationFrame(animRef.current)
-      if (immediate || reducedMotion) {
+      if (immediate || reducedRef.current) {
         camera.position.copy(position)
         yawRef.current = euler.y
         pitchRef.current = euler.x
@@ -478,20 +487,30 @@ function SplatStage({
       cancelAnimationFrame(momentumRef.current)
       momentumRef.current = 0
     }
+    let lastMove = 0
     const startMomentum = () => {
       stopMomentum()
+      let previous = performance.now()
       const tick = () => {
         const v = velocityRef.current
-        v.yaw *= 0.9
-        v.pitch *= 0.9
+        const now = performance.now()
+        const frames = Math.min(3, (now - previous) * 0.06)
+        previous = now
+        // 按时间衰减，避免高刷新率屏幕上惯性距离变化。
+        const decay = 0.9 ** frames
+        const distance = 9 * (1 - decay)
+        const yaw = v.yaw * distance
+        const pitch = v.pitch * distance
+        v.yaw *= decay
+        v.pitch *= decay
         if (Math.abs(v.yaw) + Math.abs(v.pitch) < 0.0006) {
           v.yaw = 0
           v.pitch = 0
           momentumRef.current = 0
           return
         }
-        yawRef.current += v.yaw
-        pitchRef.current = THREE.MathUtils.clamp(pitchRef.current + v.pitch, -MAX_PITCH, MAX_PITCH)
+        yawRef.current += yaw
+        pitchRef.current = THREE.MathUtils.clamp(pitchRef.current + pitch, -MAX_PITCH, MAX_PITCH)
         camera.rotation.set(pitchRef.current, yawRef.current, 0, 'YXZ')
         scheduleRender()
         momentumRef.current = requestAnimationFrame(tick)
@@ -503,7 +522,9 @@ function SplatStage({
       if (event.pointerType === 'mouse' && event.button !== 0) return
       if (walkSpeed) container.focus({ preventScroll: true })
       stopMomentum()
+      cancelAnimationFrame(animRef.current)
       velocityRef.current = { yaw: 0, pitch: 0 }
+      lastMove = event.timeStamp
       dragRef.current = { active: true, x: event.clientX, y: event.clientY }
       renderer.domElement.style.cursor = 'grabbing'
       renderer.domElement.setPointerCapture(event.pointerId)
@@ -521,7 +542,9 @@ function SplatStage({
       const dPitch = -dy * sensitivity
       yawRef.current += dYaw
       pitchRef.current = THREE.MathUtils.clamp(pitchRef.current + dPitch, -MAX_PITCH, MAX_PITCH)
-      velocityRef.current = { yaw: dYaw, pitch: dPitch }
+      const frames = Math.max(0.5, (event.timeStamp - lastMove) * 0.06)
+      lastMove = event.timeStamp
+      velocityRef.current = { yaw: dYaw / frames, pitch: dPitch / frames }
       camera.rotation.set(pitchRef.current, yawRef.current, 0, 'YXZ')
       scheduleRender()
     }
@@ -533,7 +556,8 @@ function SplatStage({
         renderer.domElement.releasePointerCapture(event.pointerId)
       }
       const v = velocityRef.current
-      if (Math.abs(v.yaw) + Math.abs(v.pitch) > 0.0015) startMomentum()
+      if (event.type === 'pointerup' && !reducedRef.current && event.timeStamp - lastMove < 70
+        && Math.abs(v.yaw) + Math.abs(v.pitch) > 0.0015) startMomentum()
     }
     const stopCameraAnimation = () => {
       stopMomentum()
@@ -634,6 +658,7 @@ function SplatStage({
     temp.lookAt(lookAt)
     const euler = new THREE.Euler().setFromQuaternion(temp.quaternion, 'YXZ')
 
+    cancelAnimationFrame(momentumRef.current)
     cancelAnimationFrame(animRef.current)
     const startPosition = camera.position.clone()
     const startYaw = yawRef.current
@@ -734,12 +759,12 @@ function SplatStage({
           <p className="text-[10px] text-white/40">首次加载需要下载场景包</p>
         </div>
       )}
-      <div className="pointer-events-none absolute left-4 top-4 z-20 flex items-center gap-1.5 rounded-full bg-ink-950/60 px-3 py-1.5 text-[11px] text-white/85 backdrop-blur-sm">
+      {!hideControls && <div className="pointer-events-none absolute left-4 top-4 z-20 flex items-center gap-1.5 rounded-full bg-ink-950/60 px-3 py-1.5 text-[11px] text-white/85 backdrop-blur-sm">
         <ScanLine className="size-3.5" />
         {walkSpeed
           ? '拖动环视 · 点击画面后用方向键或 WASD 移动'
           : browseMode ? '拖动查看四周' : '3DGS 实景 · 拖动看四周'}
-      </div>
+      </div>}
       {walkSpeed && !loading && (
         <button
           type="button"
@@ -753,7 +778,7 @@ function SplatStage({
           回到起点
         </button>
       )}
-      {!browseMode && !walkSpeed && (
+      {!hideControls && !browseMode && !walkSpeed && (
         <div className="pointer-events-none absolute bottom-4 left-4 z-20 flex items-center gap-1.5 rounded-full bg-ink-950/55 px-2.5 py-1 text-[10px] text-white/65 backdrop-blur-sm">
           <Move3d className="size-3.5" />
           镜头锁定当前锚点 · 不做自由 WASD
@@ -763,7 +788,6 @@ function SplatStage({
         hotspots={hotspots}
         anchorId={anchor?.id}
         onHotspotClick={onHotspotClick}
-        note="训练热区：Phase 1 为屏幕空间示意，Phase 2 支持 3D 代理热区。"
       />
       <ActorPanel url={actorUrl} />
     </div>

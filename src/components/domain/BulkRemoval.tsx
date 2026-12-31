@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Trash2 } from 'lucide-react'
+import { Archive, Trash2 } from 'lucide-react'
 import { Button, Modal } from '@/components/ui'
 import { useToast } from '@/context/ToastContext'
 import { errorMessage } from '@/hooks/useAsyncAction'
@@ -12,17 +12,21 @@ export interface BulkRemovalItem {
 
 export function BulkRemoval({
   items,
-  label = '批量删除',
+  action,
+  subject,
   description,
   onRemove,
   onFinished,
 }: {
   items: BulkRemovalItem[]
-  label?: string
+  action: '归档' | '永久删除'
+  subject: string
   description?: string
   onRemove: (id: string) => Promise<unknown>
   onFinished: () => Promise<unknown> | void
 }) {
+  const label = '批量' + action + subject
+  const [review, setReview] = useState(false)
   const { toast } = useToast()
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
@@ -49,6 +53,7 @@ export function BulkRemoval({
         }
       }
       const failed = Object.keys(nextErrors)
+      setReview(false)
       setErrors(nextErrors)
       setProcessed((previous) => [...previous, ...done])
       setSelected(failed)
@@ -59,13 +64,13 @@ export function BulkRemoval({
           toast({
             tone: 'error',
             title: '列表刷新失败',
-            description: '已处理的记录可以在刷新页面后核对。',
+            description: '操作成功的记录可以在刷新页面后核对。',
           })
         }
       }
       if (!failed.length) setOpen(false)
       toast({
-        title: `已处理 ${done.length} 条${failed.length ? `，${failed.length} 条失败` : ''}`,
+        title: `已${action} ${done.length} 条${failed.length ? `，${failed.length} 条失败` : ''}`,
         tone: failed.length ? 'error' : 'success',
       })
     } finally {
@@ -78,9 +83,10 @@ export function BulkRemoval({
     <>
       <Button
         variant="outline"
-        icon={<Trash2 />}
+        icon={action === '归档' ? <Archive /> : <Trash2 />}
         disabled={!items.length}
         onClick={() => {
+          setReview(false)
           setSelected([])
           setErrors({})
           setProcessed([])
@@ -96,19 +102,23 @@ export function BulkRemoval({
         description={description}
         footer={(
           <>
-            <Button variant="outline" disabled={pending} onClick={() => setOpen(false)}>关闭</Button>
+            <Button variant="outline" disabled={pending} onClick={() => review ? setReview(false) : setOpen(false)}>
+              {review ? '返回选择' : '取消'}
+            </Button>
             <Button
-              variant="danger"
+              variant={review ? 'danger' : 'primary'}
               disabled={!target.length}
               loading={pending}
-              onClick={() => void execute()}
+              onClick={() => action === '永久删除' && !review ? setReview(true) : void execute()}
             >
-              确认处理 {target.length} 条
+              {action === '永久删除' && !review ? '核对删除范围' : action} {target.length} 条{subject}
             </Button>
           </>
         )}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-line pb-3 text-label">
+        {review ? (
+          <p role="alert" className="mb-3 font-medium text-danger-600">以下 {target.length} 条{subject}将永久删除，无法恢复</p>
+        ) : <div className="flex items-center justify-between gap-3 border-b border-line pb-3 text-label">
           <span>当前筛选下有 {available.length} 条可选</span>
           <Button
             size="sm"
@@ -118,18 +128,18 @@ export function BulkRemoval({
               setSelected(target.length === available.length ? [] : available.map(({ id }) => id))
             }}
           >
-            {target.length === available.length && available.length > 0 ? '取消全选' : '全选'}
+            {target.length === available.length && available.length > 0 ? '取消全选' : '全选所有页'}
           </Button>
-        </div>
+        </div>}
         <ul className="max-h-[45vh] divide-y divide-line overflow-auto">
-          {available.map(({ id, name, detail }) => (
+          {(review ? target : available).map(({ id, name, detail }) => (
             <li key={id}>
               <label className="flex cursor-pointer items-start gap-3 px-1 py-2.5">
                 <input
                   type="checkbox"
                   className="mt-1 size-4 accent-brand-600"
                   checked={selected.includes(id)}
-                  disabled={pending}
+                  disabled={pending || review}
                   onChange={(event) => {
                     const checked = event.target.checked
                     setSelected((previous) =>

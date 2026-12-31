@@ -1,5 +1,6 @@
+import { readDraft, useDraftKey, writeDraft } from '@/hooks/useDraftKey'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Plus, Users } from 'lucide-react'
 import { useAppData } from '@/context/AppDataContext'
 import { useAuth } from '@/context/AuthContext'
@@ -27,6 +28,14 @@ import { assessmentAverage, learnerSummaries } from '@/lib/selectors'
 import { formatDate, relativeTime } from '@/lib/utils'
 import type { LearnerStatus } from '@/types'
 
+interface ListState {
+  query: string
+  status: 'all' | LearnerStatus
+  sort: 'updated' | 'assessment' | 'name'
+  page: number
+  top: number
+}
+
 const PAGE_SIZE = 8
 
 export default function LearnersPage() {
@@ -34,14 +43,29 @@ export default function LearnersPage() {
   const { learners, assessments, profiles, services, refreshAll } = useAppData()
   const { status: authStatus, user } = useAuth()
   const canArchive = user?.role === 'ADMIN' || authStatus === 'disabled'
-  const [query, setQuery] = useState('')
-  const [status, setStatus] = useState<'all' | LearnerStatus>('all')
-  const [sort, setSort] = useState<'updated' | 'assessment' | 'name'>('updated')
-  const [page, setPage] = useState(1)
+  const location = useLocation()
+  const key = useDraftKey('learners', location.key)
+  const [saved] = useState(() => readDraft<ListState>(key))
+  const [query, setQuery] = useState(saved?.query ?? '')
+  const [status, setStatus] = useState<ListState['status']>(saved?.status ?? 'all')
+  const [sort, setSort] = useState<ListState['sort']>(saved?.sort ?? 'updated')
+  const [requestedPage, setPage] = useState(saved?.page ?? 1)
 
   useEffect(() => {
-    setPage(1)
-  }, [query, status, sort])
+    const frame = requestAnimationFrame(() => window.scrollTo({ top: saved?.top ?? 0, behavior: 'instant' }))
+    return () => cancelAnimationFrame(frame)
+  }, [saved])
+
+  useEffect(() => {
+    const remember = () => writeDraft(key, { query, status, sort, page: requestedPage, top: window.scrollY })
+    remember()
+    window.addEventListener('scrollend', remember)
+    window.addEventListener('pointerdown', remember)
+    return () => {
+      window.removeEventListener('scrollend', remember)
+      window.removeEventListener('pointerdown', remember)
+    }
+  }, [key, query, status, sort, requestedPage])
 
   const entries = useMemo(
     () => learnerSummaries(learners, assessments, profiles),
@@ -65,6 +89,7 @@ export default function LearnersPage() {
     })
   }, [entries, query, sort, status])
 
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(rows.length / PAGE_SIZE)))
   const paged = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
   const activeCount = learners.filter((learner) => learner.status === 'active').length
   const generatedProfiles = entries.filter((entry) => entry.profile).length
@@ -84,7 +109,7 @@ export default function LearnersPage() {
           <>
             {canArchive && (
               <BulkRemoval
-                label="批量归档"
+                action="归档" subject="学员"
                 items={rows
                   .filter(({ learner }) => learner.status !== 'archived')
                   .map(({ learner }) => ({ id: learner.id, name: learner.name, detail: learner.code }))}
@@ -125,14 +150,14 @@ export default function LearnersPage() {
         <div className="flex flex-col gap-3 border-b border-line p-5 lg:flex-row lg:items-center">
           <SearchInput
             value={query}
-            onChange={setQuery}
+            onChange={text => { setPage(1); setQuery(text) }}
             placeholder="搜索姓名或编号"
             className="w-full lg:max-w-xs"
           />
           <div className="flex flex-wrap items-center gap-2">
             <Select
               value={status}
-              onChange={(event) => setStatus(event.target.value as 'all' | LearnerStatus)}
+              onChange={(event) => { setPage(1); setStatus(event.target.value as ListState['status']) }}
               className="w-32"
               aria-label="筛选学员状态"
             >
@@ -143,7 +168,7 @@ export default function LearnersPage() {
             </Select>
             <Select
               value={sort}
-              onChange={(event) => setSort(event.target.value as typeof sort)}
+              onChange={(event) => { setPage(1); setSort(event.target.value as typeof sort) }}
               className="w-36"
               aria-label="排序方式"
             >
@@ -171,6 +196,7 @@ export default function LearnersPage() {
                 <Button
                   variant="outline"
                   onClick={() => {
+                    setPage(1)
                     setQuery('')
                     setStatus('all')
                   }}
@@ -195,7 +221,7 @@ export default function LearnersPage() {
                 <TH>状态</TH>
                 <TH className="w-[96px] text-right">操作</TH>
               </THead>
-              <TBody>
+              <TBody page={page}>
                 {paged.map(({ learner, assessment, profile }) => (
                   <TR key={learner.id} onClick={() => navigate(`/learners/${learner.id}`)}>
                     <TD>

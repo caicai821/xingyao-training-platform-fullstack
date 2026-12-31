@@ -23,6 +23,7 @@ import {
 } from '../schemas/index.js'
 import {
   archiveAsset,
+  restoreAsset,
   getAsset,
   getAssetByTask,
   listAssets,
@@ -30,12 +31,14 @@ import {
 } from '../services/assets.js'
 import {
   archiveTask,
+  restoreTask,
   cancelTask,
   createTask,
   getTask,
   listTasks,
   retryTask,
   submitTask,
+  updateDraft,
 } from '../services/tasks.js'
 import {
   sceneLibraryContentParams,
@@ -107,6 +110,7 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
     async (request, reply) => {
       const pagination = resolvePagination(request.query)
       const { items, total } = await listTasks(deps.prisma, {
+        archivedOnly: request.query.archivedOnly === 'true',
         ids: request.query.ids,
         q: request.query.q,
         status: request.query.status,
@@ -178,6 +182,18 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
     },
   )
 
+  server.patch(
+    '/scene-tasks/:id/draft',
+    {
+      schema: { tags: ['场景任务'], summary: '更新或提交原草稿', params: idParamsSchema, body: sceneTaskCreateSchema },
+      preHandler: deps.requireAuth,
+    },
+    async (request, reply) => {
+      const task = await updateDraft(deps.prisma, deps.config, request.params.id, request.body, currentUser(request).id)
+      return sendData(reply, serializeTask(task, serializerOptions))
+    },
+  )
+
   server.post(
     '/scene-tasks/:id/submit',
     {
@@ -192,6 +208,15 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
       const actor = currentUser(request)
       const task = await submitTask(deps.prisma, deps.config, request.params.id, actor.id)
       return sendData(reply, serializeTask(task, serializerOptions))
+    },
+  )
+
+  server.post(
+    '/scene-tasks/:id/restore',
+    { schema: { tags: ['场景管理'], summary: '恢复已归档记录', params: idParamsSchema }, preHandler: deps.requireAuth },
+    async (request, reply) => {
+      const row = await restoreTask(deps.prisma, request.params.id, currentUser(request).id)
+      return sendData(reply, serializeTask(row, serializerOptions))
     },
   )
 
@@ -265,6 +290,7 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
     async (request, reply) => {
       const pagination = resolvePagination(request.query)
       const { items, total } = await listAssets(deps.prisma, {
+        archivedOnly: request.query.archivedOnly === 'true',
         q: request.query.q,
         learnerId: request.query.learnerId,
         scriptId: request.query.scriptId,
@@ -328,6 +354,15 @@ export async function sceneRoutes(app: FastifyInstance, deps: RouteDeps) {
       const actor = currentUser(request)
       const asset = await archiveAsset(deps.prisma, request.params.id, actor.id)
       return sendData(reply, serializeAsset(asset, serializerOptions))
+    },
+  )
+
+  server.post(
+    '/scene-assets/:id/restore',
+    { schema: { tags: ['场景管理'], summary: '恢复已归档记录', params: idParamsSchema }, preHandler: deps.requireAuth },
+    async (request, reply) => {
+      const row = await restoreAsset(deps.prisma, request.params.id, currentUser(request).id)
+      return sendData(reply, serializeAsset(row, serializerOptions))
     },
   )
 

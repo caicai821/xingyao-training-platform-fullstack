@@ -105,7 +105,7 @@
   inline-size: 3px;
   background: linear-gradient(180deg, var(--neuro-accent), color-mix(in srgb, var(--neuro-accent) 35%, transparent));
   opacity: 0;
-  transition: opacity 180ms ease;
+  transition: opacity var(--motion-quick) var(--motion-ease);
 }
 
 .neuro-record-card:hover,

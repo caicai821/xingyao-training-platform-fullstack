@@ -43,6 +43,9 @@ export default defineConfig({
     },
   },
   server: {
+    fs: {
+      deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.fnirs/**', '**/.tools/**'],
+    },
     port: 5173,
     host: '0.0.0.0',
     strictPort: true,

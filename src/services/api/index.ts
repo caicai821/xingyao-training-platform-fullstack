@@ -116,6 +116,11 @@ const evidenceService: EvidenceService = {
     const uploaded: Array<{ fileId: string; kind: string }> = []
     for (let index = 0; index < assets.length; index += 1) {
       const asset = assets[index]
+      const existing = input.uploadedFiles?.get(asset.file)
+      if (existing) {
+        uploaded.push({ fileId: existing, kind: asset.kind })
+        continue
+      }
       const file = await apiUpload<{ id: string }>(asset.file, {
         url: '/uploads',
         fields: {
@@ -130,6 +135,7 @@ const evidenceService: EvidenceService = {
           )
         },
       })
+      input.uploadedFiles?.set(asset.file, file.id)
       uploaded.push({ fileId: file.id, kind: asset.kind })
     }
     // 文件已全部传完：100% 表示进入联合分析阶段，而不是继续显示"正在上传"
@@ -173,6 +179,7 @@ const evidenceService: EvidenceService = {
     listAll<AssessmentFusion>(`/learners/${encode(learnerId)}/fusions`),
   listFeedbacks: (learnerId) =>
     listAll<ProfileFeedback>(`/learners/${encode(learnerId)}/profile-feedbacks`),
+  listTrainingSessions: () => listAll<InteractionEvidence>('/training-sessions'),
   // 后端返回 { evidence, feedback }：已触发画像修订，调用方刷新画像即可
   submitInteraction: (input) =>
     apiRequest<{ evidence: InteractionEvidence; feedback: ProfileFeedback | null }>(
@@ -239,6 +246,7 @@ export const apiServices: TrainingServices = {
     list: () => apiRequest('/workspace/todos', { cache: 'no-store' }),
   },
   learners: {
+    restore: (id) => apiRequest<Learner>('/learners/' + encode(id) + '/restore', { method: 'POST' }),
     archive: (id) => apiRequest<Learner>(`/learners/${encode(id)}`, { method: 'DELETE' }),
     list: () => listAll<Learner>('/learners'),
     get: (id) => apiRequestOrNull<Learner>(`/learners/${encode(id)}`),
@@ -314,6 +322,8 @@ export const apiServices: TrainingServices = {
       }),
   },
   tasks: {
+    archived: () => listAll<SceneTask>('/scene-tasks?archivedOnly=true'),
+    restore: id => apiRequest<SceneTask>('/scene-tasks/' + encode(id) + '/restore', { method: 'POST' }),
     providerStatus: (probe) => apiRequest(`/health/scene-provider${probe ? '?probe=1' : ''}`),
     list: () => listAll<SceneTask>('/scene-tasks'),
     async listByIds(ids) {
@@ -326,7 +336,9 @@ export const apiServices: TrainingServices = {
     },
     get: (id) => apiRequestOrNull<SceneTask>(`/scene-tasks/${encode(id)}`),
     create: (input: SceneGenerationInput, options: SceneTaskSubmitOptions) =>
-      apiRequest<SceneTask>('/scene-tasks', post({ ...input, submit: options.submit })),
+      options.draftId
+        ? apiRequest<SceneTask>('/scene-tasks/' + encode(options.draftId) + '/draft', patch({ ...input, submit: options.submit }))
+        : apiRequest<SceneTask>('/scene-tasks', post({ ...input, submit: options.submit })),
     submit: (id) =>
       apiRequest<SceneTask>(`/scene-tasks/${encode(id)}/submit`, { method: 'POST' }),
     retry: (id) =>
@@ -342,6 +354,8 @@ export const apiServices: TrainingServices = {
     sync: async () => {},
   },
   assets: {
+    archived: () => listAll<SceneAsset>('/scene-assets?archivedOnly=true'),
+    restore: id => apiRequest<SceneAsset>('/scene-assets/' + encode(id) + '/restore', { method: 'POST' }),
     list: () => listAll<SceneAsset>('/scene-assets'),
     get: (id) => apiRequestOrNull<SceneAsset>(`/scene-assets/${encode(id)}`),
     archive: (id) => apiRequest<SceneAsset>(`/scene-assets/${encode(id)}`, { method: 'DELETE' }),

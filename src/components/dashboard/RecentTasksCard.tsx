@@ -45,7 +45,7 @@ export function RecentTasksCard({
           className="group inline-flex items-center gap-1 text-caption font-medium text-brand-600 transition hover:text-brand-700"
         >
           全部任务
-          <ArrowRight className="size-3.5 transition group-hover:translate-x-0.5" />
+          <ArrowRight className="size-3.5 transition motion-safe:group-hover:translate-x-0.5" />
         </Link>
       </div>
 
@@ -89,7 +89,7 @@ export function RecentTasksCard({
                     </span>
                   </span>
                   <span className="flex shrink-0 flex-col items-end gap-1">
-                    <TaskStatusBadge status={task.status} />
+                    <TaskStatusBadge task={task} />
                     <span className="text-caption text-ink-300">
                       {formatDateTime(task.updatedAt)}
                     </span>
@@ -145,7 +145,7 @@ export function RecentTasksCard({
                       </TD>
                       <TD>
                         <div className="flex items-center gap-2">
-                          <TaskStatusBadge status={task.status} />
+                          <TaskStatusBadge task={task} />
                           {active && (
                             <>
                               <ProgressBar

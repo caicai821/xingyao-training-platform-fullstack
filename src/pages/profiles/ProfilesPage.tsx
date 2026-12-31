@@ -61,11 +61,11 @@ export default function ProfilesPage() {
         breadcrumbs={[{ label: '能力画像' }, { label: '画像总览' }]}
         actions={
           <>
-            <BulkRemoval
+            <BulkRemoval action="永久删除" subject="画像"
               items={entries.flatMap(({ learner, profile }) =>
                 profile ? [{ id: profile.id, name: learner.name, detail: learner.code }] : [],
               )}
-              description="永久删除所选学员当前显示的画像。学员档案和原始采集记录保留。"
+              description="永久删除所选学员当前显示的画像及修订历史。学员档案和原始采集记录保留。"
               onRemove={async (id) => {
                 await services.profiles.delete(id)
                 removeProfile(id)
@@ -247,7 +247,7 @@ export default function ProfilesPage() {
                       </Button>
                       <Link to={`/scripts/new?learner=${learner.id}`}>
                         <Button size="sm" variant="secondary">
-                          生成训练脚本
+                          生成场景描述
                         </Button>
                       </Link>
                       <Button

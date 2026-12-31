@@ -1,3 +1,4 @@
+import { useLearnerFilter } from '@/hooks/useLearnerFilter'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { FileText, Plus, Trash2 } from 'lucide-react'
@@ -31,9 +32,9 @@ const PAGE_SIZE = 8
 
 export default function ScriptsPage() {
   const navigate = useNavigate()
-  const { scripts, learners, tasks, services, removeScript, refreshAll } = useAppData()
+  const { scripts: allScripts, learners, tasks, services, removeScript, refreshAll } = useAppData()
   const [query, setQuery] = useState('')
-  const [learnerFilter, setLearnerFilter] = useState('all')
+  const [learnerFilter, setLearnerFilter, scripts] = useLearnerFilter(allScripts)
   const [statusFilter, setStatusFilter] = useState<'all' | ScriptStatus>('all')
   const [page, setPage] = useState(1)
   const [scriptToDelete, setScriptToDelete] = useState<TrainingScript | null>(null)
@@ -45,15 +46,16 @@ export default function ScriptsPage() {
   const rows = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     return scripts.filter((script) =>
-      (learnerFilter === 'all' || script.learnerId === learnerFilter) &&
       (statusFilter === 'all' || script.status === statusFilter) &&
       matchesScript(script, keyword),
     ).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-  }, [learnerFilter, query, scripts, statusFilter])
+  }, [query, scripts, statusFilter])
 
   const visiblePage = Math.min(page, Math.max(1, Math.ceil(rows.length / PAGE_SIZE)))
   const paged = rows.slice((visiblePage - 1) * PAGE_SIZE, visiblePage * PAGE_SIZE)
 
+  const canCreate = learnerFilter === 'all' || learners.some(item => item.id === learnerFilter && item.status !== 'archived')
+  const createPath = learnerFilter === 'all' ? '/scripts/new' : '/scripts/new?learner=' + encodeURIComponent(learnerFilter)
   const counts = {
     total: scripts.length,
     confirmed: scripts.filter((script) => script.status === 'confirmed').length,
@@ -67,21 +69,21 @@ export default function ScriptsPage() {
     <div className="animate-fade-up">
       <PageHeader
         title="训练脚本"
-        description="根据近一个月的能力画像或训练目标生成脚本，用于创建 3D 场景。"
+        description="根据近一个月的能力画像或训练目标生成场景描述，用于创建 3D 场景。"
         actions={
           <>
-            <BulkRemoval
+            <BulkRemoval action="永久删除" subject="脚本"
               items={rows.map(({ id, name, code }) => ({ id, name, detail: code }))}
-              description="永久删除所选脚本及其版本。已生成的场景资产保留。"
+              description="删除所选脚本及全部历史版本，场景任务和资产将解除脚本关联。"
               onRemove={async (id) => {
                 await services.scripts.delete(id)
                 removeScript(id)
               }}
               onFinished={() => refreshAll(true)}
             />
-            <Link to="/scripts/new">
-              <Button icon={<Plus />}>生成训练脚本</Button>
-            </Link>
+            {canCreate && <Link to={createPath}>
+              <Button icon={<Plus />}>生成场景描述</Button>
+            </Link>}
           </>
         }
       />
@@ -157,13 +159,13 @@ export default function ScriptsPage() {
             title="没有符合条件的训练脚本"
             description={
               scripts.length === 0
-                ? '选择学员和生成方式，开始生成训练脚本。'
+                ? '选择学员和生成方式，开始生成场景描述。'
                 : '尝试调整搜索关键词或筛选条件。'
             }
             action={
-              scripts.length === 0 ? (
-                <Link to="/scripts/new">
-                  <Button icon={<Plus />}>生成训练脚本</Button>
+              scripts.length === 0 && canCreate ? (
+                <Link to={createPath}>
+                  <Button icon={<Plus />}>生成场景描述</Button>
                 </Link>
               ) : (
                 <Button
@@ -192,7 +194,7 @@ export default function ScriptsPage() {
                 <TH>时间</TH>
                 <TH className="w-[130px] text-right">操作</TH>
               </THead>
-              <TBody>
+              <TBody page={visiblePage}>
                 {paged.map((script) => {
                   const learner = learnerMap.get(script.learnerId)
                   const goal = script.goalId ? goalMap.get(script.goalId) : undefined

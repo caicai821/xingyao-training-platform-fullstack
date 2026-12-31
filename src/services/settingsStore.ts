@@ -1,5 +1,6 @@
 import type { AppSettings } from '@/types'
 
+const PREVIEW_KEY = 'qicheng_local_preview'
 const SETTINGS_KEY = 'qicheng_settings_v1'
 export const SETTINGS_CHANGED_EVENT = 'qicheng:settings-changed'
 
@@ -18,7 +19,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
     Number.isFinite(envUploadTimeout) && envUploadTimeout > 0 ? envUploadTimeout : 120000,
   simulateFailure: false,
   simulateDelay: 900,
-  showDemoBadge: true,
 }
 
 function isRelativePath(value: string) {
@@ -87,15 +87,29 @@ export function getSettings(): AppSettings {
   } catch {
     cached = normalizeSettings({ ...DEFAULT_SETTINGS })
   }
+  try {
+    if (sessionStorage.getItem(PREVIEW_KEY) === '1') cached.apiMode = 'mock'
+  } catch {
+    // 禁用会话存储时仅在当前页面保留体验状态。
+  }
   return cached
 }
 
 export function saveSettings(patch: Partial<AppSettings>): AppSettings {
   const next = { ...getSettings(), ...patch }
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(next))
+    if (next.apiMode === 'mock') sessionStorage.setItem(PREVIEW_KEY, '1')
+    else sessionStorage.removeItem(PREVIEW_KEY)
   } catch {
-    // Storage may be unavailable; settings remain limited to this session.
+    // 存储不可用时仍允许在当前页面切换。
+  }
+  try {
+    // 体验入口只覆盖当前标签页，保留正式工作区和其它标签页的数据源。
+    if (next.apiMode === 'live' || Object.keys(patch).some(key => key !== 'apiMode')) {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...next, apiMode: 'live' }))
+    }
+  } catch {
+    // 存储不可用时使用内存配置。
   }
   cached = next
   try {
@@ -109,6 +123,7 @@ export function saveSettings(patch: Partial<AppSettings>): AppSettings {
 export function resetSettings(): AppSettings {
   try {
     localStorage.removeItem(SETTINGS_KEY)
+    sessionStorage.removeItem(PREVIEW_KEY)
   } catch {
     // Ignore storage failures in demo mode.
   }

@@ -86,6 +86,10 @@ export default function LearnerFormPage() {
   }
 
   const handleSave = async () => {
+    if (existing?.status === 'archived' || form.status === 'archived') {
+      toast({ tone: 'error', title: '请先在档案详情恢复档案' })
+      return
+    }
     const nextErrors: Record<string, string> = {}
     if (!form.name.trim()) nextErrors.name = '请填写学员姓名或匿名编号'
     if (!form.ageGroup) nextErrors.ageGroup = '请选择年龄段'
@@ -155,8 +159,8 @@ export default function LearnerFormPage() {
             <Link to={isEditing ? `/learners/${id}` : '/learners'}>
               <Button variant="outline">取消</Button>
             </Link>
-            <Button onClick={handleSave} loading={pending}>
-              保存档案
+            <Button onClick={handleSave} loading={pending} disabled={existing?.status === 'archived'}>
+              {existing?.status === 'archived' ? '档案已归档' : '保存档案'}
             </Button>
           </>
         }
@@ -191,7 +195,7 @@ export default function LearnerFormPage() {
                   value={form.status}
                   onChange={(event) => update('status', event.target.value as LearnerStatus)}
                 >
-                  {Object.entries(LEARNER_STATUS_LABELS).map(([value, label]) => (
+                  {Object.entries(LEARNER_STATUS_LABELS).filter(([value]) => value !== 'archived').map(([value, label]) => (
                     <option key={value} value={value}>
                       {label}
                     </option>

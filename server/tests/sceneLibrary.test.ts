@@ -172,6 +172,9 @@ describe('已有场景', () => {
       const select = (headers: Record<string, string>, payload: object = request) =>
         app.inject({ method: 'POST', url: `${prefix}/${scene.id}/select`, headers, payload })
       expect((await select(guide)).statusCode).toBe(403)
+      await prisma.sceneTask.update({ where: { id: draft.id }, data: { sceneConfig: { avoidElements: ['未核验物品'] } } })
+      expect((await select(admin)).statusCode).toBe(409)
+      await prisma.sceneTask.update({ where: { id: draft.id }, data: { sceneConfig: {} } })
       const chosen = await Promise.all([select(admin), select(admin)])
       expect(chosen.map((result) => result.statusCode)).toEqual([201, 201])
       const selection = chosen[0].json().data

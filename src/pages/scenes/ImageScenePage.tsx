@@ -27,7 +27,8 @@ export default function ImageScenePage() {
   const { toast } = useToast()
   const { form, update, errors, setErrors, busy, save, relations, learners, derived, payload } = useDescriptionForm('image')
   const { learner, goal } = relations
-  const [image, setImage] = useState<ImageReference | null>(null)
+  const image = form.image
+  const setImage = (next: ImageReference | null) => update('image', next ?? undefined)
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -51,6 +52,7 @@ export default function ImageScenePage() {
         setUploadProgress(progress),
       )
       setImage(reference)
+      if (!form.sceneName.trim()) update('sceneName', file.name.replace(/\.[^.]+$/, '').slice(0, 40))
       setErrors((previous) => ({ ...previous, image: '' }))
       toast({ title: '图片上传完成', description: reference.name })
     } catch (cause) {
@@ -89,14 +91,23 @@ export default function ImageScenePage() {
       />
 
       <SectionCard
-        title="学员与训练目标"
-        description="可以创建独立场景，也可以关联到指定学员。"
+        title="场景信息"
       >
-        <SceneTaskRelations
-          learners={learners}
-          relations={relations}
-          disabled={Boolean(busy)}
-        />
+        <div className="mb-4">
+          <Field label="场景名称" required error={errors.sceneName}>
+            <Input
+              data-scene-field="sceneName"
+              value={form.sceneName}
+              onChange={(event) => update('sceneName', event.target.value)}
+              placeholder="例如：安静休息区参考场景"
+              maxLength={40}
+            />
+          </Field>
+        </div>
+        <details open={Boolean(learner || goal || relations.invalid)}>
+          <summary className="mb-3 cursor-pointer text-label font-medium text-brand-700">关联学员与训练目标</summary>
+          <SceneTaskRelations learners={learners} relations={relations} disabled={Boolean(busy) || uploading} />
+        </details>
       </SectionCard>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
@@ -125,6 +136,7 @@ export default function ImageScenePage() {
           />
           <div
             role="button"
+            data-scene-field="image"
             tabIndex={0}
             onClick={() => !uploading && fileInputRef.current?.click()}
             onKeyDown={(event) => {
@@ -265,14 +277,6 @@ export default function ImageScenePage() {
       <SectionCard title="场景补充信息" description="补充有助于理解图片用途的文字描述。">
         <div className="grid gap-5 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.4fr)]">
           <div className="space-y-4">
-            <Field label="场景名称" required error={errors.sceneName}>
-              <Input
-                value={form.sceneName}
-                onChange={(event) => update('sceneName', event.target.value)}
-                placeholder="例如：安静休息区参考场景"
-                maxLength={40}
-              />
-            </Field>
             <div className="rounded-lg bg-ink-50/60 px-3 py-2.5 text-caption leading-[18px] text-ink-500">
               适配信息由能力画像派生 · 当前关注
               <span className="ml-1 text-ink-600">
@@ -295,7 +299,7 @@ export default function ImageScenePage() {
         </div>
       </SectionCard>
 
-      <SceneAdjustment form={form} update={update} relations={relations} />
+      <SceneAdjustment form={form} update={update} />
     </div>
   )
 }

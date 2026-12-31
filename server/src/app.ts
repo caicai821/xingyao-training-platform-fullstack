@@ -28,6 +28,7 @@ import { healthRoutes } from './routes/health.js'
 import { learnerRoutes } from './routes/learners.js'
 import { modelSettingsRoutes } from './routes/modelSettings.js'
 import { neuroRoutes } from './routes/neuro.js'
+import { fnirsRoutes } from './routes/fnirs.js'
 import { profileRoutes } from './routes/profiles.js'
 import { sceneRoutes } from './routes/scenes.js'
 import { scriptRoutes } from './routes/scripts.js'
@@ -423,6 +424,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
     workspaceRoutes,
     evidenceRoutes,
     neuroRoutes,
+    fnirsRoutes,
   ]
 
   for (const plugin of routePlugins) {

@@ -382,8 +382,9 @@ export default function NeuroRecordsPage({ modality }: { modality: NeuroModality
       })
   }, [learnerById, modalityRecords, query])
 
+  const canCreate = Boolean(createLearnerId && learnerById.has(createLearnerId) && learnerById.get(createLearnerId)?.status !== 'archived')
   const handleCreate = () => {
-    if (!createLearnerId) return
+    if (!canCreate) return
     navigate(neuroNewHref(createLearnerId, modality))
   }
 
@@ -400,15 +401,15 @@ export default function NeuroRecordsPage({ modality }: { modality: NeuroModality
         actions={
           <>
             <Select
-              value={createLearnerId}
+              value={canCreate ? createLearnerId : ''}
               onChange={(event) => setCreateLearnerId(event.target.value)}
               className="neuro-hero-select"
               aria-label="选择学员"
             >
               <option value="">先选择学员</option>
-              {learners.map((learner) => (
+              {learners.filter(item => item.status !== 'archived').map((learner) => (
                 <option key={learner.id} value={learner.id}>
-                  {learner.name}
+                  {learner.name} · {learner.code}
                 </option>
               ))}
             </Select>
@@ -416,8 +417,8 @@ export default function NeuroRecordsPage({ modality }: { modality: NeuroModality
               size="lg"
               icon={<Plus />}
               className="neuro-hero-cta"
-              disabled={!createLearnerId}
-              title={!createLearnerId ? '请先选择学员' : undefined}
+              disabled={!canCreate}
+              title={!canCreate ? '请先选择学员' : undefined}
               onClick={handleCreate}
             >
               {config.createLabel}

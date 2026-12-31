@@ -41,7 +41,7 @@ function normalizeDb(raw: unknown): MockDatabase {
     fusionOverrides: source.fusionOverrides ?? [],
     profileFeedbacks: source.profileFeedbacks ?? [],
     profileRevisions: source.profileRevisions ?? [],
-    neuroRecords: source.neuroRecords ?? [],
+    neuroRecords: (source.neuroRecords ?? []).filter((record) => record.id !== 'neuro_f1' || record.modality !== 'fnirs'),
   }
 }
 

@@ -2,7 +2,7 @@
 /**
  * 星耀童行本地全栈按需启动器（浏览器版）。
  *
- * 双击桌面「启动星耀童行.cmd」运行：
+ * 双击项目根目录「启动项目.bat」运行（通过 PowerShell 7）：
  *   内置 PostgreSQL → Prisma 迁移 → Fastify 后端 → Vite 前端 → 打开浏览器
  *
  * 设计约束：
@@ -14,6 +14,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolvePwshCommand } from './pwsh-runtime.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(__dirname, '..')
@@ -183,10 +184,11 @@ function recordAsrTunnelPid(pid) {
   try {
     if (!fs.existsSync(stateFile)) return
     const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    if (state.launcherPid !== process.pid) return
     state.asrTunnelPid = pid
     fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), 'utf8')
   } catch {
-    // 复用已有启动器时状态文件可能不可写，不影响本次连通
+    // 退出时状态文件可能已被清理。
   }
 }
 
@@ -222,37 +224,41 @@ async function ensureAsrTunnel() {
     log('语音转写服务已连通，复用现有隧道。')
     return
   }
+  if (shuttingDown) return
   if (!fs.existsSync(asrTunnelScript)) {
     fail('缺少语音转写隧道脚本 scripts/asr-tunnel.ps1，语音样本分析可能无法使用。')
     return
   }
   log('正在建立语音转写 SSH 隧道…')
   asrTunnelChild = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', asrTunnelScript],
+    resolvePwshCommand(),
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', asrTunnelScript],
     { cwd: projectRoot, stdio: 'ignore', windowsHide: true },
   )
   asrTunnelChild.on('error', (error) => {
     fail(`语音转写隧道启动失败：${error.message}`)
     asrTunnelChild = null
+    recordAsrTunnelPid(null)
   })
   asrTunnelChild.on('exit', (code) => {
     if (asrTunnelChild && !shuttingDown) {
       fail(`语音转写隧道进程退出（code=${formatExitCode(code)}），语音样本分析可能无法使用`)
     }
     asrTunnelChild = null
+    recordAsrTunnelPid(null)
   })
   asrTunnelChild.unref()
   recordAsrTunnelPid(asrTunnelChild.pid ?? null)
   const deadline = Date.now() + 20000
   while (Date.now() < deadline) {
+    if (shuttingDown || !asrTunnelChild) return
     if (await isAsrReachable(asrBaseUrl)) {
       log('语音转写 SSH 隧道已连通。')
       return
     }
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
-  fail('语音转写隧道在 20 秒内未连通，请检查 GPU 服务器上的 funasr-server 或 SSH 配置。')
+  if (!shuttingDown && asrTunnelChild) fail('语音转写隧道在 20 秒内未连通，请检查 GPU 服务器上的 funasr-server 或 SSH 配置。')
 }
 
 async function cleanup(exitCode = 0) {
@@ -304,7 +310,6 @@ async function main() {
   // 已有完整服务在运行：直接打开浏览器，不接管生命周期。
   if ((await isHttpOk(backendHealthUrl)) && (await isHttpOk(frontendUrl))) {
     log('检测到项目已在运行，直接打开浏览器。')
-    await ensureAsrTunnel()
     openBrowser(frontendUrl)
     return
   }
@@ -373,7 +378,6 @@ async function main() {
     await waitForHttp(frontendUrl, '前端')
   }
 
-  await ensureAsrTunnel()
   writeState()
   log(`启动完成：${frontendUrl}`)
   log('首次使用请在页面创建管理员账号（账号至少 3 位、密码至少 8 位）。')
@@ -385,6 +389,8 @@ async function main() {
     return
   }
 
+  // 可选的转写服务由本次启动器在后台管理，不阻塞档案与训练。
+  void ensureAsrTunnel().catch((error) => fail('语音转写服务连接失败：' + error.message))
   await new Promise(() => {})
 }
 

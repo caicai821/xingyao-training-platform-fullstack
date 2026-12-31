@@ -28,7 +28,7 @@ export function EvidencePanel({ learnerId }: { learnerId: string }) {
                 pathname: `/profiles/collect/${method.slug}`,
                 search: `?learner=${encodeURIComponent(learnerId)}`,
               }}
-              className="group flex min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface text-left transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-600/15"
+              className="group flex min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface text-left transition motion-safe:hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-600/15"
             >
               <span className="relative block min-h-[190px] flex-1 overflow-hidden border-b border-line bg-[#f8fbfd]">
                 <SampleMethodVisual kind={method.visual} />
@@ -46,7 +46,7 @@ export function EvidencePanel({ learnerId }: { learnerId: string }) {
                 </span>
                 <span className="mt-auto inline-flex items-center gap-1 pt-3 text-caption font-medium text-ink-500 transition-colors group-hover:text-brand-700">
                   进入采集
-                  <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" />
+                  <ArrowRight className="size-3 transition-transform motion-safe:group-hover:translate-x-0.5" />
                 </span>
               </span>
             </Link>
@@ -58,7 +58,7 @@ export function EvidencePanel({ learnerId }: { learnerId: string }) {
             pathname: '/profiles/collect/multimodal',
             search: `?learner=${encodeURIComponent(learnerId)}`,
           }}
-          className="group flex min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface text-left transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-600/15"
+          className="group flex min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface text-left transition motion-safe:hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-card focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-600/15"
         >
           <span className="relative block min-h-[190px] flex-1 overflow-hidden border-b border-line bg-[#f8fbfd]">
             <MultimodalFusionVisual />
@@ -76,7 +76,7 @@ export function EvidencePanel({ learnerId }: { learnerId: string }) {
             </span>
             <span className="mt-auto inline-flex items-center gap-1 pt-3 text-caption font-medium text-ink-500 transition-colors group-hover:text-brand-700">
               进入联合采集
-              <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" />
+              <ArrowRight className="size-3 transition-transform motion-safe:group-hover:translate-x-0.5" />
             </span>
           </span>
         </Link>

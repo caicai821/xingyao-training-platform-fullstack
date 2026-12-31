@@ -95,15 +95,16 @@ export function SceneAssetPreview({
           alt=""
           loading="lazy"
           decoding="async"
+          onLoad={event => event.currentTarget.dataset.ready = 'true'}
           onError={() => setFailedImageUrl(imageUrl)}
-          className="absolute inset-0 h-full w-full object-cover"
+          className="absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity data-[ready=true]:opacity-100"
         />
       ) : isSplat ? (
         <SplatAssetPreview asset={asset} task={task} url={modelUrl} />
       ) : (
         <div
           title={message}
-          className="absolute inset-0 flex items-center justify-center gap-2 text-caption text-ink-400"
+          className="motion-feedback absolute inset-0 flex items-center justify-center gap-2 text-caption text-ink-400"
         >
           <ImageOff className="size-4 shrink-0" aria-hidden="true" />
           <span className="sr-only @min-[10rem]:not-sr-only">{message}</span>

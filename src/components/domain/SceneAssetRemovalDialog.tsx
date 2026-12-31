@@ -15,10 +15,10 @@ export function SceneAssetRemovalDialog({
   return (
     <RecordRemovalDialog
       record={asset ? { id: asset.id, name: asset.name } : null}
-      title="删除场景资产"
+      title="归档场景资产"
       description={(name) => `“${name}”将归档，并从资产库及投影场景选择中移除。模型文件和生成任务记录保留。`}
-      confirmLabel="删除场景"
-      successTitle="场景资产已移除"
+      confirmLabel="归档场景"
+      successTitle="场景资产已归档"
       onRemove={async (id) => {
         await services.assets.archive(id)
         removeAsset(id)

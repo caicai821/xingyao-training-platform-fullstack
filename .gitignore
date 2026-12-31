@@ -23,6 +23,8 @@ build-resources/
 server/.devdb/
 server/.devdb-backup*/
 server/.test-uploads/
+server/.fnirs/
+integrations/fnirs/__pycache__/
 integrations/hunyuanworld-adapter/outputs/
 integrations/hunyuanworld-adapter/state/
 integrations/hunyuanworld-adapter/.adapter.pid

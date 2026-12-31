@@ -103,18 +103,16 @@ export async function resolveTaskRelations(
     }
   }
 
-  if (learnerId) {
-    await requireLearner(prisma, learnerId)
-  }
-
   if (goalId) {
     const goal = await prisma.trainingGoal.findUnique({ where: { id: goalId } })
     if (!goal) throw notFound('未找到关联的训练目标')
+    if (goal.status === 'ARCHIVED') throw conflict('关联目标已归档，请更换目标')
     if (learnerId && goal.learnerId !== learnerId) {
       throw conflict('训练目标与所选学员不匹配')
     }
     learnerId = goal.learnerId
   }
+  if (learnerId) await requireLearner(prisma, learnerId)
 
   const imageIds = Array.from(new Set(input.imageReferences.map((item) => item.id)))
   let images: ResolvedTaskRelations['images'] = []
@@ -178,6 +176,43 @@ function assertTaskInputs(sourceType: SceneSourceType, prompt: string, images: u
   if (sourceType !== 'IMAGE' && !prompt.trim()) {
     throw badRequest('提交场景任务前请填写场景描述')
   }
+}
+
+export async function updateDraft(
+  prisma: PrismaClient, config: AppConfig, id: string, input: SceneTaskCreateInput, actorId: string,
+) {
+  const current = await getTask(prisma, id)
+  if (current.createdById !== actorId) throw forbidden('只能编辑自己创建的草稿')
+  if (current.status !== 'DRAFT' || current.sourceType !== sourceMap[input.sourceType]) {
+    throw invalidTransition('只能修改同类型的未提交草稿')
+  }
+  const linked = await resolveTaskRelations(prisma, input, actorId)
+  if (input.submit) await assertSceneProviderAvailable(config)
+  return prisma.$transaction(async tx => {
+    const changed = await tx.sceneTask.updateMany({
+      where: { id, status: 'DRAFT', archivedAt: null, updatedAt: current.updatedAt },
+      data: {
+        sceneName: input.sceneName, scenePurpose: input.scenePurpose, prompt: linked.prompt,
+        verbatimPrompt: linked.verbatimPrompt, sceneConfig: linked.sceneConfig as Prisma.InputJsonValue,
+        learnerId: linked.learnerId, trainingGoalId: linked.goalId, scriptId: linked.scriptId,
+        imageReferences: linked.images as Prisma.InputJsonValue,
+        ...(input.submit ? {
+          status: 'PENDING', submittedAt: new Date(), attempts: 1, providerMode: config.sceneProvider.mode,
+          isDemo: config.sceneProvider.mode === 'mock',
+        } : {}),
+      },
+    })
+    if (!changed.count) throw conflict('草稿已更新，请重新打开')
+    await tx.sceneTaskFile.deleteMany({ where: { taskId: id } })
+    if (linked.images.length) await tx.sceneTaskFile.createMany({
+      data: linked.images.map(image => ({ taskId: id, fileId: image.id })),
+    })
+    await addActivity(tx, {
+      type: 'TASK', actorId, title: input.submit ? '场景任务已提交' : '场景草稿已更新',
+      detail: input.sceneName, link: '/scenes/tasks/' + id,
+    })
+    return tx.sceneTask.findUniqueOrThrow({ where: { id }, include: taskRelations })
+  })
 }
 
 export async function createTask(
@@ -248,11 +283,12 @@ export interface TaskListParams extends PageParams {
     | 'cancelled'
   learnerId?: string
   scriptId?: string
+  archivedOnly?: boolean
   sourceType?: 'text' | 'image' | 'script'
 }
 
 export async function listTasks(prisma: PrismaClient, params: TaskListParams) {
-  const where: Prisma.SceneTaskWhereInput = { archivedAt: null }
+  const where: Prisma.SceneTaskWhereInput = { archivedAt: params.archivedOnly ? { not: null } : null }
   if (params.ids) where.id = { in: params.ids }
   if (params.status) where.status = params.status.toUpperCase() as SceneTaskStatus
   if (params.learnerId) where.learnerId = params.learnerId
@@ -293,14 +329,18 @@ async function transitionTask(
 ) {
   await assertSceneProviderAvailable(config)
   const current = await getTask(prisma, id)
-  if (!from.includes(current.status) || current.errorCode === 'CANCEL_PENDING') {
+  if (!from.includes(current.status) || current.errorCode === 'CANCEL_PENDING' || current.errorCode === 'CANCEL_UNCONFIRMED') {
     throw invalidTransition('当前任务状态无法执行该操作，请刷新后重试')
   }
+  if (current.learnerId) await requireLearner(prisma, current.learnerId)
+  if (current.trainingGoalId && !await prisma.trainingGoal.count({
+    where: { id: current.trainingGoalId, status: { not: 'ARCHIVED' } },
+  })) throw conflict('关联目标已归档或不可用，请更换目标')
   assertTaskInputs(current.sourceType, current.prompt, current.imageReferences)
   const providerMode = config.sceneProvider.mode
   const isDemo = providerMode === 'mock'
   const result = await prisma.sceneTask.updateMany({
-    where: { id, status: current.status, attempts: current.attempts, archivedAt: null },
+    where: { id, status: current.status, attempts: current.attempts, archivedAt: null, updatedAt: current.updatedAt },
     data: {
       status: 'PENDING',
       progress: 0,
@@ -400,11 +440,23 @@ export async function cancelTask(prisma: PrismaClient, id: string, actorId: stri
     }
     await addActivity(tx, {
       type: 'TASK',
-      title: '场景任务已取消',
+      title: task.providerMode === 'real' ? '已申请停止场景任务' : '场景任务已停止',
       detail: task.sceneName,
       link: `/scenes/tasks/${id}`,
       actorId,
     })
     return tx.sceneTask.findUniqueOrThrow({ where: { id }, include: taskRelations })
+  })
+}
+
+export async function restoreTask(prisma: PrismaClient, id: string, actorId: string) {
+  return prisma.$transaction(async tx => {
+    const changed = await tx.sceneTask.updateMany({ where: { id, archivedAt: { not: null } }, data: { archivedAt: null } })
+    const task = await tx.sceneTask.findUnique({ where: { id }, include: taskRelations })
+    if (!task) throw notFound('未找到对应的场景任务')
+    if (changed.count) await addActivity(tx, {
+      type: 'TASK', actorId, title: '场景任务已恢复', detail: task.sceneName, link: '/scenes/tasks/' + id,
+    })
+    return task
   })
 }

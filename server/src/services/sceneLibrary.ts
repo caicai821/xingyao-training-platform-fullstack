@@ -10,10 +10,11 @@ import {
   sceneLibraryUpdateSchema,
 } from '../schemas/sceneLibrary.js'
 import type { SceneLibraryMetadata } from '../schemas/sceneLibrary.js'
+import { requireLearner } from './activities.js'
 import type { AuthUser } from './auth.js'
 import { conflict, forbidden, notFound } from '../utils/errors.js'
 import { prepareSceneLibraryVersion, readSceneLibraryFile } from './sceneLibraryFiles.js'
-import { matchSceneAssets, sceneConfigSearchDetails, sceneSearchGroups } from './sceneMatching.js'
+import { respectsExclusions, matchSceneAssets, sceneConfigSearchDetails, sceneSearchGroups } from './sceneMatching.js'
 
 
 
@@ -193,10 +194,12 @@ function checkReplay(existing: SceneAssetSelection, assetId: string, input: Sele
 
 async function checkTaskAccess(tx: Prisma.TransactionClient, id: string, actor: AuthUser, requireDraft: boolean) {
   if (requireDraft) await tx.$queryRaw`SELECT id FROM scene_tasks WHERE id = ${id} FOR UPDATE`
-  const task = await tx.sceneTask.findUnique({ where: { id }, select: { status: true, createdById: true } })
+  const task = await tx.sceneTask.findUnique({ where: { id }, select: { status: true, createdById: true, learnerId: true, sceneConfig: true, archivedAt: true } })
   if (!task) throw notFound('未找到对应的场景任务')
   if (actor.role !== 'ADMIN' && task.createdById !== actor.id) throw forbidden('无权关联该场景任务')
-  if (requireDraft && task.status !== 'DRAFT') throw conflict('只有任务草稿可以关联已有场景')
+  if (requireDraft && (task.status !== 'DRAFT' || task.archivedAt)) throw conflict('只有任务草稿可以关联已有场景')
+  if (requireDraft && task.learnerId) await requireLearner(tx, task.learnerId)
+  return task
 }
 
 export async function selectSceneLibrary(
@@ -212,11 +215,17 @@ export async function selectSceneLibrary(
       const existing = await tx.sceneAssetSelection.findUnique({ where: key })
       if (existing) return checkReplay(existing, assetId, input)
       const asset = await lockAsset(tx, assetId)
-      publishedMetadata(asset, input.version)
+      const metadata = publishedMetadata(asset, input.version)
       if (!await readSceneLibraryFile(config.uploadDir, asset, 'scene.spz')) {
         throw conflict('场景文件不可用，请重新选择')
       }
-      if (input.sceneTaskId) await checkTaskAccess(tx, input.sceneTaskId, actor, true)
+      if (input.sceneTaskId) {
+        const task = await checkTaskAccess(tx, input.sceneTaskId, actor, true)
+        const config = sceneConfigSchema.pick({ avoidElements: true }).safeParse(task.sceneConfig)
+        if (!config.success || !respectsExclusions(config.data.avoidElements, metadata.absentElements)) {
+          throw conflict('场景未核验全部排除条件，请重新匹配')
+        }
+      }
       return selectionSummary(await tx.sceneAssetSelection.create({
         data: {
           assetId,

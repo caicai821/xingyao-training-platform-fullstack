@@ -187,7 +187,6 @@ function SpeechVisual() {
                 key={index}
                 style={{
                   height: `${height}%`,
-                  animationDelay: `${(index % 8) * 0.12}s`,
                 }}
               />
             ))}

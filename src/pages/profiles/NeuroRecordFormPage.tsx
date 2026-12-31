@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import {
   Activity,
   BrainCircuit,
@@ -50,26 +50,20 @@ function todayString() {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
-function normalizeModality(value: string | null): NeuroModality {
-  return value === 'bci' ? 'bci' : 'fnirs'
-}
-
-export default function NeuroRecordFormPage() {
-  const { learnerId = '', recordId, modality: routeModality } = useParams()
+export default function NeuroRecordFormPage({ routeModality }: { routeModality: NeuroModality }) {
+  const { learnerId = '', recordId } = useParams()
   const isEdit = Boolean(recordId)
-  const [searchParams] = useSearchParams()
-  const queryModality = normalizeModality(routeModality ?? searchParams.get('modality'))
   const navigate = useNavigate()
   const { learners, services } = useAppData()
   const { toast } = useToast()
   const learner = learners.find((item) => item.id === learnerId)
 
-  const [modality, setModality] = useState<NeuroModality>(() => (recordId ? 'fnirs' : queryModality))
+  const modality = routeModality
   const [recordStatus, setRecordStatus] = useState<NeuroRecordStatus>('draft')
-  const [title, setTitle] = useState(() => (recordId ? '' : defaultNeuroTitle(queryModality)))
+  const [title, setTitle] = useState(() => (recordId ? '' : defaultNeuroTitle(routeModality)))
   const [institutionName, setInstitutionName] = useState('')
   const [reportDate, setReportDate] = useState(() => (recordId ? '' : todayString()))
-  const [content, setContent] = useState<NeuroRecordContent>(() => createEmptyNeuroContent(queryModality))
+  const [content, setContent] = useState<NeuroRecordContent>(() => createEmptyNeuroContent(routeModality))
   const [sourceFile, setSourceFile] = useState<NeuroReportFile>()
   const [guardianConsent, setGuardianConsent] = useState(false)
   const [catalog, setCatalog] = useState<NeuroFindingDefinition[]>([])
@@ -85,15 +79,6 @@ export default function NeuroRecordFormPage() {
     error?: string
   }>({ loading: isEdit })
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  // 新建时如果地址栏模块变化，重置为对应空模板
-  useEffect(() => {
-    if (isEdit || modality === queryModality) return
-    setModality(queryModality)
-    setTitle(defaultNeuroTitle(queryModality))
-    setContent(createEmptyNeuroContent(queryModality))
-    setSourceFile(undefined)
-  }, [isEdit, modality, queryModality])
 
   useEffect(() => {
     let alive = true
@@ -121,7 +106,6 @@ export default function NeuroRecordFormPage() {
       .then((record) => {
         if (!alive) return
         if (record) {
-          setModality(record.modality)
           setRecordStatus(record.status)
           setTitle(record.title)
           setInstitutionName(record.institutionName)
@@ -261,7 +245,11 @@ export default function NeuroRecordFormPage() {
     }
   }
 
-  if (isEdit && (loadState.loading && loadState.recordId !== recordId || (!loadState.record && !loadState.error && loadState.recordId === recordId))) {
+  if (serverRecord && (serverRecord.modality !== routeModality || serverRecord.learnerId !== learnerId)) {
+    return <Navigate replace to={neuroEditHref(serverRecord.learnerId, serverRecord.id, serverRecord.modality)} />
+  }
+
+  if (isEdit && (loadState.loading || loadState.recordId !== recordId)) {
     return (
       <div className="mx-auto w-full max-w-page animate-fade-up space-y-5" aria-label="正在加载报告">
         <Skeleton className="h-16 w-full" />
@@ -323,6 +311,11 @@ export default function NeuroRecordFormPage() {
     )
   }
 
+  if (!isEdit && learner?.status === 'archived') {
+    return <EmptyState icon={<FileText />} title="学员已归档，无法新增记录"
+      action={<Link to={listHref}><Button>重新选择学员</Button></Link>} />
+  }
+
   if (!learner) {
     return (
       <EmptyState
@@ -374,7 +367,7 @@ export default function NeuroRecordFormPage() {
     <div className="mx-auto w-full max-w-page animate-fade-up space-y-5">
       <PageHeader
         title={pageTitle}
-        description={learner.name}
+        description={learner.name + " · " + learner.code}
         breadcrumbs={[
           { label: NEURO_MODULE_LABELS[modality], to: listHref },
           { label: learner.name, to: `/profiles/${learnerId}` },

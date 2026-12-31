@@ -12,6 +12,7 @@ export function RecordRemovalDialog<T extends { id: string; name: string }>({
   onRemove,
   onClose,
   onRemoved,
+  tone = 'danger',
 }: {
   record: T | null
   title: string
@@ -21,6 +22,7 @@ export function RecordRemovalDialog<T extends { id: string; name: string }>({
   onRemove: (id: string) => Promise<unknown>
   onClose: () => void
   onRemoved?: () => void
+  tone?: 'primary' | 'danger'
 }) {
   const { toast } = useToast()
   const { pending, run } = useAsyncAction()
@@ -49,7 +51,7 @@ export function RecordRemovalDialog<T extends { id: string; name: string }>({
       title={title}
       description={record ? description(record.name) : undefined}
       confirmLabel={confirmLabel}
-      tone="danger"
+      tone={tone}
       loading={pending}
       onConfirm={() => void confirm()}
       onClose={() => { if (!running.current) onClose() }}

@@ -97,6 +97,12 @@ describe('task lifecycle reliability', () => {
     expect((await prisma.sceneTask.findUniqueOrThrow({ where: { id } })).archivedAt).toBeInstanceOf(Date)
     expect(await prisma.sceneAsset.findUnique({ where: { id: asset.id } })).not.toBeNull()
     expect(await prisma.activity.count({ where: { title: '场景任务记录已移除' } })).toBe(1)
+    const archived = await app.inject({ url: '/api/v1/scene-tasks?archivedOnly=true', headers })
+    expect(archived.json().data).toMatchObject([{ id }])
+    const restore = await app.inject({ method: 'POST', url: '/api/v1/scene-assets/' + asset.id + '/restore', headers })
+    expect(restore.statusCode).toBe(200)
+    expect((await app.inject({ url, headers })).json().data).toMatchObject({ id, assetId: asset.id, status: 'succeeded' })
+    expect((await prisma.sceneAsset.findUniqueOrThrow({ where: { id: asset.id } })).archivedAt).toBeNull()
   })
 
   it('草稿提交校验必填项，批量查询包含已结束的指定任务', async () => {
@@ -254,7 +260,7 @@ describe('task lifecycle reliability', () => {
     })
   })
 
-  it('shows when provider cancellation could not be confirmed', async () => {
+  it.each([true, false])('取消请求在生成服务确认停止前禁止重试，已确认 %s', async (stopped) => {
     const taskId = await createSubmittedTask(app, cookie)
     await prisma.sceneTask.update({ where: { id: taskId }, data: { providerMode: 'real' } })
     const remote = createProviders(config)
@@ -263,18 +269,29 @@ describe('task lifecycle reliability', () => {
       mode: 'real',
       cancel: async (input) => {
         expect(input).toEqual({ taskId, attempt: 1 })
-        return { stopped: false }
+        return { stopped }
       },
     }
     const cancelled = await app.inject({
       method: 'POST', url: `/api/v1/scene-tasks/${taskId}/cancel`, headers: authHeaders(cookie),
     })
     expect(cancelled.json().data).toMatchObject({ status: 'cancelled', notice: { code: 'CANCEL_PENDING' } })
+    const retry = () => app.inject({
+      method: 'POST', url: '/api/v1/scene-tasks/' + taskId + '/retry', headers: authHeaders(cookie),
+    })
+    expect((await retry()).statusCode).toBe(409)
     await runTaskTick(prisma, config, remote, silentLogger)
     const updated = await app.inject({
       method: 'GET', url: `/api/v1/scene-tasks/${taskId}`, headers: authHeaders(cookie),
     })
-    expect(updated.json().data).toMatchObject({ status: 'cancelled', notice: { code: 'CANCEL_UNCONFIRMED' } })
+    if (stopped) {
+      expect(updated.json().data.status).toBe('cancelled')
+      expect(updated.json().data.notice).toBeFalsy()
+      expect((await retry()).statusCode).toBe(200)
+    } else {
+      expect(updated.json().data).toMatchObject({ status: 'cancelled', notice: { code: 'CANCEL_UNCONFIRMED' } })
+      expect((await retry()).statusCode).toBe(409)
+    }
   })
 })
 

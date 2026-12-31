@@ -39,7 +39,7 @@ import {
   ScriptStatusBadge,
   TaskStatusBadge,
 } from '@/components/domain/StatusBadges'
-import { isSceneOnlyScript, latestProfileFor, tasksForScript, assetsForScript } from '@/lib/selectors'
+import { trainingAction, isSceneOnlyScript, latestProfileFor, tasksForScript, assetsForScript } from '@/lib/selectors'
 import { formatDate, formatDateTime, relativeTime, uid } from '@/lib/utils'
 import type { ScriptStep, TrainingScript } from '@/types'
 
@@ -127,6 +127,7 @@ export default function ScriptDetailPage() {
 
   const learner = learners.find((item) => item.id === script.learnerId)
   const goal = goals.find((item) => item.id === script.goalId)
+  const archived = learner?.status === 'archived' || goal?.status === 'archived'
   const source = sourceRecord?.id === script.id ? sourceRecord : undefined
   const sourceDetails = source?.script?.sourceDetails
   const sourcePending = sceneOnly && !source
@@ -144,7 +145,9 @@ export default function ScriptDetailPage() {
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   )
   const relatedAssets = assetsForScript(assets, script.id)
-  const trainingAsset = relatedAssets.find((asset) => asset.planJson)
+  const trainingAsset = relatedAssets.find(asset =>
+    ['record', 'demo'].includes(trainingAction(asset, script, learner, tasks.find(item => item.id === asset.taskId))),
+  )
   const dirty = Boolean(editing && form && JSON.stringify(form) !== JSON.stringify(script))
 
   const startEditing = () => {
@@ -318,7 +321,7 @@ export default function ScriptDetailPage() {
         ]}
         meta={
           <>
-            {sceneOnly && script.status === 'confirmed' ? (
+            {archived ? <Badge tone="neutral">{learner?.status === 'archived' ? '学员已归档' : '目标已归档'}</Badge> : sceneOnly && script.status === 'confirmed' ? (
               <Badge tone="success">可生成场景</Badge>
             ) : <ScriptStatusBadge status={script.status} />}
             {!sceneOnly && <Badge tone="neutral">v{script.version}</Badge>}
@@ -344,7 +347,7 @@ export default function ScriptDetailPage() {
               <Button variant="outline" icon={<Trash2 />} onClick={() => setDeleteOpen(true)}>
                 删除脚本
               </Button>
-              {!sceneOnly && (
+              {!archived && !sceneOnly && (
                 <>
                   <IconButton label="复制脚本" variant="outline" onClick={copyScript}>
                     <Copy />
@@ -372,7 +375,7 @@ export default function ScriptDetailPage() {
                   {script.status === 'confirmed' &&
                     (trainingAsset?.planJson ? (
                       <Link to={`/training/asset/${trainingAsset.id}`}>
-                        <Button icon={<Play />}>开始训练</Button>
+                        <Button icon={<Play />}>{trainingAsset.isDemo ? '开始演示' : '开始记录训练'}</Button>
                       </Link>
                     ) : relatedAssets[0] ? (
                       <Link to={`/assets/${relatedAssets[0].id}`}>
@@ -383,7 +386,7 @@ export default function ScriptDetailPage() {
                     ) : null)}
                 </>
               )}
-              {script.status === 'confirmed' ? (
+              {archived ? null : script.status === 'confirmed' ? (
                 <Link to={`/scenes/script/${script.id}`}>
                   <Button icon={<Box />}>生成 3D 场景</Button>
                 </Link>
@@ -448,7 +451,7 @@ export default function ScriptDetailPage() {
             <li key={task.id}>
               <Link to={`/scenes/tasks/${task.id}`} className="flex items-center justify-between gap-2 py-2.5 text-body hover:text-brand-700">
                 <span className="min-w-0 break-words">{task.sceneName}</span>
-                <TaskStatusBadge status={task.status} />
+                <TaskStatusBadge task={task} />
               </Link>
             </li>
           ))}

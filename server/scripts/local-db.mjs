@@ -8,14 +8,16 @@
  * when the current shell is elevated.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { closeSync, existsSync, openSync } from 'node:fs'
+import { createConnection } from 'node:net'
+import { appendFileSync, closeSync, existsSync, openSync, rmSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import 'dotenv/config'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const stateDir = path.join(root, '.devdb')
+const labDb = process.env.FNIRS_ISOLATED_DB === 'true'
+const stateDir = labDb ? path.join(root, '.tools', 'fnirs-db') : path.join(root, '.devdb')
 const dataDir = path.join(stateDir, 'data')
 const stateFile = path.join(stateDir, 'state.json')
 const logFile = path.join(stateDir, 'postgres.log')
@@ -26,11 +28,25 @@ const user = dbUrl ? decodeURIComponent(dbUrl.username) : 'postgres'
 const password = dbUrl ? decodeURIComponent(dbUrl.password) : 'postgres'
 const database = dbUrl ? dbUrl.pathname.replace(/^\//, '') || 'qicheng' : 'qicheng'
 const port = Number(process.env.LOCAL_DB_PORT || (dbUrl ? dbUrl.port : '') || 55432)
+if (labDb && (port !== 56683 || dbUrl?.hostname !== '127.0.0.1' ||
+    dbUrl.port !== '56683' || !['fnirs_web', 'fnirs_test'].includes(database))) {
+  throw new Error('近红外演练仅支持独立本机集群 56683')
+}
 // 历史集群曾用该弱密码初始化；仅用于一次性轮换，轮换成功后不再使用。
 const LEGACY_PASSWORD = 'postgres'
 
 function maskedUrl() {
   return `postgresql://${user}:****@127.0.0.1:${port}/${database}`
+}
+
+/** 后台守护进程自行写日志，避免 cmd 重定向的旧句柄锁死日志文件。 */
+function appendLog(message) {
+  const text = String(message ?? '')
+  try {
+    appendFileSync(logFile, text.endsWith('\n') ? text : `${text}\n`, 'utf8')
+  } catch {
+    // 日志写入失败不影响数据库进程
+  }
 }
 
 async function connectWith(candidatePassword, databaseName = database) {
@@ -57,6 +73,7 @@ async function ensurePassword() {
   } catch {
     // 目标密码连不上：可能是旧密码集群，尝试轮换
   }
+  if (labDb) throw new Error('近红外演练库认证失败，请核对本机演练配置')
   const client = await connectWith(LEGACY_PASSWORD, 'postgres')
   try {
     // ALTER ROLE 是工具语句，不支持绑定参数；密码来自本机 .env，转义单引号后内联
@@ -74,7 +91,7 @@ function isWindows() {
 
 function isElevated() {
   if (!isWindows()) return false
-  const result = spawnSync('net', ['session'], { stdio: 'ignore' })
+  const result = spawnSync('net', ['session'], { stdio: 'ignore', windowsHide: true })
   return result.status === 0
 }
 
@@ -84,6 +101,17 @@ async function readState() {
   } catch {
     return null
   }
+}
+
+async function labListening() {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port })
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once('error', () => resolve(false))
+  })
 }
 
 async function canConnect() {
@@ -118,9 +146,43 @@ function pgCtlPath() {
   return existsSync(candidate) ? candidate : null
 }
 
+function stopPostgres(mode = 'fast') {
+  const pgCtl = pgCtlPath()
+  if (!pgCtl || !existsSync(dataDir)) return
+  spawnSync(pgCtl, ['-D', dataDir, 'stop', '-m', mode], {
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: 15000,
+  })
+}
+
+function forceSelfExit() {
+  // 绕过 embedded-postgres 的 async-exit-hook：子进程已退出时其 stop() 会永久等待，
+  // 留下占用日志文件的僵尸守护进程，导致后续启动静默卡住。
+  process.kill(process.pid, 'SIGKILL')
+}
+
 async function runForeground() {
   const EmbeddedPostgres = (await import('embedded-postgres')).default
+  // 不使用默认信号钩子，改为下面的同步停止逻辑，避免 stop() 悬挂。
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.removeAllListeners(signal)
   await mkdir(stateDir, { recursive: true })
+  appendLog(`\n===== local-db run ${new Date().toISOString()} =====`)
+
+  let stopped = false
+  let serverStarted = false
+  const stop = (reason, mode = 'fast') => {
+    if (stopped) return
+    stopped = true
+    appendLog(`[local-db] ${reason}`)
+    if (serverStarted) stopPostgres(mode)
+    try {
+      rmSync(stateFile, { force: true })
+    } catch {
+      // 状态文件可能已被清理
+    }
+    forceSelfExit()
+  }
 
   const pg = new EmbeddedPostgres({
     databaseDir: dataDir,
@@ -129,77 +191,143 @@ async function runForeground() {
     port,
     persistent: true,
     initdbFlags: ['--locale=C', '--encoding=UTF8'],
+    onLog: (message) => appendLog(message),
+    onError: (error) => appendLog(error?.stack || error),
   })
 
-  const initialised = existsSync(path.join(dataDir, 'PG_VERSION'))
-  if (!initialised) {
-    console.log(`[local-db] initialising cluster at ${dataDir}`)
-    await pg.initialise()
-  }
-
-  await pg.start()
-  // 先自愈密码再建库：createDatabase 用新密码连接，旧密码集群必须先轮换
-  await ensurePassword()
   try {
-    await pg.createDatabase(database)
-  } catch (error) {
-    if (!String(error).toLowerCase().includes('already exists')) throw error
-  }
-
-  await writeFile(
-    stateFile,
-    JSON.stringify({ pid: process.pid, port, dataDir, startedAt: new Date().toISOString() }, null, 2),
-  )
-  console.log(`[local-db] ready: ${maskedUrl()}`)
-
-  const shutdown = async () => {
-    try {
-      await pg.stop()
-      await rm(stateFile, { force: true })
-    } finally {
-      process.exit(0)
+    const initialised = existsSync(path.join(dataDir, 'PG_VERSION'))
+    if (!initialised) {
+      const message = `[local-db] initialising cluster at ${dataDir}`
+      appendLog(message)
+      console.log(message)
+      await pg.initialise()
     }
+
+    await pg.start()
+    serverStarted = true
+    const child = pg.process
+    if (child) {
+      child.once('exit', (code, signal) => {
+        stop(`PostgreSQL exited unexpectedly (code=${code}, signal=${signal})`, 'immediate')
+      })
+      if (child.exitCode !== null || child.signalCode !== null) {
+        stop(`PostgreSQL exited unexpectedly (code=${child.exitCode}, signal=${child.signalCode})`, 'immediate')
+      }
+    }
+
+    // 先自愈密码再建库：createDatabase 用新密码连接，旧密码集群必须先轮换
+    await ensurePassword()
+    try {
+      await pg.createDatabase(database)
+    } catch (error) {
+      if (!String(error).toLowerCase().includes('already exists')) throw error
+    }
+
+    await writeFile(
+      stateFile,
+      JSON.stringify({ pid: process.pid, port, dataDir, startedAt: new Date().toISOString() }, null, 2),
+    )
+    const ready = `[local-db] ready: ${maskedUrl()}`
+    appendLog(ready)
+    console.log(ready)
+  } catch (error) {
+    appendLog(`[local-db] failed to start: ${error?.stack || error}`)
+    stop('startup failed', 'immediate')
   }
-  process.on('SIGINT', () => void shutdown())
-  process.on('SIGTERM', () => void shutdown())
+
+  process.on('SIGINT', () => stop('received SIGINT'))
+  process.on('SIGTERM', () => stop('received SIGTERM'))
+  if (process.platform === 'win32') process.on('SIGBREAK', () => stop('received SIGBREAK'))
   setInterval(() => undefined, 1 << 30)
 }
 
 async function start() {
-  if (await canConnect()) {
+  if (!labDb && await canConnect()) {
     console.log(`[local-db] already running on port ${port}`)
     return
   }
-  // 集群可能在用旧密码运行：直接就地把密码轮换掉，而不是再拉一个进程。
-  try {
-    const legacyClient = await connectWith(LEGACY_PASSWORD)
-    await legacyClient.end()
+  if (labDb && await labListening()) {
     await ensurePassword()
-    console.log(`[local-db] already running on port ${port} (password rotated)`)
+    const client = await connectWith(password, 'postgres')
+    try {
+      const location = await client.query('SHOW data_directory')
+      if (path.relative(dataDir, location.rows[0].data_directory)) throw new Error('端口并非演练集群，停止操作')
+      const existing = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [database])
+      if (!existing.rowCount) await client.query('CREATE DATABASE "' + database + '"')
+    } finally {
+      await client.end()
+    }
     return
-  } catch {
-    // 未运行或旧密码也不匹配，走正常启动流程
+  }
+  // 集群可能在用旧密码运行：直接就地把密码轮换掉，而不是再拉一个进程。
+  if (!labDb) {
+    try {
+      const legacyClient = await connectWith(LEGACY_PASSWORD)
+      await legacyClient.end()
+      await ensurePassword()
+      console.log(`[local-db] already running on port ${port} (password rotated)`)
+      return
+    } catch {
+      // 未运行或旧密码也不匹配，走正常启动流程
+    }
   }
   await mkdir(stateDir, { recursive: true })
   const scriptPath = fileURLToPath(import.meta.url)
 
-  if (isWindows() && isElevated()) {
-    // runas takes one command line; a batch wrapper preserves spaces in paths.
+  if (isWindows()) {
+    // Windows 上 detached 控制台进程会弹出独立窗口，且 windowsHide 对其无效。
+    // 通过 GUI 子系统的 wscript 启动隐藏批处理，数据库进程仍独立于启动命令。
     const wrapper = path.join(stateDir, 'run-db.cmd')
     const newline = String.fromCharCode(13) + String.fromCharCode(10)
-    const command = [
-      '@echo off',
-      `cd /d "${root}"`,
-      `"${process.execPath}" "${scriptPath}" run >> "${logFile}" 2>&1`,
-      '',
-    ].join(newline)
-    await writeFile(wrapper, command)
-    const child = spawn('runas', ['/trustlevel:0x20000', `cmd.exe /c call "${wrapper}"`], {
-      stdio: 'ignore',
-      windowsHide: true,
-    })
-    child.unref()
-    console.log('[local-db] elevated shell detected, launched via restricted token')
+    await writeFile(
+      wrapper,
+      [
+        '@echo off',
+        `cd /d "${root}"`,
+        `"${process.execPath}" "${scriptPath}" run`,
+        '',
+      ].join(newline),
+    )
+    const hidden = path.join(stateDir, 'run-db-hidden.vbs')
+    await writeFile(
+      hidden,
+      [
+        'Set shell = CreateObject("WScript.Shell")',
+        'q = Chr(34)',
+        'wrapper = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, "\\")) & "run-db.cmd"',
+        'cmd = "cmd.exe /c " & q & "call " & q & q & wrapper & q & q & q',
+        'shell.Run cmd, 0, False',
+        '',
+      ].join(newline),
+    )
+    const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe')
+    if (isElevated()) {
+      const outer = path.join(stateDir, 'run-db-elevated.vbs')
+      await writeFile(
+        outer,
+        [
+          'Set shell = CreateObject("WScript.Shell")',
+          'q = Chr(34)',
+          'inner = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, "\\")) & "run-db-hidden.vbs"',
+          'cmd = "runas /trustlevel:0x20000 " & q & "wscript.exe //B //NoLogo " & q & q & inner & q & q & q',
+          'shell.Run cmd, 0, False',
+          '',
+        ].join(newline),
+      )
+      const result = spawnSync(wscript, ['//B', '//NoLogo', outer], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      if (result.error || result.status !== 0) throw new Error('无法启动独立数据库进程')
+      console.log('[local-db] elevated shell detected, launched via restricted token')
+    } else {
+      const result = spawnSync(wscript, ['//B', '//NoLogo', hidden], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      if (result.error || result.status !== 0) throw new Error('无法启动独立数据库进程')
+    }
   } else {
     // Pass an opened fd instead of a lazily-opened WriteStream: newer Node
     // rejects streams whose fd is still null when validating stdio.

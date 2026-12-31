@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { usePresence } from '@/hooks/useMotion'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import {
@@ -13,13 +14,13 @@ import {
   X,
 } from 'lucide-react'
 import { BrandMark } from '@/components/brand/BrandMark'
-import { useAppData } from '@/context/AppDataContext'
+import { useAppData, useLearnerMap } from '@/context/AppDataContext'
 import { useAuth } from '@/context/AuthContext'
 import { THEME_PALETTE_LABELS, type ThemePalette } from '@/context/ThemeContext'
 import { roleLabel } from '@/services/auth'
 import { cn } from '@/lib/utils'
 import { NAV_SECTIONS, resolveActiveNav, type NavItem } from '@/lib/navigation'
-import { profilesAwaitingConfirmation } from '@/lib/selectors'
+import { isTaskActive, pendingConfirmations } from '@/lib/selectors'
 
 export type SidebarTheme = 'light' | 'dark'
 
@@ -53,12 +54,11 @@ export function Sidebar({
   onClose?: () => void
 }) {
   const navigate = useNavigate()
-  const { scripts, tasks, profiles, settings } = useAppData()
+  const { scripts, tasks, profiles, settings, updateSettings } = useAppData()
   const { status: authStatus, logout, user } = useAuth()
-  // live 模式展示当前登录用户；mock 保留原演示文案。
   const accountName =
-    settings.apiMode === 'live' && user ? user.displayName || user.username : '星耀童行管理员'
-  const accountRole = settings.apiMode === 'live' && user ? roleLabel[user.role] : '系统管理员'
+    settings.apiMode === 'live' && user ? user.displayName || user.username : '本地体验'
+  const accountRole = settings.apiMode === 'live' && user ? roleLabel[user.role] : '本地数据'
   const showAccountRole = accountName !== accountRole
   const accountTitle = showAccountRole ? `${accountName} · ${accountRole}` : accountName
   const activeId = resolveActiveNav(pathname)
@@ -133,19 +133,19 @@ export function Sidebar({
     })
   }
 
-  const pendingScripts = scripts.filter((script) => script.status === 'generated').length
-  const activeTasks = tasks.filter((task) =>
-    ['pending', 'queued', 'generating'].includes(task.status),
-  ).length
-  const unconfirmedProfiles = profilesAwaitingConfirmation(profiles).length
+  const { pending, unconfirmed } = pendingConfirmations(useLearnerMap(), profiles, scripts)
+  const pendingScripts = pending.length
+  const activeTasks = tasks.filter(isTaskActive).length
+  const unconfirmedProfiles = unconfirmed.length
   const counts: Record<string, number> = {
     profiles: unconfirmedProfiles,
     scripts: pendingScripts,
     'scene-tasks': activeTasks,
   }
 
-  const flyoutItem = flyout
-    ? NAV_SECTIONS.flatMap((section) => section.items).find((item) => item.id === flyout.id)
+  const panel = usePresence(flyout)
+  const flyoutItem = panel
+    ? NAV_SECTIONS.flatMap((section) => section.items).find((item) => item.id === panel.id)
     : undefined
   const FlyoutIcon = flyoutItem?.icon
   const flyoutBadge = flyoutItem ? (counts[flyoutItem.id] ?? 0) : 0
@@ -155,7 +155,8 @@ export function Sidebar({
     if (settings.apiMode === 'live' && authStatus === 'authenticated') {
       void logout().finally(() => navigate('/login'))
     } else {
-      navigate('/login')
+      updateSettings({ apiMode: 'live' })
+      navigate('/dashboard')
     }
   }
 
@@ -309,30 +310,32 @@ export function Sidebar({
                         </span>
                       </button>
 
-                      {open && (
-                        <div className="sb-sub ml-[25px] mt-1 space-y-0.5 pl-2.5">
-                          {item.children.map((child) => {
-                            const ChildIcon = child.icon ?? ChevronRight
-                            const active = child.id === activeId
-                            return (
-                              <Link
-                                key={child.id}
-                                to={child.to ?? '#'}
-                                onClick={onNavigate}
-                                aria-current={active ? 'page' : undefined}
-                                className="sb-sub-link block h-9 rounded-full text-[13px]"
-                              >
-                                <span className="sb-nav-surface gap-2.5 px-1.5">
-                                  <span className="sb-icon-plate size-[26px]" aria-hidden="true">
-                                    <ChildIcon className="size-3.5" strokeWidth={1.8} />
+                      <div className="motion-group" inert={!open} data-open={open}>
+                        <div className="overflow-clip">
+                          <div className="sb-sub ml-[25px] mt-1 space-y-0.5 pl-2.5">
+                            {item.children.map((child) => {
+                              const ChildIcon = child.icon ?? ChevronRight
+                              const active = child.id === activeId
+                              return (
+                                <Link
+                                  key={child.id}
+                                  to={child.to ?? '#'}
+                                  onClick={onNavigate}
+                                  aria-current={active ? 'page' : undefined}
+                                  className="sb-sub-link block h-9 rounded-full text-[13px]"
+                                >
+                                  <span className="sb-nav-surface gap-2.5 px-1.5">
+                                    <span className="sb-icon-plate size-[26px]" aria-hidden="true">
+                                      <ChildIcon className="size-3.5" strokeWidth={1.8} />
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate">{child.label}</span>
                                   </span>
-                                  <span className="min-w-0 flex-1 truncate">{child.label}</span>
-                                </span>
-                              </Link>
-                            )
-                          })}
+                                </Link>
+                              )
+                            })}
+                          </div>
                         </div>
-                      )}
+                      </div>
                     </div>
                   )
                 }
@@ -379,16 +382,18 @@ export function Sidebar({
         ))}
       </nav>
 
-      {!inactive && collapsed && flyout && flyoutItem && FlyoutIcon
+      {!inactive && collapsed && panel && flyoutItem && FlyoutIcon
         ? createPortal(
             <div
               ref={flyoutRef}
-              id={`sb-flyout-${flyout.id}`}
+              id={`sb-flyout-${panel.id}`}
               className="sb-flyout"
+              inert={!flyout}
+              data-open={Boolean(flyout)}
               data-theme={theme}
               role="menu"
               aria-label={`${flyoutItem.label}子菜单`}
-              style={{ top: flyout.top, left: flyout.left }}
+              style={{ top: panel.top, left: panel.left }}
             >
               <div className="sb-flyout-head">
                 <span className="sb-icon-plate size-[30px]" aria-hidden="true">
@@ -454,8 +459,8 @@ export function Sidebar({
             <button
               type="button"
               onClick={handleLogout}
-              title="退出登录"
-              aria-label="退出登录"
+              title={settings.apiMode === 'live' ? '退出登录' : '返回正式工作区'}
+              aria-label={settings.apiMode === 'live' ? '退出登录' : '返回正式工作区'}
               className="sb-logout flex size-7 shrink-0 items-center justify-center rounded-[7px]"
             >
               <LogOut className="size-3.5" strokeWidth={1.8} />

@@ -1,3 +1,4 @@
+import { isTaskActive } from '@/lib/selectors'
 import {
   createContext,
   useCallback,
@@ -33,7 +34,17 @@ interface AppDataState {
   activities: Activity[]
 }
 
+type Group = keyof AppDataState
+const labels: Record<Group, string> = {
+  learners: '学员档案', assessments: '评估', profiles: '画像', goals: '训练目标',
+  scripts: '训练脚本', tasks: '场景任务', assets: '场景资产', activities: '最近操作',
+}
+const groups = Object.keys(labels) as Group[]
+
 interface AppDataContextValue extends AppDataState {
+  active: () => boolean
+  unavailable: Group[]
+  retryFailed: () => Promise<void>
   services: TrainingServices
   settings: AppSettings
   loading: boolean
@@ -64,17 +75,29 @@ const emptyState: AppDataState = {
 
 const AppDataContext = createContext<AppDataContextValue | null>(null)
 
-function isTaskActive(task: SceneTask) {
-  return ['pending', 'queued', 'generating'].includes(task.status) || task.notice?.code === 'CANCEL_PENDING'
+export function AppDataProvider({ children }: { children: ReactNode }) {
+  const { user, status } = useAuth()
+  // 注销或切换数据源时，旧请求只能更新已经卸载的实例。
+  return <WorkspaceData key={status === 'disabled' ? 'mock' : 'live:' + (user?.id ?? '')}>{children}</WorkspaceData>
 }
 
-export function AppDataProvider({ children }: { children: ReactNode }) {
+function WorkspaceData({ children }: { children: ReactNode }) {
   const { status: authStatus } = useAuth()
   const [settings, setSettings] = useState<AppSettings>(() => getSettings())
+  const mounted = useRef(true)
+  const active = useCallback(() => mounted.current, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [data, setData] = useState<AppDataState>(emptyState)
   const [loading, setLoading] = useState(true)
   const [initialized, setInitialized] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [failures, setFailures] = useState<Partial<Record<Group, string>>>({})
+  const [loaded, setLoaded] = useState<Set<Group>>(() => new Set())
+  const unavailable = useMemo(() => groups.filter(group => !loaded.has(group)), [loaded])
+  const failed = useMemo(() => groups.filter(group => failures[group]), [failures])
+  const error = failed.length ? failed.map(group => labels[group] + '读取失败 · ' + failures[group]).join('，') : null
   const [taskRefreshError, setTaskRefreshError] = useState<string | null>(null)
 
   const services = useMemo(() => createServices(settings), [settings.apiMode])
@@ -87,52 +110,44 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const taskWriteSeq = useRef(0)
 
   const refreshAll = useCallback(
-    async (silent = false) => {
-      const seq = ++refreshSeqRef.current
-      const writeSeq = taskWriteSeq.current
+    async (silent = false, requested: Group[] = groups) => {
       if (settings.apiMode === 'live' && authStatus !== 'authenticated') {
         setLoading(authStatus === 'loading')
-        setError(null)
         return
       }
+      const seq = ++refreshSeqRef.current
+      const writeSeq = taskWriteSeq.current
       if (!silent) setLoading(true)
-      setError(null)
-      try {
-        const [learners, assessments, profiles, goals, scripts, tasks, assets, activities] =
-          await Promise.all([
-            services.learners.list(),
-            services.assessments.list(),
-            services.profiles.list(),
-            services.goals.list(),
-            services.scripts.list(),
-            services.tasks.list(),
-            services.assets.list(),
-            services.activities.list(),
-          ])
-        if (seq !== refreshSeqRef.current) return
-        // 全量数据落地后，在途的任务局部刷新已过期，一并作废。
-        tasksSeqRef.current += 1
-        failedTaskRefreshes.current = 0
-        setTaskRefreshError(null)
-        // 全量请求发出后刚完成的任务写入优先，避免旧快照覆盖提交结果。
-        const written = taskWriteSeq.current !== writeSeq
-        setData((previous) => ({
-          learners, assessments, profiles, goals, scripts, assets,
-          tasks: written ? previous.tasks : tasks,
-          activities: written ? previous.activities : activities,
-        }))
-      } catch (cause) {
-        if (seq !== refreshSeqRef.current) return
-        setError(cause instanceof Error ? cause.message : '数据加载失败，请稍后重试')
-      } finally {
-        if (seq === refreshSeqRef.current) {
-          setLoading(false)
-          setInitialized(true)
+      const load = async (group: Group) => {
+        try {
+          const rows = await services[group].list()
+          if (seq !== refreshSeqRef.current) return
+          if ((group === 'tasks' || group === 'activities') && writeSeq !== taskWriteSeq.current) return
+          if (group === 'tasks') {
+            tasksSeqRef.current += 1
+            failedTaskRefreshes.current = 0
+            setTaskRefreshError(null)
+          }
+          setData(previous => ({ ...previous, [group]: rows }))
+          setLoaded(previous => previous.has(group) ? previous : new Set(previous).add(group))
+          setFailures(previous => previous[group] ? { ...previous, [group]: undefined } : previous)
+        } catch (cause) {
+          if (seq !== refreshSeqRef.current) return
+          const reason = cause instanceof Error ? cause.message : '请稍后重试'
+          setFailures(previous => ({ ...previous, [group]: reason }))
         }
+      }
+      // 最近操作独立展示，不能拖住档案或训练，也不能把读取失败替换成空列表。
+      if (requested.includes('activities') && requested.length > 1) void load('activities')
+      await Promise.all(requested.filter(group => group !== 'activities' || requested.length === 1).map(load))
+      if (seq === refreshSeqRef.current) {
+        setLoading(false)
+        setInitialized(true)
       }
     },
     [services, settings.apiMode, authStatus],
   )
+  const retryFailed = useCallback(() => refreshAll(false, failed), [refreshAll, failed])
 
   const refreshTasks = useCallback(async (activeIds?: readonly string[]) => {
     const seq = ++tasksSeqRef.current
@@ -335,6 +350,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       settings,
       loading,
       initialized,
+      active,
+      unavailable,
+      retryFailed,
       error,
       taskRefreshError,
       refreshAll,
@@ -353,6 +371,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       settings,
       loading,
       initialized,
+      active,
+      unavailable,
+      retryFailed,
       error,
       taskRefreshError,
       refreshAll,

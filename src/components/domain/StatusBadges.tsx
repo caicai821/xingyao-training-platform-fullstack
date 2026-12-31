@@ -1,3 +1,4 @@
+import { taskStatusLabel } from '@/lib/selectors'
 import { FileText, Image as ImageIcon, ListChecks } from 'lucide-react'
 import { Badge } from '@/components/ui/feedback'
 import {
@@ -10,7 +11,6 @@ import {
   SCRIPT_STATUS_LABELS,
   SCRIPT_STATUS_TONE,
   SOURCE_TYPE_LABELS,
-  TASK_STATUS_LABELS,
   TASK_STATUS_TONE,
 } from '@/lib/constants'
 import type {
@@ -19,14 +19,14 @@ import type {
   LearnerStatus,
   ProfileStatus,
   SceneSourceType,
-  SceneTaskStatus,
+  SceneTask,
   ScriptStatus,
 } from '@/types'
 
-export function TaskStatusBadge({ status }: { status: SceneTaskStatus }) {
+export function TaskStatusBadge({ task }: { task: SceneTask }) {
   return (
-    <Badge tone={TASK_STATUS_TONE[status]} dot>
-      {TASK_STATUS_LABELS[status]}
+    <Badge tone={task.notice?.code.startsWith('CANCEL_') ? 'warning' : TASK_STATUS_TONE[task.status]} dot>
+      {taskStatusLabel(task)}
     </Badge>
   )
 }

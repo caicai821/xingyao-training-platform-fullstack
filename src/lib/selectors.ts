@@ -1,3 +1,4 @@
+import { TASK_STATUS_LABELS } from './constants'
 import { isRecordedScore, PROFILE_BASIS } from '../../server/src/config/profileBasis'
 import { sampleEvidenceSections } from '../../server/src/config/sampleEvidenceText'
 import type {
@@ -132,4 +133,43 @@ export function dateCutoff(filter: string) {
 
 export function isSceneOnlyScript(script?: TrainingScript): boolean {
   return script?.source === 'goal' || script?.source === 'profile'
+}
+
+export function executableScript(script?: TrainingScript) {
+  return !!script && !isSceneOnlyScript(script) && script.status === 'confirmed' && Array.isArray(script.steps) && script.steps.length > 0
+}
+
+/** 资产、结果页和播放器共用同一套开练条件。 */
+export function trainingAction(asset: SceneAsset, script?: TrainingScript, learner?: Learner, task?: SceneTask) {
+  if (task?.result?.roamPreview) return 'roam'
+  if (isSceneOnlyScript(script) || asset.archivedAt || asset.representation === 'glb') return 'preview'
+  if (!executableScript(script) || !learner || learner.status === 'archived' ||
+    learner.id !== script?.learnerId || (asset.learnerId && asset.learnerId !== learner.id)) return 'observe'
+  if (!asset.planJson?.steps?.length) return 'arrange'
+  const file = asset.representation === '3dgs'
+    ? [asset.sceneFileUrl, asset.sceneUrl, asset.previewUrl].some(url => url && /\.(spz|sog|ply|splat|ksplat)(?:[?#]|$)/i.test(url))
+    : asset.previewUrl || (asset.isDemo && /教室|课堂/.test(asset.sceneType))
+  if (!file) return 'preview'
+  return asset.isDemo ? 'demo' : 'record'
+}
+
+export function pendingConfirmations(learners: Map<string, Learner>, profiles: AbilityProfile[], scripts: TrainingScript[]) {
+  const available = (id: string) => {
+    const learner = learners.get(id)
+    return learner && learner.status !== 'archived'
+  }
+  return {
+    pending: scripts.filter(script => script.status === 'generated' && available(script.learnerId)),
+    unconfirmed: profilesAwaitingConfirmation(profiles).filter(profile => available(profile.learnerId)),
+  }
+}
+
+export function isTaskActive(task: SceneTask) {
+  return ['pending', 'queued', 'generating'].includes(task.status) || task.notice?.code === 'CANCEL_PENDING'
+}
+
+export function taskStatusLabel(task: SceneTask) {
+  if (task.notice?.code === 'CANCEL_PENDING') return '正在停止'
+  if (task.notice?.code === 'CANCEL_UNCONFIRMED') return '平台已取消，外部停止未确认'
+  return task.status === 'cancelled' ? '已停止' : TASK_STATUS_LABELS[task.status]
 }

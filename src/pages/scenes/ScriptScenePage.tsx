@@ -29,7 +29,6 @@ import {
   ProfileStatusBadge,
   ScriptStatusBadge,
 } from '@/components/domain/StatusBadges'
-import { ScenePreview } from '@/components/domain/ScenePreview'
 import { SceneActions, SceneParameterFields } from '@/components/scenes/SceneFormFields'
 import { sceneConfigFor, useSceneForm, type SceneForm } from '@/hooks/useSceneForm'
 import { inVocab, profileDerived, unique } from '@/lib/profileDerived'
@@ -107,11 +106,14 @@ export default function ScriptScenePage() {
 
   const sortedScripts = useMemo(() => {
     if (scriptId) return []
-    return [...scripts].sort((a, b) =>
+    return scripts.filter(item => {
+      const owner = learnerMap.get(item.learnerId)
+      return owner && owner.status !== 'archived' && (!item.goalId || goalMap.get(item.goalId)?.status !== 'archived')
+    }).sort((a, b) =>
       Number(b.status === 'confirmed') - Number(a.status === 'confirmed') ||
       Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
     )
-  }, [scriptId, scripts])
+  }, [scriptId, scripts, learnerMap, goalMap])
   const confirmedCount = useMemo(
     () => sortedScripts.reduce((count, item) => count + Number(item.status === 'confirmed'), 0),
     [sortedScripts],
@@ -159,11 +161,11 @@ export default function ScriptScenePage() {
               description={
                 query
                   ? '尝试调整搜索关键词。'
-                  : '请先生成训练脚本，再创建对应的 3D 场景。'
+                  : '请先生成场景描述，再创建对应的 3D 场景。'
               }
               action={
                 <Link to="/scripts/new">
-                  <Button>生成训练脚本</Button>
+                  <Button>生成场景描述</Button>
                 </Link>
               }
             />
@@ -231,6 +233,16 @@ export default function ScriptScenePage() {
           </Link>
         }
         className="rounded-card border border-line bg-white shadow-card"
+      />
+    )
+  }
+
+  if (!learner || learner.status === 'archived' || goal?.status === 'archived') {
+    return (
+      <EmptyState
+        icon={<FileText />}
+        title={goal?.status === 'archived' ? '关联目标已归档' : '学员档案不可用，请先恢复档案或更换脚本'}
+        action={<Link to="/scenes/script"><Button variant="outline">重新选择脚本</Button></Link>}
       />
     )
   }
@@ -376,6 +388,7 @@ export default function ScriptScenePage() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Field label="场景名称" required error={errors.sceneName}>
                   <Input
+                    data-scene-field="sceneName"
                     value={form.sceneName}
                     onChange={(event) => update('sceneName', event.target.value)}
                     maxLength={40}
@@ -415,17 +428,9 @@ export default function ScriptScenePage() {
         <div className="space-y-5">
           <Card className="overflow-hidden">
             <div className="flex items-center justify-between border-b border-line p-5">
-              <p className="text-label font-medium text-ink-700">场景预览</p>
-              <Badge tone="neutral" className="border-dashed">
-                预览
-              </Badge>
+              <p className="text-label font-medium text-ink-700">本次场景配置</p>
+              <Badge tone="neutral">{form.sceneType}</Badge>
             </div>
-            <ScenePreview
-              seed={`${script.id}:${form.sceneName}`}
-              sceneType={form.sceneType}
-              colorKey={form.sceneName}
-              className="aspect-[8/5] w-full"
-            />
             <div className="space-y-2.5 p-5 text-label">
               <div className="flex justify-between gap-3">
                 <span className="text-ink-400">关联学员</span>

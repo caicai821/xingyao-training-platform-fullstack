@@ -1,5 +1,6 @@
+import { useLearnerFilter } from '@/hooks/useLearnerFilter'
 import { useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { Archive, CalendarDays, FileText, Pencil, Plus, Target } from 'lucide-react'
 import { useAppData, useLearnerMap } from '@/context/AppDataContext'
 import { useToast } from '@/context/ToastContext'
@@ -46,14 +47,13 @@ import type {
 const PAGE_SIZE = 8
 
 export default function GoalsPage() {
-  const [searchParams] = useSearchParams()
-  const { goals, learners, scripts, services, refreshAll } = useAppData()
+  const { goals: allGoals, learners, scripts, services, refreshAll } = useAppData()
   const { toast } = useToast()
   const { pending, run } = useAsyncAction()
 
   const learnerMap = useLearnerMap()
   const [query, setQuery] = useState('')
-  const [learnerFilter, setLearnerFilter] = useState(searchParams.get('learner') ?? 'all')
+  const [learnerFilter, setLearnerFilter, goals] = useLearnerFilter(allGoals)
   const [statusFilter, setStatusFilter] = useState<'all' | GoalStatus>('all')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [page, setPage] = useState(1)
@@ -71,12 +71,11 @@ export default function GoalsPage() {
   const rows = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     return goals.filter((goal) =>
-      (learnerFilter === 'all' || goal.learnerId === learnerFilter) &&
       (statusFilter === 'all' || goal.status === statusFilter) &&
       (categoryFilter === 'all' || goal.category === categoryFilter) &&
       (!keyword || goal.title.toLowerCase().includes(keyword) || goal.description.toLowerCase().includes(keyword)),
     ).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-  }, [categoryFilter, goals, learnerFilter, query, statusFilter])
+  }, [categoryFilter, goals, query, statusFilter])
 
   const paged = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
@@ -133,6 +132,8 @@ export default function GoalsPage() {
     })
   }
 
+  const canCreate = learnerFilter === 'all' || learners.some(item => item.id === learnerFilter && item.status !== 'archived')
+  const createPath = learnerFilter === 'all' ? '/goals/new' : '/goals/new?learner=' + encodeURIComponent(learnerFilter)
   const counts = {
     total: goals.length,
     inProgress: goals.filter((goal) => goal.status === 'in_progress').length,
@@ -148,15 +149,15 @@ export default function GoalsPage() {
         actions={
           <>
             <BulkRemoval
-              label="批量归档"
+              action="归档" subject="目标"
               items={rows.filter((goal) => goal.status !== 'archived').map(({ id, title }) => ({ id, name: title }))}
               description="归档所选训练目标，保留已关联的脚本和场景。"
               onRemove={(id) => services.goals.update(id, { status: 'archived' })}
               onFinished={() => refreshAll(true)}
             />
-            <Link to={`/goals/new${learnerFilter !== 'all' ? `?learner=${learnerFilter}` : ''}`}>
+            {canCreate && <Link to={createPath}>
               <Button icon={<Plus />}>新建训练目标</Button>
-            </Link>
+            </Link>}
           </>
         }
       />
@@ -254,8 +255,8 @@ export default function GoalsPage() {
                 : '尝试调整搜索关键词或筛选条件。'
             }
             action={
-              goals.length === 0 ? (
-                <Link to="/goals/new">
+              goals.length === 0 && canCreate ? (
+                <Link to={createPath}>
                   <Button icon={<Plus />}>新建训练目标</Button>
                 </Link>
               ) : (
@@ -285,7 +286,7 @@ export default function GoalsPage() {
                 <TH>目标日期</TH>
                 <TH className="w-[160px] text-right">操作</TH>
               </THead>
-              <TBody>
+              <TBody page={page}>
                 {paged.map((goal) => {
                   const learner = learnerMap.get(goal.learnerId)
                   const scriptCount = scriptsByGoal.get(goal.id)?.length ?? 0
@@ -334,12 +335,12 @@ export default function GoalsPage() {
                           className="flex items-center justify-end gap-1"
                           onClick={(event) => event.stopPropagation()}
                         >
-                          {goal.status !== 'archived' && <Link
+                          {learner?.status !== 'archived' && goal.status !== 'archived' && <Link
                             to={`/scripts/new?learner=${goal.learnerId}&goal=${goal.id}`}
                             className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-ink-500 transition hover:bg-brand-50 hover:text-brand-700"
                           >
                             <FileText className="size-3.5" />
-                            生成脚本
+                            生成场景描述
                           </Link>}
                           {goal.status !== 'archived' && (
                             <button
@@ -402,9 +403,9 @@ export default function GoalsPage() {
                   归档目标
                 </Button>
               )}
-              {detailGoal.status !== 'archived' && (
+              {detailLearner?.status !== 'archived' && detailGoal.status !== 'archived' && (
                 <Link to={`/scripts/new?learner=${detailGoal.learnerId}&goal=${detailGoal.id}`}>
-                  <Button icon={<FileText />}>生成训练脚本</Button>
+                  <Button icon={<FileText />}>生成场景描述</Button>
                 </Link>
               )}
             </>
@@ -485,7 +486,7 @@ export default function GoalsPage() {
               </div>
               {detailScripts.length === 0 ? (
                 <p className="mt-2 rounded-lg bg-ink-50/70 px-3 py-3 text-xs text-ink-400">
-                  还没有关联脚本，可使用此目标生成结构化训练脚本。
+                  还没有关联脚本，可使用此目标生成场景描述。
                 </p>
               ) : (
                 <div className="mt-2 overflow-hidden rounded-lg border border-line">

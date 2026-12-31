@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ChevronDown, FileSearch, Sparkles, Upload, Users } from 'lucide-react'
+import { ChevronDown, FileSearch, Sparkles, Upload } from 'lucide-react'
 import { useAbilityWorkspace } from '@/hooks/useAbilityWorkspace'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { Alert, Button, Card, EmptyState, SectionCard } from '@/components/ui'
+import { Alert, Button, Card, SectionCard } from '@/components/ui'
 import { AbilityLearnerBar } from '@/components/domain/AbilityLearnerBar'
 import { EvidencePanel } from '@/components/domain/EvidencePanel'
 import { SampleAnalysisList } from '@/components/domain/analysis/SampleAnalysisList'
@@ -50,26 +50,6 @@ export default function AbilityCollectPage() {
       }
     />
   )
-
-  if (!workspace.learners.length) {
-    return (
-      <div className="animate-fade-up">
-        {header}
-        <Card>
-          <EmptyState
-            icon={<Users />}
-            title="暂无学员档案"
-            description="先建立学员档案，再采集样本与场景交互记录。"
-            action={
-              <Link to="/learners/new">
-                <Button variant="outline">新建学员档案</Button>
-              </Link>
-            }
-          />
-        </Card>
-      </div>
-    )
-  }
 
   return (
     <div className="flex min-h-[calc(100svh-7rem)] flex-col animate-fade-up">

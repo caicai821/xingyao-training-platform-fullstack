@@ -210,3 +210,11 @@ export function sceneSearchGroups(assets: SceneSearchAsset[]): SceneSearchGroup[
     return options.length ? [{ title, options }] : []
   })
 }
+
+/** 草稿明确排除的元素只能由已核验为不存在的元数据放行。 */
+export function respectsExclusions(avoid: string[], absent: string[] = []) {
+  if (!avoid.length) return true
+  const term = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+  const verified = new Set(absent.map(term))
+  return avoid.every(item => verified.has(term(item)))
+}
